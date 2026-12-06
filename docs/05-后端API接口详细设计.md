@@ -127,10 +127,13 @@
 | GET | /products/{productId} | 商品详情 | 消费者 |
 | GET | /skus/{skuId} | 规格详情及可售状态 | 消费者 |
 | POST | /pricing/quote | 消费者统一价格试算（公开接口） | 公开，无需登录 |
-| GET | /cart | 获取购物车 | 消费者 |
-| POST | /cart/items | 添加购物车项目 | 消费者 |
-| PATCH | /cart/items/{itemId} | 修改数量 | 消费者 |
-| DELETE | /cart/items/{itemId} | 删除项目 | 消费者 |
+| GET | /consumer/cart | 获取当前消费者购物车及实时价格 | 消费者 |
+| POST | /consumer/cart/items | 添加商品规格（同 SKU/活动上下文累加） | 消费者 |
+| PUT | /consumer/cart/items/{itemId}/quantity | 修改购物车商品数量 | 消费者 |
+| PUT | /consumer/cart/items/{itemId}/selection | 单项选择/取消选择 | 消费者 |
+| PUT | /consumer/cart/selection | 全选/取消全选 | 消费者 |
+| DELETE | /consumer/cart/items/{itemId} | 删除购物车单项 | 消费者 |
+| DELETE | /consumer/cart/items | 清空购物车 | 消费者 |
 | GET | /addresses | 地址列表 | 消费者 |
 | POST | /addresses | 新增地址 | 消费者 |
 | PATCH | /addresses/{addressId} | 修改地址 | 消费者 |
@@ -284,7 +287,7 @@
 价格计算：
 - A：商品基础价。
 - B：SKU 独立基础价；未设置时继承商品基础价。
-- C：当前尚未接入消费者微信身份认证，匿名报价不命中客户专属价；身份认证完成后只能由服务端按已验证身份匹配，不接受客户端传入 customerId。
+- C：已登录消费者按 ConsumerPrincipal 中的 customerId 命中客户专属价；匿名报价不命中 C。
 - D：传入直播活动 ID 且活动启用、当前时间处于有效期时命中活动价；活动结束后自动回落。
 - C 与 D 同时命中时，服务端比较两者并取较低价；相同金额同时记录两种来源，不叠加两次优惠。
 
@@ -326,6 +329,65 @@
 - `status=PRICE_UNAVAILABLE`：至少一行未配置有效价格；该行的 `unitPrice/lineAmount` 为 null，整个 `totalAmount` 为 null，消费者端不得继续确认购买。
 - `priceSource`：`PRODUCT_BASE`、`SKU_BASE`、`CUSTOMER_SPECIAL`、`LIVESTREAM_ACTIVITY` 或 `CUSTOMER_AND_LIVESTREAM`。
 - 参数错误返回 `VALIDATION_ERROR` 或对应业务错误码；SKU 不存在、已下架或不属于当前商城时返回资源错误。
+
+### 6.2.1 消费者购物车
+
+购物车所有接口均要求消费者 Bearer Access Token，完整路径以 `/api/v1` 为前缀。服务端从已验证的 `ConsumerPrincipal` 读取 customerId 和 merchantId，禁止客户端提交客户身份或价格字段。
+
+**添加商品：**
+
+`POST /api/v1/consumer/cart/items`
+
+请求：
+```json
+{
+  "skuId": 1001,
+  "quantity": 2,
+  "livestreamActivityId": 3001
+}
+```
+
+- `livestreamActivityId` 可省略；提供时，活动必须属于当前商家、处于启用有效期，且活动商品范围必须覆盖该 SKU。
+- 同一 customer、SKU 和直播活动上下文重复添加时累加数量；不同直播活动上下文作为不同购物车行保存。
+- 新增商品默认选中。
+- 单个购物车行数量为 1～999；购物车最多保存 50 种规格。
+- 商品必须属于当前商家且处于上架、SKU 启用状态。已存在购物车中的商品若后续下架，不会静默删除，读取时标记为不可购买。
+
+**读取购物车：**
+
+`GET /api/v1/consumer/cart`
+
+返回购物车明细及服务器重新计算的价格，主要字段：
+- `cartId`、`itemCount`、`selectedItemCount`、`totalQuantity`、`selectedQuantity`。
+- `items[]`：itemId、productId、skuId、商品名称、款式编号、规格编号、颜色、尺码、图片、quantity、selected、livestreamActivityId。
+- `unitPrice`、`lineAmount`、`priceSource`、`priceAvailable`、`unavailableReason)。
+- `selectedAmount)：当前已选商品合计；只要有任一已选商品缺少有效价格，该字段为 null，`selectedPriceAvailable=false`，`pricingStatus=PRICE_UNAVAILABLE`。
+- 无购物车时返回空 items、0 数量和 0.00 合计，不要求客户端先创建购物车。
+
+**修改数量：**
+
+`PUT /api/v1/consumer/cart/items/{itemId}/quantity`
+
+请求：`{"quantity": 3}`。数量必须为 1～999，修改后返回完整购物车及重新计算的金额。
+
+**选择商品：**
+
+- `PUT /api/v1/consumer/cart/items/{itemId}/selection`
+- `PUT /api/v1/consumer/cart/selection`
+
+请求：`{"selected": true}`。前者修改单项，后者全选或取消全选。
+
+**删除商品：**
+
+- `DELETE /api/v1/consumer/cart/items/{itemId}`：删除单项。
+- `DELETE /api/v1/consumer/cart/items`：清空购物车商品。
+
+**价格与库存安全规则：**
+- 购物车只保存 SKU、数量、直播活动上下文和选中状态，不保存客户端报价作为成交价。
+- 每次读取或修改购物车后，服务端通过统一 Scheme E 价格中心重新计算 A/B/C/D；客户专属价从当前登录身份获取。
+- 活动结束或停用后不再命中 D，价格中心自动回落到仍然有效的客户价或基础价。
+- 购物车报价不锁库存、不扣减库存、不构成订单。订单创建阶段必须对已选商品再次计算价格、校验库存并保存成交价快照。
+- 商品或 SKU 后续不可售时，购物车保留该行并返回不可售状态，消费者需要删除或等待商品恢复上架。
 
 ### 6.3 创建订单
 
