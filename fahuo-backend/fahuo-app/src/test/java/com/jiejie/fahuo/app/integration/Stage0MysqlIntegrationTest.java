@@ -409,9 +409,12 @@ class Stage0MysqlIntegrationTest {
         assertEquals(new BigDecimal("100.00"), inheritedQuote.finalPrice());
         assertEquals("PRODUCT_BASE", inheritedQuote.priceSource());
 
-        assertThrows(RuntimeException.class, () -> pricing.quote(
+        var afterLiveQuote = pricing.quote(
                 merchantId, skuId, null, activityId,
-                java.time.LocalDateTime.parse("2026-12-06T11:00:00")));
+                java.time.LocalDateTime.parse("2026-12-06T11:00:00"));
+        assertEquals(new BigDecimal("100.00"), afterLiveQuote.finalPrice());
+        assertEquals("PRODUCT_BASE", afterLiveQuote.priceSource());
+        assertNull(afterLiveQuote.livestreamPrice());
     }
 
     @Test
