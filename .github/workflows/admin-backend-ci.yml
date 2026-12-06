@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feature/admin-product-management
+      - feature/local-image-storage
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
