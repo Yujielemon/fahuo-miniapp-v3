@@ -10,6 +10,8 @@ import com.jiejie.fahuo.product.ProductManagementService.ImageCommand;
 import com.jiejie.fahuo.product.ProductManagementService.ProductDetail;
 import com.jiejie.fahuo.product.ProductManagementService.ProductPage;
 import com.jiejie.fahuo.product.ProductManagementService.ProductSaveCommand;
+import com.jiejie.fahuo.product.ProductManagementService.ProductListItem;
+import com.jiejie.fahuo.product.ProductManagementService.ProductSkuView;
 import com.jiejie.fahuo.product.ProductManagementService.SkuSaveCommand;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -56,9 +58,20 @@ public class ProductAdminController {
             @RequestParam(defaultValue = "1") @Min(1) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int pageSize
     ) {
-        return ApiResponse.success(products.listProducts(
+        ProductPage result = products.listProducts(
                 principal.merchantId(), q, status, categoryId, page, pageSize
-        ));
+        );
+        if (principal.permissions().contains("PRICE_READ")) {
+            return ApiResponse.success(result);
+        }
+        List<ProductListItem> maskedItems = result.items().stream()
+                .map(item -> new ProductListItem(
+                        item.id(), item.productName(), item.styleCode(), item.categoryId(),
+                        item.categoryName(), item.status(), item.sortOrder(), item.coverImageUrl(),
+                        null, item.skuCount(), item.activeSkuCount(), item.updatedAt()))
+                .toList();
+        return ApiResponse.success(new ProductPage(
+                maskedItems, result.total(), result.page(), result.pageSize()));
     }
 
     @GetMapping("/products/{id}")
@@ -67,7 +80,20 @@ public class ProductAdminController {
             @AuthenticationPrincipal StaffPrincipal principal,
             @PathVariable long id
     ) {
-        return ApiResponse.success(products.getProduct(principal.merchantId(), id));
+        ProductDetail detail = products.getProduct(principal.merchantId(), id);
+        if (principal.permissions().contains("PRICE_READ")) {
+            return ApiResponse.success(detail);
+        }
+        List<ProductSkuView> maskedSkus = detail.skus().stream()
+                .map(sku -> new ProductSkuView(
+                        sku.id(), sku.skuCode(), sku.colorName(), sku.sizeName(),
+                        sku.specificationJson(), sku.imageUrl(), null, sku.status(), sku.sortOrder()))
+                .toList();
+        return ApiResponse.success(new ProductDetail(
+                detail.id(), detail.categoryId(), detail.categoryName(), detail.productName(),
+                detail.styleCode(), detail.subtitle(), detail.description(), detail.detailContent(),
+                detail.coverImageUrl(), null, detail.status(), detail.sortOrder(),
+                detail.updatedAt(), maskedSkus, detail.images()));
     }
 
     @PostMapping("/products")
@@ -98,7 +124,7 @@ public class ProductAdminController {
     }
 
     @PutMapping("/products/{id}/base-price")
-    @PreAuthorize("hasAuthority('PRICE_ADJUST')")
+    @PreAuthorize("hasAuthority('PRICE_ADJUST') and hasAuthority('PRICE_READ')")
     public ApiResponse<Void> updateProductBasePrice(
             @PathVariable long id,
             @Valid @RequestBody BasePriceRequest request,
