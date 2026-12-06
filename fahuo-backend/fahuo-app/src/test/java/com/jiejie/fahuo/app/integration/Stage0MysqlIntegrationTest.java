@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(15, jdbc.queryForObject(
+        assertEquals(16, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1143,6 +1143,7 @@ class Stage0MysqlIntegrationTest {
                 VALUES(?, ?, ?, 'WECHAT', 1, ?, 100.00, 'CNY', 'PREPAY')
                 """, merchantId, order.orderId(), customerId, outTradeNo);
 
+        var paymentRemote = new java.util.concurrent.atomic.AtomicReference<Transaction>();
         WechatPayGateway gateway = new WechatPayGateway() {
             @Override public boolean isEnabled() { return true; }
             @Override public String appId() { return "wx-payment-test"; }
@@ -1151,7 +1152,7 @@ class Stage0MysqlIntegrationTest {
                     String no, int fen, String openid, String description, String timeExpire) {
                 throw new UnsupportedOperationException();
             }
-            @Override public Transaction query(String no) { throw new UnsupportedOperationException(); }
+            @Override public Transaction query(String no) { return paymentRemote.get(); }
             @Override public void close(String no) { throw new UnsupportedOperationException(); }
             @Override public Transaction parseNotification(
                     String serial, String nonce, String signature, String timestamp,
@@ -1179,6 +1180,9 @@ class Stage0MysqlIntegrationTest {
         paid.setPayer(payer);
         paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
 
+        paymentRemote.set(paid);
+        // Lost notification: a merchant-scoped query recovers the normal transaction.
+        assertEquals("SUCCESS:PAID",payments.verifyExceptionPayment(merchantId,outTradeNo));
         payments.handleVerifiedNotification(paid);
         payments.handleVerifiedNotification(paid);
 
@@ -1322,6 +1326,28 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1L, review.total());
         assertEquals("test review", review.items().get(0).reviewReason());
         assertEquals(0L, adminPayments.list(otherMerchant, null, null, true, 1, 20).total());
+
+        var exceptions=new com.jiejie.fahuo.app.service.PaymentExceptionService(jdbc,
+                new DataSourceTransactionManager(jdbc.getDataSource()),payments,refunds,"payment-test");
+        exceptions.scan(merchantId);
+        var cases=exceptions.list(merchantId,"OPEN",1,100);
+        assertTrue(cases.total()>0);
+        var reviewCase=cases.items().stream().filter(x->"ORDER_PAYMENT_REVIEW".equals(x.code())).findFirst().orElseThrow();
+        exceptions.scan(merchantId);
+        assertEquals(cases.total(),exceptions.list(merchantId,"OPEN",1,100).total());
+        assertThrows(BusinessException.class,()->exceptions.get(otherMerchant,reviewCase.id()));
+        assertEquals(0L,exceptions.list(otherMerchant,null,1,100).total());
+        assertEquals("SUCCESS:PAYMENT_REVIEW",exceptions.sync(merchantId,reviewCase.id(),1L).lastSyncResult());
+        assertThrows(BusinessException.class,()->exceptions.sync(merchantId,reviewCase.id(),1L));
+        assertEquals("REVIEW_PENDING",exceptions.submit(merchantId,reviewCase.id(),1L,"已核实，待独立复核").status());
+        assertThrows(BusinessException.class,()->exceptions.review(merchantId,reviewCase.id(),1L,true,"自审禁止"));
+        assertEquals("OPEN",exceptions.review(merchantId,reviewCase.id(),2L,false,"需要补充说明").status());
+        exceptions.submit(merchantId,reviewCase.id(),1L,"补充核实");
+        assertEquals("REVIEWED",exceptions.review(merchantId,reviewCase.id(),2L,true,"仅确认核实记录").status());
+        assertEquals("PAYMENT_REVIEW",jdbc.queryForObject("SELECT order_status FROM sales_order WHERE id=?",String.class,order.orderId()));
+        assertEquals(8L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        assertEquals("OPEN",exceptions.reopen(merchantId,reviewCase.id(),2L,"重新核实").status());
+        assertEquals(7,exceptions.events(merchantId,reviewCase.id()).size());
     }
 
 

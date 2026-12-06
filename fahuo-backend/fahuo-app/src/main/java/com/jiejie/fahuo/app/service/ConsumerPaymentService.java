@@ -141,6 +141,28 @@ public class ConsumerPaymentService {
         settleSuccessfulTransaction(transaction);
     }
 
+    /** Merchant-scoped exception check: query only, except verified SUCCESS settlement. */
+    public String verifyExceptionPayment(long merchantId, String outTradeNo) {
+        requireWechatEnabled();
+        String local = jdbc.query("""
+                SELECT status FROM payment_transaction WHERE merchant_id=? AND out_trade_no=? AND payment_channel='WECHAT'
+                """, rs -> rs.next() ? rs.getString(1) : null, merchantId, outTradeNo);
+        if (local == null) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "本地支付单不存在");
+        Transaction remote = wechat.query(outTradeNo);
+        if (remote == null || remote.getTradeState() == null
+                || !outTradeNo.equals(remote.getOutTradeNo())
+                || !wechat.merchantId().equals(remote.getMchid()) || !wechat.appId().equals(remote.getAppid()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "微信查单身份或状态不一致");
+        if (isSuccess(remote)) {
+            settleSuccessfulTransaction(remote);
+        }
+        String orderState = jdbc.query("""
+                SELECT o.order_status FROM sales_order o JOIN payment_transaction p
+                ON p.merchant_id=o.merchant_id AND p.order_id=o.id WHERE p.merchant_id=? AND p.out_trade_no=?
+                """, rs -> rs.next() ? rs.getString(1) : null, merchantId,outTradeNo);
+        return remote.getTradeState().name() + ":" + (orderState == null ? "UNKNOWN" : orderState);
+    }
+
     /**
      * Background reconciliation for recent pending orders. Notifications are
      * the primary signal, but a lost callback must not leave a paid order
@@ -511,8 +533,10 @@ public class ConsumerPaymentService {
             }
             validateRemoteTransaction(transaction, payment);
 
-            if ("SUCCESS".equals(payment.status())
-                    && transaction.getTransactionId().equals(payment.transactionId())) {
+            if ("SUCCESS".equals(payment.status())) {
+                if (!transaction.getTransactionId().equals(payment.transactionId())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "已成功支付单的微信交易号不一致");
+                }
                 return null;
             }
 

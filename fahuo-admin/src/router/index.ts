@@ -79,6 +79,12 @@ const router = createRouter({
           component: () => import('../views/reconciliation/index.vue'),
           meta: { title: '支付对账中心', permission: 'RECONCILIATION_READ' },
         },
+        {
+          path: 'payment-exceptions',
+          name: 'payment-exceptions',
+          component: () => import('../views/payment-exceptions/index.vue'),
+          meta: { title: '支付异常处理', permission: 'PAYMENT_EXCEPTION_READ' },
+        },
       ],
     },
 
