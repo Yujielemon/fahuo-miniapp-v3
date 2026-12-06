@@ -451,25 +451,42 @@ public class ConsumerPaymentService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "微信支付交易状态不是 SUCCESS");
         }
         inTransaction(() -> {
-            PaymentRow payment = jdbc.query("""
+            // Lock order before payment attempt. Checkout creation uses the same
+            // order -> payment lock order, avoiding a callback/checkout deadlock.
+            PaymentRow paymentReference = jdbc.query("""
                     SELECT id, merchant_id, order_id, customer_id, out_trade_no,
                            amount, status, transaction_id
                     FROM payment_transaction
                     WHERE out_trade_no=?
-                    FOR UPDATE
                     """, rs -> rs.next() ? new PaymentRow(
                     rs.getLong("id"), rs.getLong("merchant_id"), rs.getLong("order_id"),
                     rs.getLong("customer_id"), rs.getString("out_trade_no"),
                     rs.getBigDecimal("amount"), rs.getString("status"),
                     rs.getString("transaction_id")) : null,
                     transaction.getOutTradeNo());
-            if (payment == null) {
+            if (paymentReference == null) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "微信支付单号不存在");
             }
 
-            validateRemoteTransaction(transaction, payment);
-            OrderPaymentRow order = findOrderByIdForUpdate(payment.merchantId(), payment.orderId());
+            OrderPaymentRow order = findOrderByIdForUpdate(
+                    paymentReference.merchantId(), paymentReference.orderId());
             if (order == null) throw new IllegalStateException("支付单关联订单不存在");
+
+            PaymentRow payment = jdbc.query("""
+                    SELECT id, merchant_id, order_id, customer_id, out_trade_no,
+                           amount, status, transaction_id
+                    FROM payment_transaction
+                    WHERE id=? FOR UPDATE
+                    """, rs -> rs.next() ? new PaymentRow(
+                    rs.getLong("id"), rs.getLong("merchant_id"), rs.getLong("order_id"),
+                    rs.getLong("customer_id"), rs.getString("out_trade_no"),
+                    rs.getBigDecimal("amount"), rs.getString("status"),
+                    rs.getString("transaction_id")) : null,
+                    paymentReference.id());
+            if (payment == null) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "微信支付单号不存在");
+            }
+            validateRemoteTransaction(transaction, payment);
 
             if ("SUCCESS".equals(payment.status())
                     && transaction.getTransactionId().equals(payment.transactionId())) {
