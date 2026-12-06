@@ -58,6 +58,50 @@
 - 用户只能访问自己的购物车、地址和订单。
 - openid、unionid 等身份标识按必要性和平台规则存储。
 
+### 3.1.1 微信登录、客户绑定及会话管理
+
+1. 小程序调用 `wx.login()` 获取一次性 code，并只将 code 提交到本系统后端。
+2. 后端使用服务器环境变量 `WECHAT_MINIAPP_APP_ID`、`WECHAT_MINIAPP_APP_SECRET` 调用微信 `auth.code2Session`，验证 code 并取得 openid、session_key；满足平台条件时也可能取得 unionid。
+3. 后端按当前配置的消费者商家主体查询 `customer.wx_openid`。首次登录时自动创建一条客户记录；再次登录复用同一客户 ID。
+4. 微信 openid 与 customer 通过数据库唯一键 `(merchant_id, wx_openid)` 绑定。unionid 仅在微信返回且本地尚未记录时补充。
+5. 后端签发本系统消费者 JWT 和随机刷新令牌。JWT 主体类型为 `CONSUMER`，包含服务端确认的 customerId、merchantId；不包含 openid、session_key 或 AppSecret。
+6. 刷新令牌仅以 SHA-256 摘要存入 `customer_refresh_token`，每次刷新均轮换旧令牌；退出登录撤销当前刷新令牌。
+
+安全边界：
+- `session_key` 只在服务端接收，不落库、不返回给小程序、不写入日志。
+- 微信 AppSecret 只通过后端环境变量配置，禁止写入小程序代码、Git 仓库或 API 响应。
+- 客户端不得提交 openid、unionid、customerId、merchantId 或身份类型来决定登录身份；这些字段全部由服务端验证和数据库映射。
+- 当前自动绑定规则是：同一商家主体内，一个小程序 openid 对应一条 customer 记录。没有 openid 的历史客户记录不会按昵称或客户端传入的客户编号自动合并；后续需要手机号授权时，再通过微信手机号凭证完成安全的历史客户关联。
+- 员工 JWT 与消费者 JWT 使用不同主体类型及 Spring Security authority，消费者令牌不能访问商家后台接口。
+- 访问令牌有效期默认 15 分钟，刷新令牌默认 7 天；刷新令牌使用后立即轮换，重复使用旧令牌会被拒绝。
+
+接口：
+
+`POST /api/v1/auth/wechat/login`
+
+请求：
+```json
+{ "code": "wx.login 返回的一次性 code" }
+```
+
+`POST /api/v1/auth/wechat/refresh`
+
+请求：
+```json
+{ "refreshToken": "服务端签发的刷新令牌" }
+```
+
+`POST /api/v1/auth/wechat/logout`
+
+需要消费者 Bearer Access Token，请求：
+```json
+{ "refreshToken": "当前刷新令牌" }
+```
+
+`GET /api/v1/consumer/me`
+
+需要消费者 Bearer Access Token，返回 customerId、merchantId、displayName、phone、createdAt，不返回 openid 或 unionid。
+
 ### 3.2 商家管理员
 
 - 管理端登录后取得管理会话。
@@ -75,8 +119,10 @@
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| POST | /auth/wechat/login | 微信登录 | 公开入口，服务端校验凭证 |
-| GET | /me | 获取当前用户资料 | 消费者 |
+| POST | /auth/wechat/login | 微信登录并绑定客户身份 | 公开入口，服务端校验凭证 |
+| POST | /auth/wechat/refresh | 刷新消费者会话 | 刷新令牌 |
+| POST | /auth/wechat/logout | 退出消费者登录并撤销刷新令牌 | 消费者 |
+| GET | /consumer/me | 获取当前消费者及客户资料 | 消费者 |
 | GET | /products/search?q= | 按款式/规格编号搜索 | 可公开查询或登录后查询，待定 |
 | GET | /products/{productId} | 商品详情 | 消费者 |
 | GET | /skus/{skuId} | 规格详情及可售状态 | 消费者 |
@@ -231,7 +277,7 @@
 安全约束：
 - 消费者端不得传入 `customerId` 或 `quotedAt`。客户身份和报价时间不能由客户端自行指定。
 - 报价时间由服务端统一取当前时间；直播活动必须处于启用状态且当前时间在活动有效期内才会命中。
-- 当前仓库尚未实现消费者微信身份认证，因此公开报价接口暂时按未识别客户计算 A/B/D；C 客户专属价不会根据客户端自行提交的客户编号匹配。微信身份认证接入后，服务端再通过已验证身份绑定 customer 记录并启用 C。
+- 未登录消费者按匿名身份计算，不命中客户专属价；携带有效消费者 Bearer Token 时，后端从已验证的 ConsumerPrincipal 读取 customerId 和 merchantId，自动启用 C，不接受客户端传入 customerId。
 - 商品规格和直播活动均按当前消费者商城配置的商家隔离校验；不能跨商家查询。
 - 报价结果仅用于展示和购物车预览，不锁定库存、不构成订单。创建订单时必须重新计算价格和库存。
 
