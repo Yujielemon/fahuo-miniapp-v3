@@ -43,7 +43,7 @@ public class AdminWarehouseService {
                 // The warehouse lock prevents new allocations; existing orders are conservatively checked.
                 Long active=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND warehouse_id=?
-                    AND order_status NOT IN ('CLOSED','COMPLETED')
+                    AND order_status NOT IN ('CLOSED','COMPLETED','REFUNDED')
                     """,Long.class,m,id);
                 Long pending=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM inventory_operation WHERE merchant_id=? AND status='PENDING'

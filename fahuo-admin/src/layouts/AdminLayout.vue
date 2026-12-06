@@ -134,9 +134,13 @@ async function handleLogout(): Promise<void> {
           <template #title>支付异常处理</template>
         </el-menu-item>
 
-        <el-menu-item index="future-finance" disabled>
+        <el-menu-item v-if="auth.hasPermission('FINANCE_READ')" index="/finance-center">
           <el-icon><Wallet /></el-icon>
-          <template #title>财务中心（待开发）</template>
+          <template #title>财务中心</template>
+        </el-menu-item>
+        <el-menu-item v-if="auth.hasPermission('AFTERSALE_READ')" index="/aftersale">
+          <el-icon><Tickets /></el-icon>
+          <template #title>退款库存恢复</template>
         </el-menu-item>
 
         <el-menu-item index="future-analytics" disabled>

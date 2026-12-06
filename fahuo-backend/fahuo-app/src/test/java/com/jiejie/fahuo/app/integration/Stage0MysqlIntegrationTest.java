@@ -1547,6 +1547,45 @@ class Stage0MysqlIntegrationTest {
         assertEquals("FAILED",logistics.sync(merchantId,wxBill.id(),actor,failedGateway,"payment-test").syncStatus());
         assertEquals(1,orders.getOrder(principal,next.orderNo()).shipment().tracks().size());
         assertEquals(6L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        var restockLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
+        var restockTm=new DataSourceTransactionManager(jdbc.getDataSource());
+        var restocks=new com.jiejie.fahuo.app.service.AdminRefundRestockService(jdbc,restockTm,new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,restockTm,restockLogs),restockLogs);
+        assertThrows(BusinessException.class,()->restocks.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(normal.orderNo(),"restock-key-shipped","已发货",true)));
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",merchantId,cartId,skuId);
+        var refundable=transaction.execute(s->orders.createOrder(principal,address.id(),"payment-order-key-004",""));
+        String refundableTrade="52345678901234567890123456789012";
+        jdbc.update("INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status) VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')",merchantId,refundable.orderId(),customerId,refundableTrade);
+        paid.setOutTradeNo(refundableTrade);paid.setTransactionId("4200000000000000000000000000000006");paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        payments.handleVerifiedNotification(paid);
+        var command=new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(refundable.orderNo(),"restock-key-00001","原仓商品已核实",true);
+        assertThrows(BusinessException.class,()->restocks.submit(merchantId,actor,command));
+        var refundGateway2=new com.jiejie.fahuo.app.wechat.WechatRefundGateway(){
+            public boolean isEnabled(){return true;}
+            public boolean refundCreationEnabled(){return true;}
+            public RefundResult createRefund(String txn,String no,long fen,long total,String reason){return new RefundResult(no,refundableTrade,txn,"refund-"+no,"SUCCESS",fen,total,"CNY");}
+            public RefundResult queryRefund(String no){throw new UnsupportedOperationException();}
+            public String parseRefundNotification(String serial,String nonce,String signature,String timestamp,String signType,String body){throw new UnsupportedOperationException();}
+        };
+        var refundableService=new com.jiejie.fahuo.app.service.AdminRefundService(jdbc,refundGateway2,restockTm);
+        assertEquals("SUCCESS",refundableService.create(merchantId,actor,refundableTrade,new BigDecimal("50.00"),"全额退款测试","refund-key-restock-01").status());
+        jdbc.update("""
+            INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+            VALUES(?,'restock-reviewer','test-only-hash','库存复核员',1,0,NOW(3))
+            """,merchantId);
+        long reviewer=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='restock-reviewer'",Long.class,merchantId);
+        var restock=restocks.submit(merchantId,actor,command);
+        assertEquals(restock.id(),restocks.submit(merchantId,actor,command).id());
+        assertEquals(5L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        assertThrows(BusinessException.class,()->restocks.review(merchantId,restock.id(),actor,true,true,"自审"));
+        assertThrows(BusinessException.class,()->restocks.review(merchantId,restock.id(),reviewer,true,false,"未核实实物"));
+        assertThrows(BusinessException.class,()->restocks.review(otherMerchant,restock.id(),reviewer,true,true,"越权"));
+        assertEquals("APPROVED",restocks.review(merchantId,restock.id(),reviewer,true,true,"实物及凭证确认").status());
+        restocks.review(merchantId,restock.id(),reviewer,true,true,"实物及凭证确认");
+        assertEquals(6L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        assertEquals("REFUNDED",orders.getOrder(principal,refundable.orderNo()).orderStatus());
+        assertEquals("PAID",orders.getOrder(principal,refundable.orderNo()).paymentStatus());
+        assertThrows(BusinessException.class,()->shipping.create(merchantId,refundable.orderNo(),actor));
+        assertThrows(BusinessException.class,()->restocks.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(refundable.orderNo(),"restock-key-00002","重复恢复",true)));
     }
 
 

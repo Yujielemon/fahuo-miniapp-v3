@@ -4,6 +4,7 @@ const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
   PAYMENT_REVIEW: '已付款，待人工核实',
   CLOSED: '已关闭',
+  REFUNDED: '已全额退款',
   PAID: '已付款',
   PROCESSING: '处理中',
   SHIPPED: '已发货',

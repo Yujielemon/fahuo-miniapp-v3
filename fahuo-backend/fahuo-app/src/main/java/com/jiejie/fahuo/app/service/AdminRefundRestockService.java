@@ -80,6 +80,15 @@ public class AdminRefundRestockService {
         for(Item i:items)byId.put(i.id(),i);
         for(Reservation r:reservations){Item i=byId.get(r.itemId());if(i==null||i.sku()!=r.sku()||r.warehouse()!=o.warehouseId()||!"DEDUCTED".equals(r.status()))bad("RESTOCK_ITEMS","库存扣减记录异常");counts.merge(r.itemId(),r.qty(),Math::addExact);}
         for(Item i:items){if(counts.getOrDefault(i.id(),0L)!=i.qty())bad("RESTOCK_ITEMS","库存扣减数量不匹配");quantities.merge(i.sku(),i.qty(),Math::addExact);}
+        var deductions=jdbc.query("""
+            SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta FROM inventory_txn
+            WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT' FOR UPDATE
+            """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),m,o.id());
+        Map<Long,Long> deducted=new TreeMap<>();
+        for(Deduction d:deductions){
+            if(d.warehouse()!=o.warehouseId()||d.onHand()>=0||d.onHand()!=d.reserved()||deducted.putIfAbsent(d.sku(),-d.onHand())!=null)bad("RESTOCK_DEDUCTION","原库存扣减流水异常");
+        }
+        if(!deducted.equals(quantities))bad("RESTOCK_DEDUCTION","原库存扣减流水与订单不一致");
         return quantities;
     }
     private Order lockOrder(long m,String no){
@@ -95,6 +104,7 @@ public class AdminRefundRestockService {
     private record Order(long id,long warehouseId,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reason){}
     private record Payment(long id,String status,BigDecimal amount){}
     private record Refund(String status,BigDecimal amount){}
+    private record Deduction(long warehouse,long sku,long onHand,long reserved){}
     private record Task(long id,String status){}
     private record Item(long id,long sku,long qty){}
     private record Reservation(long itemId,long sku,long warehouse,long qty,String status){}

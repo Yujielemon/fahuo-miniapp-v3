@@ -1,0 +1,40 @@
+<script setup lang="ts">
+import {onMounted,reactive,ref} from 'vue'
+import {ElMessage,ElMessageBox} from 'element-plus'
+import {http} from '../../api/http'
+import type {ApiResponse} from '../../api/types'
+import {getErrorMessage} from '../../api/error'
+import {useAuthStore} from '../../stores/auth'
+const auth=useAuthStore(),base='/v1/admin/finance/center'
+interface Overview{receipts:number;refunds:number;netReceipts:number;unconfirmedRefunds:number;purchaseAccrued:number;supplierPayments:number;supplierRefunds:number;expenses:number;due:number;recoverable:number;recordedNetCashFlow:number}
+interface Settlement{purchaseId:number;purchaseNo:string;supplierId:number;supplierName:string;accrued:number;paid:number;refunded:number;due:number;recoverable:number}
+interface Voucher{id:number;type:string;purchaseId:number|null;voucherNo:string;amount:number;occurredOn:string;reason:string;status:string;createdBy:number;reviewedBy:number|null;reviewNote:string|null}
+interface Page<T>{items:T[];total:number}
+const overview=ref<Overview|null>(null),settlements=ref<Settlement[]>([]),records=ref<Voucher[]>([])
+const tab=ref('settlements'),page=ref(1),total=ref(0),supplierId=ref<number>(),status=ref(''),busy=ref(false),loading=ref(false),dialog=ref(false)
+const labels:Record<string,string>={SUPPLIER_PAYMENT:'供应商已付款',SUPPLIER_REFUND:'供应商退款到账',EXPENSE:'其他已支付费用',PENDING:'待复核',APPROVED:'已通过',REJECTED:'已驳回'}
+const fields:[keyof Overview,string][]=[['receipts','历史成功收款'],['refunds','历史成功退款'],['netReceipts','净收款'],['unconfirmedRefunds','非成功退款申请金额'],['purchaseAccrued','采购净验收'],['supplierPayments','已复核供应商付款'],['supplierRefunds','已复核供应商退款到账'],['expenses','已复核其他支出'],['due','采购待结算参考'],['recoverable','采购应收回参考'],['recordedNetCashFlow','已记录净资金流参考']]
+const form=reactive<{type:string;purchaseId:number|undefined;voucherNo:string;amount:number;occurredOn:string;reason:string}>({type:'EXPENSE',purchaseId:undefined,voucherNo:'',amount:0,occurredOn:'',reason:''})
+let seq=0
+async function get<T>(path:string,params?:Record<string,unknown>){const {data}=await http.get<ApiResponse<T>>(base+path,{params});if(data.code!=='SUCCESS')throw new Error(data.message);return data.data}
+async function post<T>(path:string,body:unknown){const {data}=await http.post<ApiResponse<T>>(base+path,body);if(data.code!=='SUCCESS')throw new Error(data.message);return data.data}
+async function load(){const n=++seq;loading.value=true;try{const o=await get<Overview>('/overview');if(n!==seq)return;overview.value=o;const params={page:page.value,pageSize:20};if(tab.value==='settlements'){const r=await get<Page<Settlement>>('/settlements',{...params,supplierId:supplierId.value});if(n===seq){settlements.value=r.items;total.value=r.total}}else{const r=await get<Page<Voucher>>('/records',{...params,status:status.value||undefined});if(n===seq){records.value=r.items;total.value=r.total}}}catch(e){if(n===seq){overview.value=null;settlements.value=[];records.value=[];total.value=0;ElMessage.error(getErrorMessage(e))}}finally{if(n===seq)loading.value=false}}
+function search(){page.value=1;void load()}
+function begin(type='EXPENSE',row?:Settlement){Object.assign(form,{type,purchaseId:row?.purchaseId,voucherNo:'',amount:0,occurredOn:'',reason:''});dialog.value=true}
+async function submit(){if(busy.value)return;busy.value=true;try{await ElMessageBox.confirm('仅登记已实际发生并有外部凭证的款项，不会发起付款。','确认登记');await post<Voucher>('/records',{...form,purchaseId:form.type==='EXPENSE'?null:form.purchaseId});dialog.value=false;tab.value='records';status.value='PENDING';page.value=1;ElMessage.success('凭证待独立复核');await load()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
+async function review(row:Voucher,approve:boolean){if(busy.value)return;busy.value=true;try{const r=await ElMessageBox.prompt(approve?'独立核实外部真实凭证、金额和采购归属。':'填写驳回说明','财务复核',{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入1至255字'});await post<Voucher>('/records/'+row.id+'/review',{approve,note:r.value});ElMessage.success('复核已记录');await load()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
+onMounted(load)
+</script>
+<template>
+ <el-card>
+  <template #header><strong>财务管理中心</strong></template>
+  <el-alert title="全历史累计、人民币。成功支付含异常收款；净资金流只含本系统记录，不等于银行余额、营业收入或利润。外部付款凭证仅登记，不自动付款。" type="warning" :closable="false"/>
+  <el-row v-if="overview" :gutter="12" style="margin-top:12px"><el-col v-for="f in fields" :key="f[0]" :xs="12" :sm="8" :lg="6" style="margin-bottom:12px"><el-card shadow="never"><div>{{f[1]}}</div><strong style="font-size:20px">{{Number(overview[f[0]]).toFixed(2)}}</strong></el-card></el-col></el-row>
+  <el-tabs v-model="tab" @tab-change="search"><el-tab-pane label="采购结算参考" name="settlements"/><el-tab-pane label="外部财务凭证" name="records"/></el-tabs>
+  <el-form inline><el-form-item v-if="tab==='settlements'" label="供应商ID"><el-input-number v-model="supplierId" :min="1" :controls="false"/></el-form-item><el-form-item v-else label="凭证状态"><el-select v-model="status" clearable style="width:140px"><el-option v-for="s in ['PENDING','APPROVED','REJECTED']" :key="s" :value="s" :label="labels[s]"/></el-select></el-form-item><el-button @click="search">查询</el-button><el-button v-if="auth.hasPermission('FINANCE_RECORD')" type="primary" @click="begin()">登记其他费用</el-button></el-form>
+  <el-table v-if="tab==='settlements'" :data="settlements" v-loading="loading"><el-table-column prop="purchaseId" label="采购ID"/><el-table-column prop="purchaseNo" label="采购单" min-width="210"/><el-table-column prop="supplierName" label="供应商" min-width="130"/><el-table-column prop="accrued" label="净验收"/><el-table-column prop="paid" label="已登记付款"/><el-table-column prop="refunded" label="已登记收回"/><el-table-column prop="due" label="待结算参考"/><el-table-column prop="recoverable" label="应收回参考"/><el-table-column v-if="auth.hasPermission('FINANCE_RECORD')" label="操作" min-width="190"><template #default="{row}"><el-button v-if="Number(row.due)>0" link @click="begin('SUPPLIER_PAYMENT',row)">登记付款</el-button><el-button v-if="Number(row.recoverable)>0" link @click="begin('SUPPLIER_REFUND',row)">登记退款到账</el-button></template></el-table-column></el-table>
+  <el-table v-else :data="records" v-loading="loading"><el-table-column prop="id" label="ID"/><el-table-column label="类型" min-width="145"><template #default="{row}">{{labels[row.type]}}</template></el-table-column><el-table-column prop="purchaseId" label="采购ID"/><el-table-column prop="voucherNo" label="外部凭证号" min-width="160"/><el-table-column prop="amount" label="金额"/><el-table-column prop="occurredOn" label="发生日期" min-width="115"/><el-table-column prop="reason" label="说明" min-width="140"/><el-table-column label="状态"><template #default="{row}">{{labels[row.status]}}</template></el-table-column><el-table-column prop="reviewNote" label="复核说明"/><el-table-column label="操作" min-width="130"><template #default="{row}"><template v-if="row.status==='PENDING'&&auth.hasPermission('FINANCE_APPROVE')"><el-button link :disabled="busy" @click="review(row,true)">通过</el-button><el-button link :disabled="busy" @click="review(row,false)">驳回</el-button></template></template></el-table-column></el-table>
+  <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total,prev,pager,next" @current-change="load"/>
+  <el-dialog v-model="dialog" :title="labels[form.type]" width="min(600px,96vw)"><el-form label-width="115px"><el-form-item v-if="form.type!=='EXPENSE'" label="采购ID">{{form.purchaseId}}</el-form-item><el-form-item label="外部凭证编号"><el-input v-model="form.voucherNo" maxlength="96"/></el-form-item><el-form-item label="金额（元）"><el-input-number v-model="form.amount" :min="0.01" :precision="2" :controls="false"/></el-form-item><el-form-item label="实际发生日期"><el-date-picker v-model="form.occurredOn" type="date" value-format="YYYY-MM-DD"/></el-form-item><el-form-item label="核实说明"><el-input v-model="form.reason" type="textarea" maxlength="255"/></el-form-item></el-form><template #footer><el-button type="primary" :loading="busy" @click="submit">提交复核</el-button></template></el-dialog>
+ </el-card>
+</template>

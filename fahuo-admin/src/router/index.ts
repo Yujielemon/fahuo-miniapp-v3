@@ -80,6 +80,18 @@ const router = createRouter({
           meta: { title: '发货管理', permission: 'SHIPPING_READ' },
         },
         {
+          path: 'finance-center',
+          name: 'finance-center',
+          component: () => import('../views/finance-center/index.vue'),
+          meta: { title: '财务中心', permission: 'FINANCE_READ' },
+        },
+        {
+          path: 'aftersale',
+          name: 'aftersale',
+          component: () => import('../views/aftersale/index.vue'),
+          meta: { title: '退款库存恢复', permission: 'AFTERSALE_READ' },
+        },
+        {
           path: 'purchase',
           name: 'purchase',
           component: () => import('../views/purchase/index.vue'),
