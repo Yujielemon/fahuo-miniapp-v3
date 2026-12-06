@@ -5,6 +5,7 @@ import com.jiejie.fahuo.product.ProductManagementService;
 import com.jiejie.fahuo.product.ProductBasePriceService;
 import com.jiejie.fahuo.product.PriceRuleService;
 import com.jiejie.fahuo.product.PriceRuleService.PriceRuleCommand;
+import com.jiejie.fahuo.product.SchemeEPricingService;
 import java.math.BigDecimal;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -328,6 +329,88 @@ class Stage0MysqlIntegrationTest {
                 VALUES (?, 'LIVE-BAD', '无效时间活动',
                         '2026-12-06 12:00:00.000', '2026-12-06 11:00:00.000', 1)
                 """, merchantId));
+    }
+
+    @Test
+    void schemeEQuoteResolvesBaseAndSkuPricesAndReportsCustomerLivestreamConflict() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('quote-test','价格试算测试')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='quote-test'", Long.class);
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'QUOTE-STYLE', '价格试算商品', 1, 0, 100.00)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='QUOTE-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,status,base_price)
+                VALUES(?, ?, 'QUOTE-SKU', 1, 110.00)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='QUOTE-SKU'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'quote-openid', '专属客户', 1)
+                """, merchantId);
+        Long customerId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='quote-openid'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO customer_product_price
+                  (merchant_id,customer_id,product_id,sku_id,price,status)
+                VALUES (?, ?, ?, NULL, 90.00, 1), (?, ?, ?, ?, 95.00, 1)
+                """, merchantId, customerId, productId,
+                merchantId, customerId, productId, skuId);
+        jdbc.update("""
+                INSERT INTO livestream_price_activity
+                  (merchant_id,activity_code,activity_name,starts_at,ends_at,status)
+                VALUES (?, 'QUOTE-LIVE', '试算直播',
+                        '2026-12-06 10:00:00.000', '2026-12-06 11:00:00.000', 1)
+                """, merchantId);
+        Long activityId = jdbc.queryForObject(
+                "SELECT id FROM livestream_price_activity WHERE merchant_id=? AND activity_code='QUOTE-LIVE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO livestream_price_activity_item
+                  (merchant_id,activity_id,product_id,sku_id,activity_price)
+                VALUES (?, ?, ?, NULL, 80.00), (?, ?, ?, ?, 85.00)
+                """, merchantId, activityId, productId,
+                merchantId, activityId, productId, skuId);
+
+        SchemeEPricingService pricing = new SchemeEPricingService(jdbc);
+        java.time.LocalDateTime duringLive = java.time.LocalDateTime.parse("2026-12-06T10:30:00");
+        var baseQuote = pricing.quote(merchantId, skuId, null, null, duringLive);
+        assertEquals(new BigDecimal("110.00"), baseQuote.finalPrice());
+        assertEquals("SKU_BASE", baseQuote.priceSource());
+
+        var customerQuote = pricing.quote(merchantId, skuId, customerId, null, duringLive);
+        assertEquals(new BigDecimal("95.00"), customerQuote.finalPrice());
+        assertEquals("CUSTOMER_SPECIAL", customerQuote.priceSource());
+
+        var liveQuote = pricing.quote(merchantId, skuId, null, activityId, duringLive);
+        assertEquals(new BigDecimal("85.00"), liveQuote.finalPrice());
+        assertEquals("LIVESTREAM_ACTIVITY", liveQuote.priceSource());
+
+        var conflictQuote = pricing.quote(merchantId, skuId, customerId, activityId, duringLive);
+        assertTrue(conflictQuote.resolutionRequired());
+        assertNull(conflictQuote.finalPrice());
+        assertEquals("CUSTOMER_VS_LIVESTREAM_POLICY_REQUIRED", conflictQuote.resolutionReason());
+
+        jdbc.update("UPDATE product_sku SET base_price=NULL WHERE merchant_id=? AND id=?",
+                merchantId, skuId);
+        var inheritedQuote = pricing.quote(merchantId, skuId, null, null, duringLive);
+        assertEquals(new BigDecimal("100.00"), inheritedQuote.finalPrice());
+        assertEquals("PRODUCT_BASE", inheritedQuote.priceSource());
+
+        assertThrows(RuntimeException.class, () -> pricing.quote(
+                merchantId, skuId, null, activityId,
+                java.time.LocalDateTime.parse("2026-12-06T11:00:00")));
     }
 
     @Test
