@@ -11,6 +11,7 @@ server:
 spring:
   servlet:
     multipart:
+      location: ${FAHUO_UPLOAD_TMP:/var/lib/fahuo/upload-tmp}
       max-file-size: 10MB
       max-request-size: 12MB
   application:
