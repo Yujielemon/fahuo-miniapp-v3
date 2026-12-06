@@ -151,9 +151,9 @@ async function handleLogout(): Promise<void> {
           <template #title>退款库存恢复</template>
         </el-menu-item>
 
-        <el-menu-item index="future-analytics" disabled>
+        <el-menu-item v-if="auth.hasPermission('ANALYTICS_READ')" index="/analytics">
           <el-icon><DataAnalysis /></el-icon>
-          <template #title>经营分析（待开发）</template>
+          <template #title>经营分析</template>
         </el-menu-item>
 
         <el-menu-item index="future-system" disabled>

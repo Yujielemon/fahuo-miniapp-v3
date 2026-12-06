@@ -38,6 +38,12 @@ const router = createRouter({
           meta: { title: '工作台' },
         },
         {
+          path: 'analytics',
+          name: 'analytics',
+          component: () => import('../views/dashboard/index.vue'),
+          meta: { title: '经营分析', permission: 'ANALYTICS_READ' },
+        },
+        {
           path: 'products',
           name: 'products',
           component: () => import('../views/products/index.vue'),
