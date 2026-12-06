@@ -64,16 +64,18 @@ public class AdminRefundService {
                     || !"CNY".equals(p.currency()) || p.transactionId()==null || p.transactionId().isBlank())
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","仅支持正常已支付且未发货订单；异常收款及售后需另行核实");
             // Reserve every refund including unknown/abnormal/closed; never free a disputed amount automatically.
-            BigDecimal reserved = jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND payment_id=?",
-                    BigDecimal.class, merchantId, p.id());
-            if (reserved == null || reserved.add(amount).compareTo(p.amount())>0)
+            BigDecimal reserved = jdbc.query("""
+                    SELECT amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE
+                    """, (rs,n)->rs.getBigDecimal(1), merchantId,p.id()).stream()
+                    .reduce(BigDecimal.ZERO,BigDecimal::add);
+            if (reserved.add(amount).compareTo(p.amount())>0)
                 throw BusinessException.conflict("REFUND_AMOUNT_EXCEEDED","超过可申请退款金额");
             String no = UUID.randomUUID().toString().replace("-","");
             jdbc.update("""
                     INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason)
                     VALUES(?,?,?,?,?,?,?)
                     """,merchantId,p.id(),operatorId,key,no,amount,cleanReason);
-            return find(merchantId,no,false);
+            return find(merchantId,no,true);
         });
         Objects.requireNonNull(row);
         // The same merchant refund number is always reused after an uncertain response.
@@ -158,7 +160,7 @@ public class AdminRefundService {
                 rs->rs.next()?map(rs):null,merchantId,no);
     }
     private RefundRow findByKey(long merchantId,String key) {
-        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.idempotency_key=?",
+        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.idempotency_key=? FOR UPDATE",
                 rs->rs.next()?map(rs):null,merchantId,key);
     }
     private RefundRow require(long merchantId,String no) {
