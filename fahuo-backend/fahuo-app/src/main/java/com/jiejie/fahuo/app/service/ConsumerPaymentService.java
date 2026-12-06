@@ -130,6 +130,50 @@ public class ConsumerPaymentService {
     }
 
     /**
+     * Background reconciliation for recent pending orders. Notifications are
+     * the primary signal, but a lost callback must not leave a paid order
+     * looking unpaid indefinitely.
+     */
+    public int reconcilePendingPayments() {
+        if (!wechat.isEnabled()) return 0;
+        List<PendingCandidate> candidates = inTransaction(() -> jdbc.query("""
+                SELECT o.order_no, p.out_trade_no
+                FROM sales_order o
+                JOIN payment_transaction p ON p.id=(
+                    SELECT p2.id FROM payment_transaction p2
+                    WHERE p2.merchant_id=o.merchant_id AND p2.order_id=o.id
+                    ORDER BY p2.attempt_no DESC LIMIT 1
+                )
+                WHERE o.order_status='PENDING_PAYMENT'
+                  AND o.payment_status='UNPAID'
+                  AND o.payment_deadline_at>NOW(3)
+                  AND p.status IN ('PREPAY','UNKNOWN')
+                  AND p.updated_at<=DATE_SUB(NOW(3), INTERVAL 10 SECOND)
+                ORDER BY p.updated_at, p.id
+                LIMIT 100
+                """, (rs, rowNum) -> new PendingCandidate(
+                rs.getString("order_no"), rs.getString("out_trade_no"))));
+        int paidCount = 0;
+        for (PendingCandidate candidate : candidates) {
+            try {
+                Transaction remote = wechat.query(candidate.outTradeNo());
+                if (isSuccess(remote)) {
+                    settleSuccessfulTransaction(remote);
+                    paidCount++;
+                } else if (remote != null && remote.getTradeState() != null
+                        && (remote.getTradeState() == Transaction.TradeStateEnum.CLOSED
+                        || remote.getTradeState() == Transaction.TradeStateEnum.PAYERROR
+                        || remote.getTradeState() == Transaction.TradeStateEnum.REVOKED)) {
+                    markAttemptClosed(candidate.outTradeNo());
+                }
+            } catch (RuntimeException exception) {
+                log.warn("定时核实微信支付状态失败，订单号={}", candidate.orderNo());
+            }
+        }
+        return paidCount;
+    }
+
+    /**
      * Expiry worker: query and close the remote WeChat order before releasing
      * local reservations. This prevents a local timeout from racing a payment
      * that WeChat has already accepted.
@@ -817,6 +861,8 @@ public class ConsumerPaymentService {
     private record ExpiredCandidate(
             long orderId, String orderNo, String outTradeNo, String paymentState
     ) {}
+
+    private record PendingCandidate(String orderNo, String outTradeNo) {}
 
     private record PreparedPayment(
             String orderNo, String orderStatus, String paymentStatus, String message,
