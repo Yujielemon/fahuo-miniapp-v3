@@ -34,7 +34,7 @@ const form = reactive<PriceRulePayload>({
   conditionJson: '{}',
   actionJson: '{}',
   priority: 0,
-  stackingPolicy: 'EXCLUSIVE',
+  stackingPolicy: 'UNSPECIFIED',
   effectiveFrom: null,
   effectiveTo: null,
 })
@@ -424,6 +424,11 @@ onMounted(() => {
         <el-table-column prop="operatorId" label="操作人ID" width="110" />
         <el-table-column label="变更时间" min-width="170">
           <template #default="{ row }">{{ formatDate(row.createdAt) }}</template>
+        </el-table-column>
+        <el-table-column label="变更前快照" min-width="280">
+          <template #default="{ row }">
+            <pre class="snapshot">{{ formatJson(row.beforeSnapshot) }}</pre>
+          </template>
         </el-table-column>
         <el-table-column label="变更后快照" min-width="280">
           <template #default="{ row }">
