@@ -79,31 +79,36 @@ public class SchemeEPricingService {
 
         LivestreamPrice livePrice = null;
         if (livestreamActivityId != null) {
-            List<Integer> activeActivities = jdbc.query("""
-                    SELECT 1 FROM livestream_price_activity
-                    WHERE merchant_id=? AND id=? AND status=1
-                      AND starts_at<=? AND ends_at>?
-                    """, (rs, rowNum) -> rs.getInt(1),
-                    merchantId, livestreamActivityId, at, at);
-            if (activeActivities.isEmpty()) {
-                throw BusinessException.conflict(
-                        "LIVESTREAM_ACTIVITY_NOT_ACTIVE", "直播活动尚未开始、已结束或已停用");
+            List<LivestreamActivityWindow> activities = jdbc.query("""
+                    SELECT status, starts_at, ends_at
+                    FROM livestream_price_activity
+                    WHERE merchant_id=? AND id=?
+                    """, (rs, rowNum) -> new LivestreamActivityWindow(
+                    rs.getInt("status"),
+                    rs.getTimestamp("starts_at").toLocalDateTime(),
+                    rs.getTimestamp("ends_at").toLocalDateTime()
+            ), merchantId, livestreamActivityId);
+            if (activities.isEmpty()) {
+                throw BusinessException.notFound("LIVESTREAM_ACTIVITY_NOT_FOUND", "直播活动不存在");
             }
-            List<LivestreamPrice> livePrices = jdbc.query("""
-                    SELECT ai.id, ai.activity_price
-                    FROM livestream_price_activity_item ai
-                    WHERE ai.merchant_id=? AND ai.activity_id=? AND ai.product_id=?
-                      AND (ai.sku_id=? OR ai.sku_id IS NULL)
-                    ORDER BY CASE WHEN ai.sku_id=? THEN 0 ELSE 1 END, ai.id DESC
-                    LIMIT 1
-                    """, (rs, rowNum) -> new LivestreamPrice(
-                    rs.getLong("id"), rs.getBigDecimal("activity_price")
-            ), merchantId, livestreamActivityId, product.productId(), skuId, skuId);
-            if (livePrices.isEmpty()) {
-                throw BusinessException.notFound(
-                        "LIVESTREAM_PRICE_NOT_FOUND", "该直播活动未配置当前商品或规格的活动价");
+            LivestreamActivityWindow activity = activities.get(0);
+            boolean activeNow = activity.status() == 1
+                    && !at.isBefore(activity.startsAt())
+                    && at.isBefore(activity.endsAt());
+            if (activeNow) {
+                List<LivestreamPrice> livePrices = jdbc.query("""
+                        SELECT ai.id, ai.activity_price
+                        FROM livestream_price_activity_item ai
+                        WHERE ai.merchant_id=? AND ai.activity_id=? AND ai.product_id=?
+                          AND (ai.sku_id=? OR ai.sku_id IS NULL)
+                        ORDER BY CASE WHEN ai.sku_id=? THEN 0 ELSE 1 END, ai.id DESC
+                        LIMIT 1
+                        """, (rs, rowNum) -> new LivestreamPrice(
+                        rs.getLong("id"), rs.getBigDecimal("activity_price")
+                ), merchantId, livestreamActivityId, product.productId(), skuId, skuId);
+                if (!livePrices.isEmpty()) livePrice = livePrices.get(0);
             }
-            livePrice = livePrices.get(0);
+            // 活动未开始、已结束或停用时不命中 D，自动回落到客户价或基础价。
         }
 
         BigDecimal finalPrice = null;
@@ -151,6 +156,10 @@ public class SchemeEPricingService {
     private record CustomerPrice(long id, BigDecimal price) {}
 
     private record LivestreamPrice(long id, BigDecimal price) {}
+
+    private record LivestreamActivityWindow(
+            int status, LocalDateTime startsAt, LocalDateTime endsAt
+    ) {}
 
     public record PriceQuote(
             long productId, String productName, long skuId, String skuCode,
