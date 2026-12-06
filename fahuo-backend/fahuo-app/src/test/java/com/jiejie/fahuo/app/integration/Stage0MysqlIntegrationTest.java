@@ -1657,6 +1657,33 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->aftersale.closeQuarantine(merchantId,isolated.id(),actor));
         assertEquals("REFUNDED",aftersale.closeQuarantine(merchantId,isolated.id(),reviewer).orderStatus());
         assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        var cost=new com.jiejie.fahuo.app.service.AdminCostService(jdbc,restockTm,restockLogs);
+        var reportDate=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        assertTrue(cost.report(merchantId,reportDate.minusDays(1),reportDate).excludedOrders()>0);
+        var inv=cost.stocks(merchantId,warehouseId,skuId,true,1,20).items().get(0);
+        var valuation=new com.jiejie.fahuo.app.service.AdminCostService.Command(inv.id(),"cost-opening-00001",new BigDecimal("140.00"),"期初凭证");
+        var adjustment=cost.submit(merchantId,actor,valuation);
+        assertEquals(adjustment.id(),cost.submit(merchantId,actor,valuation).id());
+        assertThrows(BusinessException.class,()->cost.review(merchantId,adjustment.id(),actor,true,"自审"));
+        cost.review(merchantId,adjustment.id(),reviewer,true,"凭证核实");
+        assertEquals(new BigDecimal("20.00000000"),cost.stocks(merchantId,warehouseId,skuId,false,1,20).items().get(0).averageCost());
+        assertEquals(0L,cost.stocks(merchantId,warehouseId,skuId,true,1,20).total());
+        assertThrows(BusinessException.class,()->cost.review(otherMerchant,adjustment.id(),reviewer,true,"越权"));
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",merchantId,cartId,skuId);
+        var costOrder=transaction.execute(s->orders.createOrder(principal,address.id(),"payment-order-cost-001",""));
+        String costTrade="62345678901234567890123456789012";
+        jdbc.update("INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status) VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')",merchantId,costOrder.orderId(),customerId,costTrade);
+        paid.setOutTradeNo(costTrade);paid.setTransactionId("4200000000000000000000000000000007");paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        payments.handleVerifiedNotification(paid);
+        var costRow=cost.orders(merchantId,reportDate.minusDays(1),reportDate,1,100).items().stream().filter(o->o.id()==costOrder.orderId()).findFirst().orElseThrow();
+        assertEquals(0,new BigDecimal("20.00").compareTo(costRow.saleCost()));
+        assertEquals(0,new BigDecimal("30.00").compareTo(costRow.contribution()));
+        var stale=cost.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminCostService.Command(inv.id(),"cost-stale-000001",new BigDecimal("110.00"),"待复核"));
+        var second=cost.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminCostService.Command(inv.id(),"cost-second-00001",new BigDecimal("120.00"),"调整"));
+        cost.review(merchantId,second.id(),reviewer,true,"核实");
+        assertThrows(BusinessException.class,()->cost.review(merchantId,stale.id(),reviewer,true,"旧版本"));
+        assertEquals(1L,cost.report(merchantId,reportDate.minusDays(1),reportDate).knownOrders());
+        assertTrue(cost.flows(merchantId,inv.id(),1,20).total()>0);
         
     }
 
