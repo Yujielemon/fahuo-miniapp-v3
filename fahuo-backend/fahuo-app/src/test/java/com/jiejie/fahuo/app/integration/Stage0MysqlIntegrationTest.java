@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(26, jdbc.queryForObject(
+        assertEquals(27, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1684,6 +1684,22 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->cost.review(merchantId,stale.id(),reviewer,true,"旧版本"));
         assertEquals(1L,cost.report(merchantId,reportDate.minusDays(1),reportDate).knownOrders());
         assertTrue(cost.flows(merchantId,inv.id(),1,20).total()>0);
+        var analytics=new com.jiejie.fahuo.app.service.AdminAnalyticsService(jdbc,restockTm,restockLogs);
+        var dash=analytics.dashboard(merchantId,reportDate.minusDays(1),reportDate);
+        assertEquals(2,dash.daily().size());
+        assertEquals(dash.normalPaid(),dash.daily().stream().mapToLong(d->d.normalPaid()).sum());
+        assertTrue(dash.normalPaid()>0);
+        assertTrue(dash.receipts().compareTo(dash.orderPaid())>=0);
+        assertTrue(dash.cohortRefunds().signum()>0);
+        var rankings=analytics.rankings(merchantId,reportDate.minusDays(1),reportDate);
+        assertFalse(rankings.products().isEmpty());
+        assertFalse(rankings.skus().isEmpty());
+        assertEquals(dash.normalPaid(),rankings.customers().get(0).orders());
+        assertEquals(0L,analytics.dashboard(otherMerchant,reportDate.minusDays(1),reportDate).normalPaid());
+        assertTrue(analytics.rankings(otherMerchant,reportDate.minusDays(1),reportDate).customers().isEmpty());
+        assertThrows(BusinessException.class,()->analytics.dashboard(merchantId,reportDate.minusDays(400),reportDate));
+        byte[] xlsx=analytics.export(merchantId,actor,reportDate.minusDays(1),reportDate);
+        assertEquals('P',(char)xlsx[0]);assertEquals('K',(char)xlsx[1]);
         
     }
 
