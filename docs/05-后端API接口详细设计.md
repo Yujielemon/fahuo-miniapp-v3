@@ -128,6 +128,15 @@
 | POST | /admin/price-rules/{id}/enable | 启用规则 |
 | POST | /admin/price-rules/{id}/disable | 停用规则 |
 | POST | /admin/pricing/quote | 后台价格试算 |
+| GET | /admin/customer-prices | 客户专属价格列表 |
+| POST | /admin/customer-prices | 新增客户专属价格 |
+| PUT | /admin/customer-prices/{id} | 修改客户专属价格 |
+| PATCH | /admin/customer-prices/{id}/status | 启停客户专属价格 |
+| GET | /admin/live-price-activities | 直播活动价格列表 |
+| GET | /admin/live-price-activities/{id} | 直播活动详情 |
+| POST | /admin/live-price-activities | 新建直播活动 |
+| PUT | /admin/live-price-activities/{id} | 修改草稿活动 |
+| PATCH | /admin/live-price-activities/{id}/status | 启停直播活动 |
 
 ### 5.3 客户与订单
 
@@ -205,23 +214,34 @@
 {
   "items": [
     {
-      "sku_id": "sku-id",
+      "sku_id": 1001,
       "quantity": 2
     }
   ],
-  "context": {}
+  "context": {
+    "customer_id": 2001,
+    "livestream_activity_id": 3001
+  }
 }
 ```
 
-返回建议：
+价格服务识别方案 E 的四种来源：
+- A：商品基础价。
+- B：SKU 独立基础价；未设置时继承商品基础价。
+- C：按客户身份命中的客户专属价。
+- D：在明确直播活动上下文且活动启用、当前时间处于有效期时命中的活动价；活动结束后自动回落。
 
+返回建议：
 - quote_id
-- items（sku_id、quantity、unit_price、line_amount、matched_rules）
-- item_amount
-- discount_amount（规则确认后启用）
-- shipping_fee（运费规则确认后启用）
-- payable_amount
+- items（sku_id、quantity、unit_price、line_amount、matched_price_sources）
+- product_base_price / sku_base_price
+- customer_price（若命中）
+- livestream_price（若命中）
+- final_price
+- resolution_required / resolution_reason
 - quote_expires_at（如采用报价有效期）
+
+若 C 与 D 同时命中且最终处理策略尚未配置，必须返回两个候选并设置 `resolution_required=true`，不得随机选择最终成交价。客户专属价与直播活动价的冲突策略由业务确认后冻结。
 
 ### 6.3 创建订单
 
