@@ -7,6 +7,7 @@ package com.jiejie.fahuo.auth.model;
 public record ConsumerPrincipal(
         long customerId,
         long merchantId,
-        String displayName
+        String displayName,long authVersion
 ) {
+    public ConsumerPrincipal(long customerId,long merchantId,String displayName){this(customerId,merchantId,displayName,0L);}
 }

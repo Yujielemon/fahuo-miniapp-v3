@@ -64,6 +64,7 @@ public class JwtTokenService {
                 .id(UUID.randomUUID().toString())
                 .claim("principalType", "CONSUMER")
                 .claim("customerId", principal.customerId())
+                .claim("authVersion",principal.authVersion())
                 .claim("merchantId", principal.merchantId())
                 .claim("displayName", principal.displayName())
                 .claim("roles", List.of("CONSUMER"))
@@ -84,7 +85,7 @@ public class JwtTokenService {
             return new ConsumerPrincipal(
                     Long.parseLong(String.valueOf(claims.get("customerId"))),
                     Long.parseLong(String.valueOf(claims.get("merchantId"))),
-                    claims.get("displayName", String.class));
+                    claims.get("displayName", String.class),claims.get("authVersion")==null?0L:Long.parseLong(String.valueOf(claims.get("authVersion"))));
         }
         if (principalType != null && !"STAFF".equals(principalType)) {
             throw new IllegalArgumentException("未知的 JWT 主体类型");

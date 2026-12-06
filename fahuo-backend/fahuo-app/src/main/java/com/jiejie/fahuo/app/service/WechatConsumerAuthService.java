@@ -82,10 +82,11 @@ public class WechatConsumerAuthService {
         jdbc.update("""
                 UPDATE customer
                 SET unionid=COALESCE(unionid, ?), last_login_at=NOW(3)
-                WHERE merchant_id=? AND id=?
-                """, session.unionId(), merchantId, customer.id());
+                WHERE merchant_id=? AND id=? AND status=1 AND auth_version=?
+                """, session.unionId(), merchantId, customer.id(),customer.authVersion());
 
         CustomerAccount refreshed = findById(merchantId, customer.id());
+        if(refreshed==null||refreshed.status()!=1||refreshed.authVersion()!=customer.authVersion())throw BusinessException.forbidden("CUSTOMER_ACCOUNT_DISABLED","客户会话已失效");
         return createTokenPair(refreshed, UUID.randomUUID().toString(), ipAddress, userAgent);
     }
 
@@ -96,7 +97,7 @@ public class WechatConsumerAuthService {
         }
 
         List<RefreshRecord> records = jdbc.query("""
-                SELECT id, customer_id, merchant_id, family_id, expires_at, revoked_at
+                SELECT id, customer_id, merchant_id, family_id, expires_at, revoked_at, auth_version
                 FROM customer_refresh_token
                 WHERE token_hash=?
                 FOR UPDATE
@@ -107,7 +108,7 @@ public class WechatConsumerAuthService {
                 rs.getString("family_id"),
                 rs.getTimestamp("expires_at").toLocalDateTime(),
                 rs.getTimestamp("revoked_at") == null
-                        ? null : rs.getTimestamp("revoked_at").toLocalDateTime()
+                        ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),rs.getLong("auth_version")
         ), sha256(rawToken));
 
         if (records.isEmpty()) {
@@ -120,7 +121,7 @@ public class WechatConsumerAuthService {
         }
 
         CustomerAccount customer = findActiveCustomer(old.merchantId(), old.customerId());
-        if (customer == null) {
+        if (customer == null || customer.authVersion()!=old.authVersion()) {
             jdbc.update("""
                     UPDATE customer_refresh_token SET revoked_at=NOW(3)
                     WHERE id=? AND revoked_at IS NULL
@@ -158,7 +159,7 @@ public class WechatConsumerAuthService {
             throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录");
         }
         CustomerAccount customer = findActiveCustomer(principal.merchantId(), principal.customerId());
-        if (customer == null) {
+        if (customer == null || customer.authVersion()!=principal.authVersion()) {
             throw BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用");
         }
         return toProfile(customer);
@@ -177,7 +178,7 @@ public class WechatConsumerAuthService {
 
     private CustomerAccount findByOpenId(long merchantId, String openId) {
         List<CustomerAccount> rows = jdbc.query("""
-                SELECT id, merchant_id, wx_openid, unionid, display_name, phone, status, created_at
+                SELECT id, merchant_id, wx_openid, unionid, display_name, phone, status, created_at,auth_version
                 FROM customer
                 WHERE merchant_id=? AND wx_openid=?
                 LIMIT 1
@@ -187,7 +188,7 @@ public class WechatConsumerAuthService {
 
     private CustomerAccount findById(long merchantId, long customerId) {
         List<CustomerAccount> rows = jdbc.query("""
-                SELECT id, merchant_id, wx_openid, unionid, display_name, phone, status, created_at
+                SELECT id, merchant_id, wx_openid, unionid, display_name, phone, status, created_at,auth_version
                 FROM customer
                 WHERE merchant_id=? AND id=?
                 LIMIT 1
@@ -198,7 +199,7 @@ public class WechatConsumerAuthService {
     private CustomerAccount findActiveCustomer(long merchantId, long customerId) {
         List<CustomerAccount> rows = jdbc.query("""
                 SELECT c.id, c.merchant_id, c.wx_openid, c.unionid, c.display_name,
-                       c.phone, c.status, c.created_at
+                       c.phone, c.status, c.created_at,c.auth_version
                 FROM customer c
                 JOIN sys_merchant m ON m.id=c.merchant_id AND m.status=1
                 WHERE c.merchant_id=? AND c.id=? AND c.status=1
@@ -217,7 +218,7 @@ public class WechatConsumerAuthService {
                 rs.getString("display_name"),
                 rs.getString("phone"),
                 rs.getInt("status"),
-                createdAt == null ? null : createdAt.toLocalDateTime());
+                createdAt == null ? null : createdAt.toLocalDateTime(),rs.getLong("auth_version"));
     }
 
     private ConsumerAuthTokenResponse createTokenPair(
@@ -233,15 +234,15 @@ public class WechatConsumerAuthService {
         jdbc.update("""
                 INSERT INTO customer_refresh_token
                     (customer_id, merchant_id, token_hash, family_id, expires_at,
-                     ip_address, user_agent, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3))
+                     ip_address, user_agent, created_at,auth_version)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3),?)
                 """, customer.id(), customer.merchantId(), tokenHash, familyId,
-                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent));
+                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent),customer.authVersion());
     }
 
     private ConsumerAuthTokenResponse tokenResponse(CustomerAccount customer, String refreshToken) {
         ConsumerPrincipal principal = new ConsumerPrincipal(
-                customer.id(), customer.merchantId(), displayName(customer.displayName()));
+                customer.id(), customer.merchantId(), displayName(customer.displayName()),customer.authVersion());
         String accessToken = jwtTokens.issueConsumerAccessToken(principal);
         return new ConsumerAuthTokenResponse(
                 "Bearer",
@@ -298,7 +299,7 @@ public class WechatConsumerAuthService {
             String displayName,
             String phone,
             int status,
-            LocalDateTime createdAt
+            LocalDateTime createdAt,long authVersion
     ) {
     }
 
@@ -308,7 +309,7 @@ public class WechatConsumerAuthService {
             long merchantId,
             String familyId,
             LocalDateTime expiresAt,
-            LocalDateTime revokedAt
+            LocalDateTime revokedAt,long authVersion
     ) {
     }
 }

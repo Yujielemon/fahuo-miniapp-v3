@@ -23,10 +23,17 @@ import java.util.List;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtTokenService jwtTokenService;
 
-    public JwtAuthenticationFilter(JwtTokenService jwtTokenService) {
-        this.jwtTokenService = jwtTokenService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    public JwtAuthenticationFilter(JwtTokenService jwtTokenService,org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        this.jwtTokenService = jwtTokenService;this.jdbc=jdbc;
     }
 
+    public boolean isCurrentConsumer(ConsumerPrincipal c){
+        return java.util.Objects.equals(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM customer c JOIN sys_merchant m ON m.id=c.merchant_id AND m.status=1
+            WHERE c.merchant_id=? AND c.id=? AND c.status=1 AND c.auth_version=?
+            """,Long.class,c.merchantId(),c.customerId(),c.authVersion()),1L);
+    }
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
@@ -40,7 +47,8 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     authorities.add(new SimpleGrantedAuthority("ROLE_STAFF"));
                     staff.roles().forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
                     staff.permissions().forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));
-                } else if (principal instanceof ConsumerPrincipal) {
+                } else if (principal instanceof ConsumerPrincipal consumer) {
+                    if(!isCurrentConsumer(consumer))throw new IllegalArgumentException("客户会话已失效");
                     authorities.add(new SimpleGrantedAuthority("ROLE_CONSUMER"));
                 } else {
                     throw new IllegalArgumentException("未知的登录主体");
@@ -50,7 +58,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         new UsernamePasswordAuthenticationToken(principal, null, authorities);
                 authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                 SecurityContextHolder.getContext().setAuthentication(authentication);
-            } catch (JwtException | IllegalArgumentException ex) {
+            } catch (JwtException | IllegalArgumentException | org.springframework.dao.DataAccessException ex) {
                 SecurityContextHolder.clearContext();
             }
         }
