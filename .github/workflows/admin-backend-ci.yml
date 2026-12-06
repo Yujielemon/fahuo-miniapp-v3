@@ -41,7 +41,7 @@ jobs:
           cache-dependency-path: fahuo-backend/pom.xml
       - name: Build backend
         working-directory: fahuo-backend
-        run: mvn -B -ntp -DskipTests package
+        run: mvn -B -ntp verify
 
   admin-build:
     name: Admin Vue production build
