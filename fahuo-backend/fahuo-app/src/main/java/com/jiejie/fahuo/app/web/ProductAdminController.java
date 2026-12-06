@@ -3,6 +3,7 @@ package com.jiejie.fahuo.app.web;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import com.jiejie.fahuo.product.ProductManagementService;
+import com.jiejie.fahuo.product.ProductBasePriceService;
 import com.jiejie.fahuo.product.ProductManagementService.CategorySaveCommand;
 import com.jiejie.fahuo.product.ProductManagementService.CategoryView;
 import com.jiejie.fahuo.product.ProductManagementService.ImageCommand;
@@ -15,6 +16,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -22,6 +25,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @RestController
@@ -29,13 +33,16 @@ import java.util.List;
 @RequestMapping("/api/v1/admin")
 public class ProductAdminController {
     private final ProductManagementService products;
+    private final ProductBasePriceService basePrices;
     private final com.jiejie.fahuo.system.service.OperationLogService logs;
 
     public ProductAdminController(
             ProductManagementService products,
+            ProductBasePriceService basePrices,
             com.jiejie.fahuo.system.service.OperationLogService logs
     ) {
         this.products = products;
+        this.basePrices = basePrices;
         this.logs = logs;
     }
 
@@ -87,6 +94,34 @@ public class ProductAdminController {
         products.updateProduct(principal.merchantId(), id, request.toCommand());
         record(principal, servletRequest, "UPDATE", "PRODUCT", id,
                 "编辑商品：" + request.productName());
+        return ApiResponse.success();
+    }
+
+    @PutMapping("/products/{id}/base-price")
+    @PreAuthorize("hasAuthority('PRICE_ADJUST')")
+    public ApiResponse<Void> updateProductBasePrice(
+            @PathVariable long id,
+            @Valid @RequestBody BasePriceRequest request,
+            @AuthenticationPrincipal StaffPrincipal principal,
+            HttpServletRequest servletRequest
+    ) {
+        basePrices.setProductBasePrice(principal.merchantId(), id, request.basePrice());
+        record(principal, servletRequest, "UPDATE_BASE_PRICE", "PRODUCT", id,
+                "调整商品基础价格");
+        return ApiResponse.success();
+    }
+
+    @PutMapping("/skus/{skuId}/base-price")
+    @PreAuthorize("hasAuthority('PRICE_ADJUST')")
+    public ApiResponse<Void> updateSkuBasePrice(
+            @PathVariable long skuId,
+            @Valid @RequestBody BasePriceRequest request,
+            @AuthenticationPrincipal StaffPrincipal principal,
+            HttpServletRequest servletRequest
+    ) {
+        basePrices.setSkuBasePrice(principal.merchantId(), skuId, request.basePrice());
+        record(principal, servletRequest, "UPDATE_BASE_PRICE", "PRODUCT_SKU", skuId,
+                "调整规格基础价格");
         return ApiResponse.success();
     }
 
@@ -244,6 +279,12 @@ public class ProductAdminController {
                     imageUrl, status, sortOrder);
         }
     }
+
+    public record BasePriceRequest(
+            @Digits(integer = 10, fraction = 2)
+            @DecimalMin(value = "0.00", inclusive = true)
+            BigDecimal basePrice
+    ) {}
 
     public record CategoryRequest(
             @NotBlank @Size(max = 64) String categoryName,
