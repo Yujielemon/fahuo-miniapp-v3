@@ -102,6 +102,42 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
+    void v6UpgradePreservesExistingProductAndSkuRows() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration")
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("5"))
+                .load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('v6-upgrade','V6升级测试')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='v6-upgrade'", Long.class);
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted) VALUES(?, 'OLD-STYLE','旧商品',0,0)",
+                merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='OLD-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,status) VALUES(?, ?, 'OLD-SKU',1)",
+                merchantId, productId);
+
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM product WHERE merchant_id=? AND id=? AND style_code='OLD-STYLE'",
+                Integer.class, merchantId, productId));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM product_sku WHERE merchant_id=? AND product_id=? AND sku_code='OLD-SKU'",
+                Integer.class, merchantId, productId));
+        assertNull(jdbc.queryForObject(
+                "SELECT base_price FROM product WHERE merchant_id=? AND id=?",
+                BigDecimal.class, merchantId, productId));
+        assertNull(jdbc.queryForObject(
+                "SELECT base_price FROM product_sku WHERE merchant_id=? AND product_id=?",
+                BigDecimal.class, merchantId, productId));
+    }
+
+    @Test
     void v5RepairsPermissionsForRolesCreatedAfterV4() {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
