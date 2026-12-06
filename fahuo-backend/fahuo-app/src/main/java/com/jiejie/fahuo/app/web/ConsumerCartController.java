@@ -41,11 +41,9 @@ public class ConsumerCartController {
             @Valid @RequestBody AddCartItemRequest request,
             @AuthenticationPrincipal ConsumerPrincipal principal
     ) {
-        return ApiResponse.success(carts.addItem(
-                principal,
-                request.skuId(),
-                request.quantity(),
-                request.livestreamActivityId()));
+        return ApiResponse.success(request.requestKey()==null
+                ?carts.addItem(principal,request.skuId(),request.quantity(),request.livestreamActivityId())
+                :carts.addItemOnce(principal,request.skuId(),request.quantity(),request.livestreamActivityId(),request.requestKey()));
     }
 
     @PostMapping("/buy-now")
@@ -54,6 +52,16 @@ public class ConsumerCartController {
         return ApiResponse.success(carts.prepareBuyNow(principal,request.skuId(),request.quantity(),request.livestreamActivityId()));
     }
 
+    @PutMapping("/items/{itemId}/sku")
+    public ApiResponse<CartView> replace(@PathVariable @Min(1) long itemId,@Valid @RequestBody ReplaceRequest r,@AuthenticationPrincipal ConsumerPrincipal p){
+        return ApiResponse.success(carts.replaceSku(p,itemId,r.expectedSkuId(),r.expectedQuantity(),r.expectedActivityId(),r.skuId(),r.removeActivity()));
+    }
+    @PostMapping("/items/batch-remove")
+    public ApiResponse<CartView> remove(@RequestBody RemoveRequest r,@AuthenticationPrincipal ConsumerPrincipal p){
+        return ApiResponse.success(carts.removeItems(p,r.itemIds()));
+    }
+    public record ReplaceRequest(@NotNull @Min(1) Long expectedSkuId,@NotNull @Min(1) @Max(999) Integer expectedQuantity,@Min(1) Long expectedActivityId,@NotNull @Min(1) Long skuId,@NotNull Boolean removeActivity){}
+    public record RemoveRequest(java.util.List<Long> itemIds){}
     @PutMapping("/items/{itemId}/quantity")
     public ApiResponse<CartView> setQuantity(
             @PathVariable @Min(1) long itemId,
@@ -98,7 +106,8 @@ public class ConsumerCartController {
     public record AddCartItemRequest(
             @NotNull @Min(1) Long skuId,
             @NotNull @Min(1) @Max(999) Integer quantity,
-            @Min(1) Long livestreamActivityId
+            @Min(1) Long livestreamActivityId,
+            String requestKey
     ) {}
 
     public record SetQuantityRequest(

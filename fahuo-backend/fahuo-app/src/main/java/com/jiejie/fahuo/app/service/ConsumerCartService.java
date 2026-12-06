@@ -55,6 +55,27 @@ public class ConsumerCartService {
      * different effective price.
      */
     @Transactional
+    public CartView addItemOnce(ConsumerPrincipal principal,long skuId,int quantity,Long activityId,String key){
+        if(key==null||!key.matches("[A-Za-z0-9_-]{16,64}"))
+            throw BusinessException.badRequest("CART_REQUEST_KEY_INVALID","加购请求编号无效");
+        validateQuantity(quantity);requireActiveCustomer(principal);
+        long m=principal.merchantId();
+        jdbc.update("INSERT IGNORE INTO consumer_cart(merchant_id,customer_id) VALUES(?,?)",m,principal.customerId());
+        long cart=lockCart(principal);
+        var old=jdbc.query("SELECT sku_id,quantity,livestream_activity_id FROM consumer_cart_add_request WHERE merchant_id=? AND cart_id=? AND request_key=? FOR UPDATE",
+            (r,n)->new AddRequest(r.getLong(1),r.getInt(2),r.getObject(3,Long.class)),m,cart,key);
+        if(!old.isEmpty()){
+            if(!old.get(0).equals(new AddRequest(skuId,quantity,activityId)))
+                throw BusinessException.conflict("CART_REQUEST_KEY_CONFLICT","加购请求编号与原操作不一致");
+            return loadCart(cart,principal);
+        }
+        CartView result=addItem(principal,skuId,quantity,activityId);
+        jdbc.update("INSERT INTO consumer_cart_add_request(merchant_id,cart_id,request_key,sku_id,quantity,livestream_activity_id) VALUES(?,?,?,?,?,?)",m,cart,key,skuId,quantity,activityId);
+        return result;
+    }
+    private record AddRequest(long skuId,int quantity,Long activityId){}
+
+    @Transactional
     public CartView addItem(
             ConsumerPrincipal principal,
             long skuId,
@@ -151,6 +172,49 @@ public class ConsumerCartService {
         if(result.selectedItemCount()!=1||result.selectedQuantity()!=quantity||!result.selectedPriceAvailable())
             throw BusinessException.conflict("BUY_NOW_PRICE_UNAVAILABLE","当前商品无法结算，请重新核实价格及规格");
         return result;
+    }
+
+    @Transactional
+    public CartView replaceSku(ConsumerPrincipal p,long itemId,long expectedSku,int expectedQuantity,Long expectedActivity,long skuId,boolean removeActivity){
+        long cart=lockExistingCart(p),m=p.merchantId();
+        var rows=jdbc.query("""
+            SELECT ci.sku_id,ci.quantity,ci.livestream_activity_id,s.product_id FROM consumer_cart_item ci
+            JOIN product_sku s ON s.merchant_id=ci.merchant_id AND s.id=ci.sku_id
+            WHERE ci.merchant_id=? AND ci.cart_id=? AND ci.id=? FOR UPDATE
+            """,(r,n)->new ReplaceRow(r.getLong(1),r.getInt(2),r.getObject(3,Long.class),r.getLong(4)),m,cart,itemId);
+        if(rows.isEmpty())throw BusinessException.notFound("CART_ITEM_NOT_FOUND","购物车商品不存在");
+        var row=rows.get(0);
+        if(row.sku()!=expectedSku||row.quantity()!=expectedQuantity||!java.util.Objects.equals(row.activity(),expectedActivity))
+            throw BusinessException.conflict("CART_ITEM_CHANGED","购物车商品已变化，请刷新后重试");
+        if(requireSellableProductId(m,skuId)!=row.product())
+            throw BusinessException.badRequest("CART_REPLACE_PRODUCT","只允许修改同款商品规格");
+        Long activity=removeActivity?null:row.activity();
+        if(activity!=null)validateActiveLivestreamItem(m,activity,row.product(),skuId);
+        if(jdbc.queryForObject("SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=? AND sku_id=? AND livestream_activity_id <=> ? AND id<>?",Long.class,m,cart,skuId,activity,itemId)>0)
+            throw BusinessException.conflict("CART_REPLACE_DUPLICATE","购物车已有目标规格，请分别调整数量，系统不会自动合并");
+        Long available=jdbc.queryForObject("""
+            SELECT COALESCE(MAX(i.on_hand_qty-i.reserved_qty),0) FROM inventory i
+            JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+            WHERE i.merchant_id=? AND i.sku_id=?
+            """,Long.class,m,skuId);
+        if(available==null||available<row.quantity())throw BusinessException.conflict("CART_STOCK_INSUFFICIENT","目标规格库存不足，请先减少数量");
+        var quote=quotes.quote(List.of(new QuoteItemCommand(skuId,row.quantity(),activity)),p.customerId(),m);
+        if(quote.items().size()!=1||!quote.items().get(0).priceAvailable())throw BusinessException.conflict("CART_PRICE_UNAVAILABLE","目标规格暂不可报价");
+        jdbc.update("UPDATE consumer_cart_item SET sku_id=?,livestream_activity_id=?,updated_at=NOW(3) WHERE merchant_id=? AND cart_id=? AND id=?",skuId,activity,m,cart,itemId);
+        touchCart(m,cart);return loadCart(cart,p);
+    }
+    private record ReplaceRow(long sku,int quantity,Long activity,long product){}
+
+    @Transactional
+    public CartView removeItems(ConsumerPrincipal p,List<Long> ids){
+        if(ids==null||ids.isEmpty()||ids.size()>50||ids.stream().anyMatch(x->x==null||x<1)||new java.util.HashSet<>(ids).size()!=ids.size())
+            throw BusinessException.badRequest("CART_DELETE_ITEMS_INVALID","请选择有效的购物车商品");
+        long cart=lockExistingCart(p),m=p.merchantId();
+        String marks=String.join(",",java.util.Collections.nCopies(ids.size(),"?"));
+        List<Object> args=new ArrayList<>(List.of(m,cart));args.addAll(ids);
+        if(jdbc.update("DELETE FROM consumer_cart_item WHERE merchant_id=? AND cart_id=? AND id IN ("+marks+")",args.toArray())!=ids.size())
+            throw BusinessException.conflict("CART_ITEM_CHANGED","购物车商品已变化，请刷新后重试");
+        touchCart(m,cart);return loadCart(cart,p);
     }
 
     @Transactional
@@ -379,6 +443,24 @@ public class ConsumerCartService {
             }
         }
 
+        Map<Long,Long> maximum=new HashMap<>();
+        Map<Long,Map<Long,Long>> byWarehouse=new HashMap<>();
+        Map<Long,Long> required=new HashMap<>();
+        for(var row:rows)if(row.selected())required.merge(row.skuId(),(long)row.quantity(),Long::sum);
+        if(!rows.isEmpty()){
+            List<Long> ids=rows.stream().map(CartItemRow::skuId).distinct().toList();
+            List<Object> args=new ArrayList<>();args.add(principal.merchantId());args.addAll(ids);
+            jdbc.query("""
+                SELECT i.warehouse_id,i.sku_id,i.on_hand_qty-i.reserved_qty FROM inventory i
+                JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                WHERE i.merchant_id=? AND i.sku_id IN (
+                """+String.join(",",java.util.Collections.nCopies(ids.size(),"?"))+")",
+                (org.springframework.jdbc.core.RowCallbackHandler)r->{long sku=r.getLong(2),qty=r.getLong(3);
+                    maximum.merge(sku,qty,Math::max);
+                    byWarehouse.computeIfAbsent(r.getLong(1),k->new HashMap<>()).put(sku,qty);
+                },args.toArray());
+        }
+        boolean selectedStockAvailable=required.isEmpty()||byWarehouse.values().stream().anyMatch(w->required.entrySet().stream().allMatch(e->w.getOrDefault(e.getKey(),0L)>=e.getValue()));
         List<CartItemView> items = new ArrayList<>();
         int totalQuantity = 0;
         int selectedItemCount = 0;
@@ -414,7 +496,14 @@ public class ConsumerCartService {
                     row.productName(), row.styleCode(), row.skuCode(),
                     row.colorName(), row.sizeName(), row.imageUrl(),
                     row.quantity(), row.selected(), row.livestreamActivityId(),
-                    unitPrice, lineAmount, priceSource, priceAvailable, unavailableReason));
+                    unitPrice, lineAmount, priceSource, priceAvailable, unavailableReason,
+                    row.sellable(),Math.min(999,maximum.getOrDefault(row.skuId(),0L)),
+                    row.livestreamActivityId()!=null && jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM livestream_price_activity a JOIN livestream_price_activity_item ai
+                        ON ai.merchant_id=a.merchant_id AND ai.activity_id=a.id
+                        WHERE a.merchant_id=? AND a.id=? AND a.status=1 AND a.starts_at<=NOW(3) AND a.ends_at>NOW(3)
+                        AND ai.product_id=? AND (ai.sku_id=? OR ai.sku_id IS NULL)
+                        """,Long.class,principal.merchantId(),row.livestreamActivityId(),row.productId(),row.skuId())==0));
         }
 
         LocalDateTime updatedAt = jdbc.query("""
@@ -433,7 +522,7 @@ public class ConsumerCartService {
                 selectedPriceAvailable ? selectedAmount : null,
                 selectedPriceAvailable,
                 selectedPriceAvailable ? "READY" : "PRICE_UNAVAILABLE",
-                updatedAt);
+                updatedAt, selectedStockAvailable);
     }
 
     private String scopeKey(long skuId, Long activityId) {
@@ -443,7 +532,7 @@ public class ConsumerCartService {
     private CartView emptyCart() {
         return new CartView(
                 null, List.of(), 0, 0, 0, 0,
-                new BigDecimal("0.00"), true, "READY", null);
+                new BigDecimal("0.00"), true, "READY", null,true);
     }
 
     private record ExistingItem(long id, int quantity) {}
@@ -474,7 +563,8 @@ public class ConsumerCartService {
             BigDecimal selectedAmount,
             boolean selectedPriceAvailable,
             String pricingStatus,
-            LocalDateTime updatedAt
+            LocalDateTime updatedAt,
+            boolean selectedStockAvailable
     ) {
         public CartView {
             items = List.copyOf(items);
@@ -498,6 +588,9 @@ public class ConsumerCartService {
             BigDecimal lineAmount,
             String priceSource,
             boolean priceAvailable,
-            String unavailableReason
+            String unavailableReason,
+            boolean sellable,
+            long availableQuantity,
+            boolean activityUnavailable
     ) {}
 }

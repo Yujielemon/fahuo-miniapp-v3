@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(29, jdbc.queryForObject(
+        assertEquals(30, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -905,7 +905,15 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1, afterRemove.itemCount());
         assertEquals(new BigDecimal("395.00"), afterRemove.selectedAmount());
 
+        // Replays return current cart without re-adding a previously committed line.
+        var keyed=buyTx.execute(s->carts.addItemOnce(principal,skuId,1,null,"cart-test-key-0001"));
+        assertEquals(6,keyed.totalQuantity());
+        assertEquals(6,buyTx.execute(s->carts.addItemOnce(principal,skuId,1,null,"cart-test-key-0001")).totalQuantity());
+        assertThrows(BusinessException.class,()->buyTx.execute(s->carts.addItemOnce(principal,skuId,2,null,"cart-test-key-0001")));
+        assertFalse(keyed.selectedStockAvailable());
+        assertEquals(0,keyed.items().get(0).availableQuantity());
         var cleared = carts.clear(principal);
+        assertEquals(0,buyTx.execute(s->carts.addItemOnce(principal,skuId,1,null,"cart-test-key-0001")).itemCount());
         assertEquals(0, cleared.itemCount());
         assertEquals(0, cleared.totalQuantity());
         assertEquals(new BigDecimal("0.00"), cleared.selectedAmount());
