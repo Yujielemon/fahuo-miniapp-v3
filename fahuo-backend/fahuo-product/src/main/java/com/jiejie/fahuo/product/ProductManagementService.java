@@ -81,7 +81,7 @@ public class ProductManagementService {
                 FROM product p
                 LEFT JOIN product_category c
                   ON c.id=p.category_id AND c.merchant_id=p.merchant_id
-                """ + where + """
+                """ + where + " " + """
                 ORDER BY p.sort_order DESC, p.id DESC
                 LIMIT ? OFFSET ?
                 """;
