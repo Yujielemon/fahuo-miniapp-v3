@@ -81,6 +81,13 @@ Page({
     cartSubmitting: false
   },
 
+  onShow() {
+    // Returning from login refreshes the visible quote with the authenticated customer identity.
+    if (this.data.selectedSku) {
+      this.loadPriceQuote(this.data.selectedSku.id, this.data.quantity)
+    }
+  },
+
   onLoad(options) {
     if (!options.id) {
       this.setData({ loading: false, error: '缺少商品编号，无法打开商品详情' })
