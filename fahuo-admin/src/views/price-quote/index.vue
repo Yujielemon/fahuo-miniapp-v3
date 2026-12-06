@@ -56,7 +56,7 @@ async function quote(): Promise<void> {
     </div>
 
     <el-alert
-      title="当客户专属价和直播活动价同时命中且金额不同时，系统会返回两个候选价格并标记待确认，不会擅自决定最终成交价。"
+      title="当客户专属价和直播活动价同时命中时，系统自动取两者较低价；若所有价格来源均未配置，会提示无法计算价格。"
       type="warning"
       :closable="false"
       show-icon
@@ -83,7 +83,7 @@ async function quote(): Promise<void> {
       <template #header>
         <div class="result-heading">
           <strong>{{ result.productName }} · {{ result.skuCode }}</strong>
-          <el-tag v-if="result.resolutionRequired" type="warning">需要处理价格冲突</el-tag>
+          <el-tag v-if="result.resolutionRequired" type="warning">无法计算价格</el-tag>
           <el-tag v-else type="success">已得到唯一价格</el-tag>
         </div>
       </template>
