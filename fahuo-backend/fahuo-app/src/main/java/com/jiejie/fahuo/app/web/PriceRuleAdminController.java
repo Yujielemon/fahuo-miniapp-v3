@@ -12,6 +12,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -134,6 +135,6 @@ public class PriceRuleAdminController {
     }
 
     public record RuleStatusRequest(
-            @Min(0) @Max(1) Integer status
+            @NotNull @Min(0) @Max(1) Integer status
     ) {}
 }
