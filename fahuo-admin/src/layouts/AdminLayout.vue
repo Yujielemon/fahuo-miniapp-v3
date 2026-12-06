@@ -30,7 +30,9 @@ const displayName = computed(
   () => auth.user?.displayName || auth.user?.username || '管理员'
 )
 
-const pageTitle = computed(() => String(route.meta.title || '工作台'))\n\nconst roleLabel = computed(
+const pageTitle = computed(() => String(route.meta.title || '工作台'))
+
+const roleLabel = computed(
   () => auth.user?.roles?.join('、') || '暂未分配角色'
 )
 

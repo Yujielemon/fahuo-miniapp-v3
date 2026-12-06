@@ -35,6 +35,13 @@ const router = createRouter({
           path: 'dashboard',
           name: 'dashboard',
           component: () => import('../views/dashboard/index.vue'),
+          meta: { title: '工作台' },
+        },
+        {
+          path: 'products',
+          name: 'products',
+          component: () => import('../views/products/index.vue'),
+          meta: { title: '商品管理', permission: 'PRODUCT_READ' },
         },
       ],
     },
