@@ -1,4 +1,5 @@
 const { getProduct } = require('../../api/product')
+const { quotePrices } = require('../../api/pricing')
 
 function uniqueValues(items, key) {
   const values = []
@@ -70,7 +71,11 @@ Page({
     selectedSize: '',
     selectedSku: null,
     extraSpecs: [],
-    quantity: 1
+    quantity: 1,
+    livestreamActivityId: '',
+    priceLoading: false,
+    priceQuote: null,
+    priceError: ''
   },
 
   onLoad(options) {
@@ -78,7 +83,12 @@ Page({
       this.setData({ loading: false, error: '缺少商品编号，无法打开商品详情' })
       return
     }
-    this.setData({ productId: options.id })
+    const rawActivityId = options.livestreamActivityId || ''
+    const activityId = /^\\d+$/.test(String(rawActivityId)) ? Number(rawActivityId) : 0
+    this.setData({
+      productId: options.id,
+      livestreamActivityId: Number.isSafeInteger(activityId) && activityId > 0 ? String(activityId) : ''
+    })
     this.loadProduct(options.id)
   },
 
@@ -108,8 +118,13 @@ Page({
         selectedSku,
         extraSpecs: parseExtraSpecs(selectedSku && selectedSku.specificationJson),
         gallery: buildGallery(product, selectedSku),
-        loading: false
+        loading: false,
+        priceQuote: null,
+        priceError: ''
       })
+      if (selectedSku) {
+        this.loadPriceQuote(selectedSku.id, this.data.quantity)
+      }
     } catch (error) {
       this.setData({
         loading: false,
@@ -132,8 +147,11 @@ Page({
       selectedSize,
       selectedSku,
       extraSpecs: parseExtraSpecs(selectedSku && selectedSku.specificationJson),
-      gallery: buildGallery(this.data.product, selectedSku)
+      gallery: buildGallery(this.data.product, selectedSku),
+      priceQuote: null,
+      priceError: ''
     })
+    this.loadPriceQuote(selectedSku && selectedSku.id, this.data.quantity)
   },
 
   selectSize(event) {
@@ -143,8 +161,11 @@ Page({
       selectedSize,
       selectedSku,
       extraSpecs: parseExtraSpecs(selectedSku && selectedSku.specificationJson),
-      gallery: buildGallery(this.data.product, selectedSku)
+      gallery: buildGallery(this.data.product, selectedSku),
+      priceQuote: null,
+      priceError: ''
     })
+    this.loadPriceQuote(selectedSku && selectedSku.id, this.data.quantity)
   },
 
   selectSku(event) {
@@ -158,13 +179,63 @@ Page({
       selectedSize: selectedSku.sizeName || '',
       sizeOptions: sizesForColor(this.data.skus, selectedSku.colorName || ''),
       extraSpecs: parseExtraSpecs(selectedSku.specificationJson),
-      gallery: buildGallery(this.data.product, selectedSku)
+      gallery: buildGallery(this.data.product, selectedSku),
+      priceQuote: null,
+      priceError: ''
     })
+    this.loadPriceQuote(selectedSku.id, this.data.quantity)
   },
 
   changeQuantity(event) {
     const delta = Number(event.currentTarget.dataset.delta) || 0
-    this.setData({ quantity: Math.max(1, this.data.quantity + delta) })
+    const quantity = Math.max(1, this.data.quantity + delta)
+    this.setData({ quantity })
+    if (this.data.selectedSku) this.loadPriceQuote(this.data.selectedSku.id, quantity)
+  },
+
+  async loadPriceQuote(skuId, quantity) {
+    const sequence = (this._priceQuoteSequence || 0) + 1
+    this._priceQuoteSequence = sequence
+
+    if (!skuId) {
+      this.setData({ priceLoading: false, priceQuote: null, priceError: '' })
+      return
+    }
+
+    this.setData({ priceLoading: true, priceQuote: null, priceError: '' })
+    const item = { skuId: Number(skuId), quantity: Number(quantity) }
+    if (this.data.livestreamActivityId) {
+      item.livestreamActivityId = Number(this.data.livestreamActivityId)
+    }
+
+    try {
+      const response = await quotePrices([item])
+      if (sequence !== this._priceQuoteSequence) return
+      if (response.code && response.code !== 'SUCCESS') {
+        throw new Error(response.message || '价格试算失败')
+      }
+      const result = response.data || response
+      const line = result.items && result.items[0]
+      if (!line) throw new Error('价格服务未返回商品报价')
+      this.setData({
+        priceQuote: line,
+        priceError: line.priceAvailable ? '' : '当前商品暂未配置有效价格，请联系客服'
+      })
+    } catch (error) {
+      if (sequence !== this._priceQuoteSequence) return
+      this.setData({
+        priceQuote: null,
+        priceError: error.message || '价格试算失败，请稍后重试'
+      })
+    } finally {
+      if (sequence === this._priceQuoteSequence) {
+        this.setData({ priceLoading: false })
+      }
+    }
+  },
+
+  onUnload() {
+    this._priceQuoteSequence = (this._priceQuoteSequence || 0) + 1
   },
 
   buildSelectedItem() {
@@ -191,6 +262,10 @@ Page({
       wx.showToast({ title: '请先选择可用规格', icon: 'none' })
       return
     }
+    if (this.data.priceLoading || !this.data.priceQuote || !this.data.priceQuote.priceAvailable) {
+      wx.showToast({ title: '请等待有效价格计算完成', icon: 'none' })
+      return
+    }
 
     const cart = wx.getStorageSync('consumerCartDraft') || []
     const existing = cart.find((entry) => String(entry.skuId) === String(item.skuId))
@@ -207,6 +282,10 @@ Page({
     const item = this.buildSelectedItem()
     if (!item) {
       wx.showToast({ title: '请先选择可用规格', icon: 'none' })
+      return
+    }
+    if (this.data.priceLoading || !this.data.priceQuote || !this.data.priceQuote.priceAvailable) {
+      wx.showToast({ title: '请等待有效价格计算完成', icon: 'none' })
       return
     }
     wx.setStorageSync('consumerCheckoutDraft', item)
