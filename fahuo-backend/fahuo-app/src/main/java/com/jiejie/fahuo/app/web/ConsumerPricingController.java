@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.app.web;
 
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteItemCommand;
@@ -10,6 +11,7 @@ import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -33,12 +35,18 @@ public class ConsumerPricingController {
      * deliberately server-controlled; clients cannot choose either value.
      */
     @PostMapping("/quote")
-    public ApiResponse<QuoteResult> quote(@Valid @RequestBody PriceQuoteRequest request) {
+    public ApiResponse<QuoteResult> quote(
+            @Valid @RequestBody PriceQuoteRequest request,
+            @AuthenticationPrincipal ConsumerPrincipal principal
+    ) {
         List<QuoteItemCommand> items = request.items().stream()
                 .map(item -> new QuoteItemCommand(
                         item.skuId(), item.quantity(), item.livestreamActivityId()))
                 .toList();
-        return ApiResponse.success(quotes.quote(items));
+        return ApiResponse.success(quotes.quote(
+                items,
+                principal == null ? null : principal.customerId(),
+                principal == null ? null : principal.merchantId()));
     }
 
     public record PriceQuoteRequest(
