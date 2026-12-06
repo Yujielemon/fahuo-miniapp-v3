@@ -1,0 +1,820 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import type { FormInstance, FormRules } from 'element-plus'
+import { getErrorMessage } from '../../api/error'
+import {
+  productApi,
+  type ProductCategory,
+  type ProductDetail,
+  type ProductListItem,
+  type ProductPage,
+  type ProductSavePayload,
+  type ProductSku,
+  type SkuSavePayload,
+} from '../../api/products'
+
+const loading = ref(false)
+const rows = ref<ProductListItem[]>([])
+const total = ref(0)
+const page = ref(1)
+const pageSize = ref(20)
+const categories = ref<ProductCategory[]>([])
+
+const filters = reactive({
+  q: '',
+  status: '' as number | '',
+  categoryId: '' as number | '',
+})
+
+const activeCategories = computed(() =>
+  categories.value.filter((item) => item.status === 1)
+)
+
+const productDialogVisible = ref(false)
+const productSaving = ref(false)
+const productFormRef = ref<FormInstance>()
+const editingProductId = ref<number | null>(null)
+const detailImagesText = ref('')
+const productForm = reactive<ProductSavePayload>({
+  productName: '',
+  styleCode: '',
+  categoryId: null,
+  subtitle: '',
+  description: '',
+  detailContent: '',
+  coverImageUrl: '',
+  sortOrder: 0,
+})
+
+const productRules: FormRules = {
+  productName: [{ required: true, message: '请输入商品名称', trigger: 'blur' }],
+  styleCode: [{ required: true, message: '请输入款式编号', trigger: 'blur' }],
+}
+
+const skuDrawerVisible = ref(false)
+const skuLoading = ref(false)
+const skuRows = ref<ProductSku[]>([])
+const currentProduct = ref<ProductDetail | null>(null)
+const skuDialogVisible = ref(false)
+const skuSaving = ref(false)
+const skuFormRef = ref<FormInstance>()
+const editingSkuId = ref<number | null>(null)
+const skuForm = reactive<SkuSavePayload>({
+  skuCode: '',
+  colorName: '',
+  sizeName: '',
+  specificationJson: '{}',
+  imageUrl: '',
+  status: 1,
+  sortOrder: 0,
+})
+
+const skuRules: FormRules = {
+  skuCode: [{ required: true, message: '请输入规格编号', trigger: 'blur' }],
+}
+
+const categoryDialogVisible = ref(false)
+const categorySaving = ref(false)
+const categoryFormRef = ref<FormInstance>()
+const categoryForm = reactive({
+  categoryName: '',
+  parentId: null as number | null,
+  sortOrder: 0,
+  status: 1,
+})
+
+const categoryRules: FormRules = {
+  categoryName: [{ required: true, message: '请输入分类名称', trigger: 'blur' }],
+}
+
+function errorText(error: unknown): string {
+  return getErrorMessage(error)
+}
+
+async function loadCategories(): Promise<void> {
+  categories.value = await productApi.categories()
+}
+
+async function loadProducts(): Promise<void> {
+  loading.value = true
+  try {
+    const result: ProductPage = await productApi.list({
+      q: filters.q.trim() || undefined,
+      status: filters.status === '' ? undefined : filters.status,
+      categoryId: filters.categoryId === '' ? undefined : filters.categoryId,
+      page: page.value,
+      pageSize: pageSize.value,
+    })
+    rows.value = result.items
+    total.value = result.total
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  } finally {
+    loading.value = false
+  }
+}
+
+function search(): void {
+  page.value = 1
+  void loadProducts()
+}
+
+function resetFilters(): void {
+  filters.q = ''
+  filters.status = ''
+  filters.categoryId = ''
+  page.value = 1
+  void loadProducts()
+}
+
+function resetProductForm(): void {
+  Object.assign(productForm, {
+    productName: '',
+    styleCode: '',
+    categoryId: null,
+    subtitle: '',
+    description: '',
+    detailContent: '',
+    coverImageUrl: '',
+    sortOrder: 0,
+  })
+  detailImagesText.value = ''
+}
+
+function openCreateProduct(): void {
+  editingProductId.value = null
+  resetProductForm()
+  productDialogVisible.value = true
+}
+
+async function openEditProduct(row: ProductListItem): Promise<void> {
+  try {
+    const detail = await productApi.get(row.id)
+    editingProductId.value = row.id
+    Object.assign(productForm, {
+      productName: detail.productName,
+      styleCode: detail.styleCode,
+      categoryId: detail.categoryId,
+      subtitle: detail.subtitle || '',
+      description: detail.description || '',
+      detailContent: detail.detailContent || '',
+      coverImageUrl: detail.coverImageUrl || '',
+      sortOrder: detail.sortOrder,
+    })
+    detailImagesText.value = detail.images
+      .filter((image) => image.imageType === 'DETAIL')
+      .map((image) => image.imageUrl)
+      .join('\n')
+    productDialogVisible.value = true
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  }
+}
+
+async function saveProduct(): Promise<void> {
+  if (!productFormRef.value) return
+  try {
+    await productFormRef.value.validate()
+  } catch {
+    return
+  }
+
+  const imageUrls = detailImagesText.value
+    .split('\n')
+    .map((url) => url.trim())
+    .filter(Boolean)
+
+  if (imageUrls.length > 30) {
+    ElMessage.warning('详情图片最多填写30个地址')
+    return
+  }
+
+  productSaving.value = true
+  try {
+    const payload: ProductSavePayload = {
+      ...productForm,
+      categoryId: productForm.categoryId || null,
+      sortOrder: Number(productForm.sortOrder) || 0,
+    }
+    let productId: number
+    if (editingProductId.value) {
+      productId = editingProductId.value
+      await productApi.update(productId, payload)
+    } else {
+      productId = await productApi.create(payload)
+    }
+
+    await productApi.replaceImages(
+      productId,
+      imageUrls.map((imageUrl, index) => ({
+        imageUrl,
+        imageType: 'DETAIL',
+        skuId: null,
+        sortOrder: index,
+      }))
+    )
+
+    ElMessage.success(editingProductId.value ? '商品资料已更新' : '商品已创建')
+    productDialogVisible.value = false
+    await Promise.all([loadProducts(), loadCategories()])
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  } finally {
+    productSaving.value = false
+  }
+}
+
+async function togglePublish(row: ProductListItem): Promise<void> {
+  const publishing = row.status !== 1
+  try {
+    await ElMessageBox.confirm(
+      publishing
+        ? '上架后，消费者可以搜索并查看该商品。确定上架吗？'
+        : '下架后，消费者将无法通过商品搜索访问该商品。确定下架吗？',
+      publishing ? '确认上架' : '确认下架',
+      { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' }
+    )
+    if (publishing) await productApi.publish(row.id)
+    else await productApi.unpublish(row.id)
+    ElMessage.success(publishing ? '商品已上架' : '商品已下架')
+    await loadProducts()
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') {
+      ElMessage.error(errorText(error))
+    }
+  }
+}
+
+async function openSkuManager(row: ProductListItem): Promise<void> {
+  skuDrawerVisible.value = true
+  skuLoading.value = true
+  try {
+    currentProduct.value = await productApi.get(row.id)
+    skuRows.value = currentProduct.value.skus
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  } finally {
+    skuLoading.value = false
+  }
+}
+
+function openCreateSku(): void {
+  if (!currentProduct.value) return
+  editingSkuId.value = null
+  Object.assign(skuForm, {
+    skuCode: '',
+    colorName: '',
+    sizeName: '',
+    specificationJson: '{}',
+    imageUrl: '',
+    status: 1,
+    sortOrder: 0,
+  })
+  skuDialogVisible.value = true
+}
+
+function openEditSku(row: ProductSku): void {
+  editingSkuId.value = row.id
+  Object.assign(skuForm, {
+    skuCode: row.skuCode,
+    colorName: row.colorName || '',
+    sizeName: row.sizeName || '',
+    specificationJson: row.specificationJson || '{}',
+    imageUrl: row.imageUrl || '',
+    status: row.status,
+    sortOrder: row.sortOrder,
+  })
+  skuDialogVisible.value = true
+}
+
+async function saveSku(): Promise<void> {
+  if (!skuFormRef.value || !currentProduct.value) return
+  try {
+    await skuFormRef.value.validate()
+  } catch {
+    return
+  }
+
+  try {
+    JSON.parse(skuForm.specificationJson || '{}')
+  } catch {
+    ElMessage.warning('规格扩展信息必须是有效的 JSON')
+    return
+  }
+
+  skuSaving.value = true
+  try {
+    const payload: SkuSavePayload = {
+      ...skuForm,
+      sortOrder: Number(skuForm.sortOrder) || 0,
+    }
+    if (editingSkuId.value) {
+      await productApi.updateSku(editingSkuId.value, payload)
+    } else {
+      await productApi.createSku(currentProduct.value.id, payload)
+    }
+    currentProduct.value = await productApi.get(currentProduct.value.id)
+    skuRows.value = currentProduct.value.skus
+    skuDialogVisible.value = false
+    ElMessage.success('规格资料已保存')
+    await loadProducts()
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  } finally {
+    skuSaving.value = false
+  }
+}
+
+function openCategoryManager(): void {
+  Object.assign(categoryForm, {
+    categoryName: '',
+    parentId: null,
+    sortOrder: 0,
+    status: 1,
+  })
+  categoryDialogVisible.value = true
+}
+
+async function saveCategory(): Promise<void> {
+  if (!categoryFormRef.value) return
+  try {
+    await categoryFormRef.value.validate()
+  } catch {
+    return
+  }
+
+  categorySaving.value = true
+  try {
+    await productApi.createCategory({ ...categoryForm })
+    await loadCategories()
+    categoryForm.categoryName = ''
+    categoryForm.parentId = null
+    categoryForm.sortOrder = 0
+    ElMessage.success('商品分类已创建')
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  } finally {
+    categorySaving.value = false
+  }
+}
+
+function formatDate(value: string): string {
+  if (!value) return '--'
+  return value.replace('T', ' ').slice(0, 16)
+}
+
+onMounted(async () => {
+  await Promise.all([loadCategories(), loadProducts()])
+})
+</script>
+
+<template>
+  <div class="products-page">
+    <div class="page-heading">
+      <div>
+        <h2>商品管理</h2>
+        <p>维护商品款式、规格编号、商品图片及上下架状态</p>
+      </div>
+      <div class="heading-actions">
+        <el-button @click="openCategoryManager">分类管理</el-button>
+        <el-button type="primary" @click="openCreateProduct">新增商品</el-button>
+      </div>
+    </div>
+
+    <el-card shadow="never" class="filter-card">
+      <el-form :inline="true" :model="filters" @submit.prevent="search">
+        <el-form-item label="商品搜索">
+          <el-input
+            v-model="filters.q"
+            clearable
+            placeholder="商品名称 / 款式编号 / 规格编号"
+            style="width: 260px"
+            @keyup.enter="search"
+          />
+        </el-form-item>
+        <el-form-item label="商品状态">
+          <el-select v-model="filters.status" clearable placeholder="全部状态" style="width: 130px">
+            <el-option label="已上架" :value="1" />
+            <el-option label="已下架" :value="0" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="商品分类">
+          <el-select v-model="filters.categoryId" clearable placeholder="全部分类" style="width: 160px">
+            <el-option
+              v-for="item in activeCategories"
+              :key="item.id"
+              :label="item.categoryName"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="search">查询</el-button>
+          <el-button @click="resetFilters">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </el-card>
+
+    <el-card shadow="never" class="table-card">
+      <div class="table-summary">
+        <strong>商品列表</strong>
+        <span>共 {{ total }} 件商品</span>
+      </div>
+
+      <el-table v-loading="loading" :data="rows" row-key="id">
+        <el-table-column label="商品" min-width="250">
+          <template #default="{ row }">
+            <div class="product-cell">
+              <el-image
+                v-if="row.coverImageUrl"
+                :src="row.coverImageUrl"
+                fit="cover"
+                class="product-cover"
+              />
+              <div v-else class="product-cover product-cover-empty">无图片</div>
+              <div class="product-info">
+                <strong>{{ row.productName }}</strong>
+                <span>款式编号：{{ row.styleCode }}</span>
+              </div>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="分类" prop="categoryName" width="130">
+          <template #default="{ row }">{{ row.categoryName || '未分类' }}</template>
+        </el-table-column>
+        <el-table-column label="规格数" width="110" align="center">
+          <template #default="{ row }">
+            {{ row.activeSkuCount }} / {{ row.skuCount }}
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100" align="center">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 1 ? 'success' : 'info'">
+              {{ row.status === 1 ? '已上架' : '已下架' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="更新时间" width="160">
+          <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
+        </el-table-column>
+        <el-table-column label="操作" fixed="right" width="250">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEditProduct(row)">编辑</el-button>
+            <el-button link type="primary" @click="openSkuManager(row)">规格管理</el-button>
+            <el-button
+              link
+              :type="row.status === 1 ? 'warning' : 'success'"
+              @click="togglePublish(row)"
+            >
+              {{ row.status === 1 ? '下架' : '上架' }}
+            </el-button>
+          </template>
+        </el-table-column>
+        <template #empty>
+          <el-empty description="暂无商品，先新增一件商品吧" />
+        </template>
+      </el-table>
+
+      <div class="pagination-wrap">
+        <el-pagination
+          v-model:current-page="page"
+          v-model:page-size="pageSize"
+          :total="total"
+          :page-sizes="[10, 20, 50, 100]"
+          layout="total, sizes, prev, pager, next, jumper"
+          @current-change="loadProducts"
+          @size-change="search"
+        />
+      </div>
+    </el-card>
+
+    <el-dialog
+      v-model="productDialogVisible"
+      :title="editingProductId ? '编辑商品' : '新增商品'"
+      width="760px"
+      top="5vh"
+      destroy-on-close
+    >
+      <el-form
+        ref="productFormRef"
+        :model="productForm"
+        :rules="productRules"
+        label-width="108px"
+      >
+        <el-row :gutter="18">
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="商品名称" prop="productName">
+              <el-input v-model="productForm.productName" maxlength="128" show-word-limit />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="款式编号" prop="styleCode">
+              <el-input v-model="productForm.styleCode" maxlength="64" />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="商品分类">
+              <el-select v-model="productForm.categoryId" clearable placeholder="请选择分类" style="width: 100%">
+                <el-option
+                  v-for="item in activeCategories"
+                  :key="item.id"
+                  :label="item.categoryName"
+                  :value="item.id"
+                />
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :sm="12">
+            <el-form-item label="排序值">
+              <el-input-number v-model="productForm.sortOrder" :min="0" :max="999999" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="商品副标题">
+              <el-input v-model="productForm.subtitle" maxlength="255" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="封面图片 URL">
+              <el-input v-model="productForm.coverImageUrl" maxlength="512" placeholder="填写已上传图片的 HTTPS 地址" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="商品简介">
+              <el-input v-model="productForm.description" type="textarea" :rows="2" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="详情内容">
+              <el-input v-model="productForm.detailContent" type="textarea" :rows="4" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="24">
+            <el-form-item label="详情图片 URL">
+              <el-input
+                v-model="detailImagesText"
+                type="textarea"
+                :rows="3"
+                placeholder="每行填写一张详情图片的 HTTPS 地址，最多30张"
+              />
+            </el-form-item>
+          </el-col>
+        </el-row>
+        <el-alert
+          title="当前版本使用图片 URL 方式维护图片；对象存储直传和图片管理组件将在后续接入。"
+          type="info"
+          :closable="false"
+          show-icon
+        />
+      </el-form>
+      <template #footer>
+        <el-button @click="productDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="productSaving" @click="saveProduct">保存商品</el-button>
+      </template>
+    </el-dialog>
+
+    <el-drawer
+      v-model="skuDrawerVisible"
+      :title="currentProduct ? '规格管理 · ' + currentProduct.productName : '规格管理'"
+      size="min(820px, 96vw)"
+      destroy-on-close
+    >
+      <div class="sku-toolbar">
+        <div>
+          <strong>商品规格</strong>
+          <p>规格编号需在当前商家范围内唯一</p>
+        </div>
+        <el-button type="primary" @click="openCreateSku">新增规格</el-button>
+      </div>
+      <el-table v-loading="skuLoading" :data="skuRows" row-key="id">
+        <el-table-column prop="skuCode" label="规格编号" min-width="150" />
+        <el-table-column prop="colorName" label="颜色" width="100" />
+        <el-table-column prop="sizeName" label="尺码" width="100" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 1 ? 'success' : 'info'">
+              {{ row.status === 1 ? '启用' : '停用' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEditSku(row)">编辑</el-button>
+          </template>
+        </el-table-column>
+        <template #empty><el-empty description="暂无规格，请新增规格后再上架商品" /></template>
+      </el-table>
+    </el-drawer>
+
+    <el-dialog v-model="skuDialogVisible" :title="editingSkuId ? '编辑规格' : '新增规格'" width="600px">
+      <el-form ref="skuFormRef" :model="skuForm" :rules="skuRules" label-width="110px">
+        <el-form-item label="规格编号" prop="skuCode">
+          <el-input v-model="skuForm.skuCode" maxlength="64" />
+        </el-form-item>
+        <el-form-item label="颜色">
+          <el-input v-model="skuForm.colorName" maxlength="64" />
+        </el-form-item>
+        <el-form-item label="尺码">
+          <el-input v-model="skuForm.sizeName" maxlength="64" />
+        </el-form-item>
+        <el-form-item label="规格图片 URL">
+          <el-input v-model="skuForm.imageUrl" maxlength="512" />
+        </el-form-item>
+        <el-form-item label="扩展规格 JSON">
+          <el-input v-model="skuForm.specificationJson" type="textarea" :rows="4" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-radio-group v-model="skuForm.status">
+            <el-radio :value="1">启用</el-radio>
+            <el-radio :value="0">停用</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="排序值">
+          <el-input-number v-model="skuForm.sortOrder" :min="0" :max="999999" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="skuDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="skuSaving" @click="saveSku">保存规格</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="categoryDialogVisible" title="商品分类管理" width="520px">
+      <el-form ref="categoryFormRef" :model="categoryForm" :rules="categoryRules" label-width="100px">
+        <el-form-item label="分类名称" prop="categoryName">
+          <el-input v-model="categoryForm.categoryName" maxlength="64" />
+        </el-form-item>
+        <el-form-item label="上级分类">
+          <el-select v-model="categoryForm.parentId" clearable placeholder="顶级分类" style="width: 100%">
+            <el-option
+              v-for="item in activeCategories"
+              :key="item.id"
+              :label="item.categoryName"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="排序值">
+          <el-input-number v-model="categoryForm.sortOrder" :min="0" :max="999999" />
+        </el-form-item>
+      </el-form>
+      <el-table :data="categories" max-height="240" size="small">
+        <el-table-column prop="categoryName" label="分类名称" />
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 1 ? 'success' : 'info'">
+              {{ row.status === 1 ? '启用' : '停用' }}
+            </el-tag>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="categoryDialogVisible = false">关闭</el-button>
+        <el-button type="primary" :loading="categorySaving" @click="saveCategory">新增分类</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped lang="scss">
+.products-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+
+.page-heading,
+.heading-actions,
+.table-summary,
+.product-cell,
+.sku-toolbar {
+  display: flex;
+  align-items: center;
+}
+
+.page-heading,
+.table-summary,
+.sku-toolbar {
+  justify-content: space-between;
+}
+
+.page-heading {
+  gap: 16px;
+
+  h2 {
+    margin: 0 0 7px;
+    color: #273449;
+    font-size: 22px;
+  }
+
+  p {
+    margin: 0;
+    color: #8b97a8;
+    font-size: 13px;
+  }
+}
+
+.heading-actions {
+  gap: 10px;
+}
+
+.filter-card,
+.table-card {
+  border: none;
+  border-radius: 10px;
+}
+
+.filter-card :deep(.el-card__body) {
+  padding-bottom: 2px;
+}
+
+.table-summary {
+  margin-bottom: 16px;
+
+  strong {
+    color: #34435a;
+    font-size: 15px;
+  }
+
+  span {
+    color: #929dad;
+    font-size: 12px;
+  }
+}
+
+.product-cell {
+  gap: 12px;
+}
+
+.product-cover {
+  width: 54px;
+  height: 54px;
+  flex: 0 0 54px;
+  border-radius: 7px;
+  background: #f2f4f7;
+}
+
+.product-cover-empty {
+  display: grid;
+  place-items: center;
+  color: #a1aab7;
+  font-size: 11px;
+}
+
+.product-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+
+  strong {
+    overflow: hidden;
+    color: #34435a;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  span {
+    color: #929dad;
+    font-size: 12px;
+  }
+}
+
+.pagination-wrap {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 18px;
+}
+
+.sku-toolbar {
+  margin-bottom: 18px;
+
+  strong {
+    color: #34435a;
+  }
+
+  p {
+    margin: 6px 0 0;
+    color: #929dad;
+    font-size: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .page-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .heading-actions {
+    width: 100%;
+  }
+
+  .pagination-wrap {
+    justify-content: center;
+    overflow-x: auto;
+  }
+}
+</style>

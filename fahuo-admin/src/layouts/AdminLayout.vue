@@ -30,7 +30,7 @@ const displayName = computed(
   () => auth.user?.displayName || auth.user?.username || '管理员'
 )
 
-const roleLabel = computed(
+const pageTitle = computed(() => String(route.meta.title || '工作台'))\n\nconst roleLabel = computed(
   () => auth.user?.roles?.join('、') || '暂未分配角色'
 )
 
@@ -64,9 +64,9 @@ async function handleLogout(): Promise<void> {
           <template #title>工作台</template>
         </el-menu-item>
 
-        <el-menu-item index="future-products" disabled>
+        <el-menu-item v-if="auth.hasPermission('PRODUCT_READ')" index="/products">
           <el-icon><Goods /></el-icon>
-          <template #title>商品管理（待开发）</template>
+          <template #title>商品管理</template>
         </el-menu-item>
 
         <el-menu-item index="future-customers" disabled>
@@ -122,7 +122,7 @@ async function handleLogout(): Promise<void> {
 
           <el-breadcrumb separator="/">
             <el-breadcrumb-item>商家后台</el-breadcrumb-item>
-            <el-breadcrumb-item>工作台</el-breadcrumb-item>
+            <el-breadcrumb-item>{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
         </div>
 

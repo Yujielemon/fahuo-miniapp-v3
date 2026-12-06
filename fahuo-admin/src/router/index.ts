@@ -65,6 +65,11 @@ router.beforeEach(async (to) => {
     }
   }
 
+  const requiredPermission = to.meta.permission as string | undefined
+  if (requiresAuth && requiredPermission && !auth.hasPermission(requiredPermission)) {
+    return { name: 'dashboard' }
+  }
+
   if (to.meta.publicOnly && auth.isAuthenticated) {
     return {
       name: 'dashboard',
