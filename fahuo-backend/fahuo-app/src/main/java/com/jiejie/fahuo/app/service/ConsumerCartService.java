@@ -91,7 +91,7 @@ public class ConsumerCartService {
             validateQuantity(nextQuantity);
             jdbc.update("""
                     UPDATE consumer_cart_item
-                    SET quantity=?, updated_at=NOW(3)
+                    SET quantity=?, is_selected=1, updated_at=NOW(3)
                     WHERE merchant_id=? AND cart_id=? AND id=?
                     """, nextQuantity, principal.merchantId(), cartId, item.id());
         } else {
