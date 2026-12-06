@@ -76,6 +76,21 @@ async function handleLogout(): Promise<void> {
           <template #title>商品价格中心</template>
         </el-menu-item>
 
+        <el-menu-item v-if="auth.hasPermission('PRICE_READ')" index="/customer-prices">
+          <el-icon><User /></el-icon>
+          <template #title>客户专属价格</template>
+        </el-menu-item>
+
+        <el-menu-item v-if="auth.hasPermission('PRICE_READ')" index="/livestream-prices">
+          <el-icon><Tickets /></el-icon>
+          <template #title>直播活动价格</template>
+        </el-menu-item>
+
+        <el-menu-item v-if="auth.hasPermission('PRICE_QUOTE')" index="/price-quote">
+          <el-icon><Wallet /></el-icon>
+          <template #title>价格试算</template>
+        </el-menu-item>
+
         <el-menu-item index="future-customers" disabled>
           <el-icon><User /></el-icon>
           <template #title>客户管理（待开发）</template>
