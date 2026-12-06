@@ -807,7 +807,7 @@ public class ConsumerOrderService {
             String remark, LocalDateTime createdAt, LocalDateTime paymentDeadlineAt,
             LocalDateTime paidAt, LocalDateTime closedAt, List<OrderItemView> items) {
         public OrderView {
-            addressSnapshot = Map.copyOf(addressSnapshot);
+            addressSnapshot = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(addressSnapshot));
             items = List.copyOf(items);
         }
     }
