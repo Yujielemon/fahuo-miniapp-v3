@@ -1,0 +1,32 @@
+<view class="page">
+  <view class="hero">
+    <view class="brand">发货小程序</view>
+    <view class="subtitle">输入款式编号或规格编号，快速查找商品</view>
+    <view class="search-entry" bindtap="goSearch">
+      <text class="search-icon">⌕</text>
+      <text class="search-placeholder">请输入商品编号</text>
+      <text class="search-action">搜索</text>
+    </view>
+  </view>
+
+  <view class="section">
+    <view class="section-title">快捷入口</view>
+    <view class="entry-grid">
+      <view class="entry-card" bindtap="goSearch">
+        <view class="entry-icon search">⌕</view>
+        <view class="entry-title">商品搜索</view>
+        <view class="entry-desc">按款式或规格编号查找</view>
+      </view>
+      <view class="entry-card" bindtap="showComingSoon">
+        <view class="entry-icon order">▤</view>
+        <view class="entry-title">我的订单</view>
+        <view class="entry-desc">查看订单及发货进度</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="notice">
+    <view class="notice-title">购物提示</view>
+    <view class="notice-text">商品价格、库存及订单金额以提交订单时服务端校验结果为准。</view>
+  </view>
+</view>
