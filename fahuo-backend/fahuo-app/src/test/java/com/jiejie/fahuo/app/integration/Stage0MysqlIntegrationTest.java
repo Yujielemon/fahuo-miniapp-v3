@@ -1672,6 +1672,21 @@ class Stage0MysqlIntegrationTest {
         assertEquals(new BigDecimal("80.00"),closed.netReceivedAmount());
         assertEquals(2L,wh.flows(m,null,sku,1,20).total());
         assertEquals(1L,purchase.history(m,supplier.id(),sku,1,20).total());
+        assertEquals(1L,purchase.list(m,"CLOSED",supplier.id(),warehouse.id(),order.purchaseNo(),1,20).total());
+        assertEquals(0L,purchase.list(m,null,null,null,"MISSING",1,20).total());
+        assertEquals(3L,purchase.movements(m,order.id(),1,2).total());
+        assertEquals(2,purchase.movements(m,order.id(),1,2).items().size());
+        assertEquals(1,purchase.movements(m,order.id(),2,2).items().size());
+        var lateReturnCommand=new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("return-key-000002",item.id(),"RETURN",1L,"关闭后退货");
+        var lateReturn=purchase.submitMove(m,order.id(),actor,lateReturnCommand);
+        assertEquals(lateReturn.id(),purchase.submitMove(m,order.id(),actor,lateReturnCommand).id());
+        assertEquals(lateReturn.id(),purchase.movements(m,order.id(),1,1).items().get(0).id());
+        assertThrows(BusinessException.class,()->purchase.reviewMove(m+1,order.id(),lateReturn.id(),reviewer,true,"越权"));
+        purchase.reviewMove(m,order.id(),lateReturn.id(),reviewer,true,"验收退货");
+        assertEquals(new BigDecimal("60.00"),purchase.detail(m,order.id()).order().netReceivedAmount());
+        assertEquals(3L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
+        assertEquals(3L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).reserved());
+        assertEquals(3L,wh.flows(m,null,sku,1,20).total());
         assertThrows(BusinessException.class,()->purchase.detail(m+1,order.id()));
         assertThrows(BusinessException.class,()->purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("receipt-key-00003",item.id(),"RECEIVE",1L,"关闭后收货")));
     }

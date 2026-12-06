@@ -19,7 +19,7 @@ public class AdminPurchaseService {
     public AdminPurchaseService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.warehouse=warehouse;this.logs=logs;
     }
-    private static final String SUP="SELECT id,supplier_code,supplier_name,status,created_at,CASE WHEN contact_phone IS NULL OR contact_phone='' THEN NULL ELSE CONCAT('****',RIGHT(contact_phone,4)) END AS masked_phone FROM supplier";
+    private static final String SUP="SELECT id,supplier_code,supplier_name,status,created_at,CASE WHEN contact_phone IS NULL OR contact_phone='' THEN NULL WHEN CHAR_LENGTH(contact_phone)<=4 THEN '****' ELSE CONCAT('****',RIGHT(contact_phone,4)) END AS masked_phone FROM supplier";
     private static final String ORD="""
         SELECT o.id,o.purchase_no,o.supplier_id,o.supplier_name_snapshot,o.warehouse_id,o.status,o.ordered_amount,o.remark,o.created_by,o.reviewed_by,o.review_note,o.close_note,o.created_at,
           COALESCE((SELECT SUM(i.received_qty*i.unit_cost) FROM purchase_item i WHERE i.merchant_id=o.merchant_id AND i.order_id=o.id),0) AS received_amount,
@@ -59,15 +59,21 @@ public class AdminPurchaseService {
             if(c==null)missing();log(m,actor,"SUPPLIER_CONTACT","SUPPLIER",id);return c;
         });
     }
-    public Page<Order> list(long m,String status,Long supplier,Long wh,int page,int size){
+    public Page<Order> list(long m,String status,Long supplier,Long wh,String no,int page,int size){
         paging(page,size);List<Object>a=new ArrayList<>();a.add(m);String q=" WHERE o.merchant_id=?";
+        if(no!=null&&!no.isBlank()){if(!no.trim().matches("[A-Za-z0-9]{1,32}"))bad("PURCHASE_QUERY","采购单号无效");q+=" AND o.purchase_no=?";a.add(no.trim());}
         if(status!=null&&!status.isBlank()){if(!Set.of("PENDING","APPROVED","REJECTED","CLOSED").contains(status))bad("PURCHASE_QUERY","采购状态无效");q+=" AND o.status=?";a.add(status);}
         if(supplier!=null){q+=" AND o.supplier_id=?";a.add(supplier);}
         if(wh!=null){q+=" AND o.warehouse_id=?";a.add(wh);}
         long total=count("SELECT COUNT(*) FROM purchase_order o"+q,a);a.add(size);a.add((long)(page-1)*size);
         return new Page<>(jdbc.query(ORD+q+" ORDER BY o.id DESC LIMIT ? OFFSET ?",(r,n)->order(r),a.toArray()),total);
     }
-    public Detail detail(long m,long id){return tx.execute(s->new Detail(requireOrder(m,id),items(m,id),jdbc.query(MOV+" WHERE merchant_id=? AND order_id=? ORDER BY id DESC LIMIT 200",(r,n)->movement(r),m,id)));}
+    public Detail detail(long m,long id){return tx.execute(s->new Detail(requireOrder(m,id),items(m,id),movements(m,id,1,20).items()));}
+    public Page<Movement> movements(long m,long id,int page,int size){
+        paging(page,size);requireOrder(m,id);
+        long total=count("SELECT COUNT(*) FROM purchase_movement WHERE merchant_id=? AND order_id=?",List.of(m,id));
+        return new Page<>(jdbc.query(MOV+" WHERE merchant_id=? AND order_id=? ORDER BY CASE WHEN status='PENDING' THEN 0 ELSE 1 END,id DESC LIMIT ? OFFSET ?",(r,n)->movement(r),m,id,size,(long)(page-1)*size),total);
+    }
     public Order create(long m,long actor,Create c){
         if(c==null||c.supplierId()==null||c.warehouseId()==null||!validKey(c.requestKey())||length(c.remark())>500||c.items()==null||c.items().isEmpty()||c.items().size()>100)bad("PURCHASE_INVALID","采购单参数无效");
         TreeMap<Long,Line> lines=new TreeMap<>();BigDecimal total=BigDecimal.ZERO;
