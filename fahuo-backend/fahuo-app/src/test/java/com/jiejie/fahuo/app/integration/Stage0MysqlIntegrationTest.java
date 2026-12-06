@@ -67,6 +67,16 @@ class Stage0MysqlIntegrationTest {
         assertEquals(12, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='payment_transaction'
+                """, Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='sales_order'
+                  AND column_name='payment_review_reason'
+                """, Integer.class));
+
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
                 "stage0", "阶段0测试商家", "root-admin", "Test-Only-Password-123", "测试管理员");
         assertDoesNotThrow(() -> runner.run(new DefaultApplicationArguments(new String[0])));
