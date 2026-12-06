@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { productApi } from '../api/products'
+import { getErrorMessage } from '../api/error'
 
 const props = withDefaults(defineProps<{
   modelValue: string | string[]
@@ -73,7 +74,7 @@ async function handleFilesSelected(event: Event): Promise<void> {
     if (uploaded.length > 0 && props.multiple) {
       emit('update:modelValue', [...urls.value, ...uploaded])
     }
-    ElMessage.error(error instanceof Error ? error.message : '图片上传失败')
+    ElMessage.error(getErrorMessage(error))
   } finally {
     uploading.value = false
   }
@@ -123,7 +124,7 @@ function removeImage(index: number): void {
       </div>
 
       <button
-        v-if="multiple ? urls.length < limit : urls.length === 0"
+        v-if="!multiple || urls.length < limit"
         class="upload-trigger"
         type="button"
         :disabled="disabled || uploading"
