@@ -14,9 +14,8 @@ import java.util.List;
  * Consumer-facing multi-item price quote.
  *
  * The public quote endpoint deliberately does not accept customerId or quotedAt
- * from the client. Customer-specific pricing must only be resolved from a
- * server-verified consumer identity; the current repository has not yet
- * implemented WeChat consumer authentication.
+ * from the client. If a valid consumer JWT is present, the controller passes
+ * its verified customer and merchant IDs; otherwise the quote is anonymous.
  */
 @Service
 public class ConsumerPriceQuoteService {
