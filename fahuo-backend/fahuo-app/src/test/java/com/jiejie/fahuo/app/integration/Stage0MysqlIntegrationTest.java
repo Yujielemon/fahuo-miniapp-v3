@@ -5,6 +5,14 @@ import com.jiejie.fahuo.app.service.WechatConsumerAuthService;
 import com.jiejie.fahuo.app.service.ConsumerCartService;
 import com.jiejie.fahuo.app.service.ConsumerAddressService;
 import com.jiejie.fahuo.app.service.ConsumerOrderService;
+import com.jiejie.fahuo.app.service.ConsumerPaymentService;
+import com.jiejie.fahuo.app.wechat.WechatPayGateway;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.wechat.pay.java.service.payments.model.Transaction;
+import com.wechat.pay.java.service.payments.model.TransactionAmount;
+import com.wechat.pay.java.service.payments.model.TransactionPayer;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import com.jiejie.fahuo.app.wechat.WechatCodeSessionClient;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
@@ -1020,4 +1028,154 @@ class Stage0MysqlIntegrationTest {
         assertTrue(error.getMessage().contains("最后一个启用规格"));
         assertEquals(1, jdbc.queryForObject("SELECT status FROM product_sku WHERE id=?", Integer.class, skuId));
     }
+
+    @Test
+    void verifiedWechatPaymentDeductsReservedInventoryExactlyOnce() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('payment-test','支付测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='payment-test'", Long.class);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'payment-test-openid', '支付测试客户', 1)
+                """, merchantId);
+        Long customerId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='payment-test-openid'",
+                Long.class, merchantId);
+        ConsumerPrincipal principal = new ConsumerPrincipal(customerId, merchantId, "支付测试客户");
+
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'PAY-STYLE', '支付测试商品', 1, 0, 50.00)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='PAY-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku
+                    (merchant_id,product_id,sku_code,color_name,size_name,status)
+                VALUES(?, ?, 'PAY-SKU', '黑色', 'M', 1)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='PAY-SKU'",
+                Long.class, merchantId);
+
+        jdbc.update("INSERT INTO consumer_cart(merchant_id,customer_id) VALUES(?, ?)",
+                merchantId, customerId);
+        Long cartId = jdbc.queryForObject(
+                "SELECT id FROM consumer_cart WHERE merchant_id=? AND customer_id=?",
+                Long.class, merchantId, customerId);
+        jdbc.update("""
+                INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected)
+                VALUES(?, ?, ?, 2, 1)
+                """, merchantId, cartId, skuId);
+
+        jdbc.update("""
+                INSERT INTO warehouse
+                    (merchant_id,warehouse_code,warehouse_name,status,is_default,sort_order)
+                VALUES(?, 'PAY-WH', '支付测试仓', 1, 1, 0)
+                """, merchantId);
+        Long warehouseId = jdbc.queryForObject(
+                "SELECT id FROM warehouse WHERE merchant_id=? AND warehouse_code='PAY-WH'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty)
+                VALUES(?, ?, ?, 10, 0)
+                """, merchantId, warehouseId, skuId);
+        jdbc.update("""
+                INSERT INTO merchant_shipping_config(merchant_id,flat_shipping_fee,status)
+                VALUES(?, 0.00, 1)
+                """, merchantId);
+
+        TransactionTemplate transaction = new TransactionTemplate(
+                new DataSourceTransactionManager(jdbc.getDataSource()));
+        ConsumerAddressService addressService = new ConsumerAddressService(jdbc, "payment-test");
+        var address = transaction.execute(status -> addressService.create(principal,
+                new ConsumerAddressService.AddressCommand(
+                        "李四", "13800138001", "浙江省", "杭州市", "西湖区",
+                        "支付测试路1号", null, true)));
+        ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
+                jdbc, new SchemeEPricingService(jdbc), "payment-test");
+        ConsumerOrderService orders = new ConsumerOrderService(
+                jdbc, quotes, addressService, "payment-test");
+        var order = transaction.execute(status ->
+                orders.createOrder(principal, address.id(), "payment-order-key-001", ""));
+
+        String outTradeNo = "12345678901234567890123456789012";
+        jdbc.update("""
+                INSERT INTO payment_transaction
+                    (merchant_id,order_id,customer_id,payment_channel,attempt_no,
+                     out_trade_no,amount,currency,status)
+                VALUES(?, ?, ?, 'WECHAT', 1, ?, 100.00, 'CNY', 'PREPAY')
+                """, merchantId, order.orderId(), customerId, outTradeNo);
+
+        WechatPayGateway gateway = new WechatPayGateway() {
+            @Override public boolean isEnabled() { return true; }
+            @Override public String appId() { return "wx-payment-test"; }
+            @Override public String merchantId() { return "1900000001"; }
+            @Override public PaymentInvocation createPrepay(
+                    String no, int fen, String openid, String description, String timeExpire) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public Transaction query(String no) { throw new UnsupportedOperationException(); }
+            @Override public void close(String no) { throw new UnsupportedOperationException(); }
+            @Override public Transaction parseNotification(
+                    String serial, String nonce, String signature, String timestamp,
+                    String signatureType, String rawBody) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        ConsumerPaymentService payments = new ConsumerPaymentService(
+                jdbc, gateway, orders, new ObjectMapper(),
+                new DataSourceTransactionManager(jdbc.getDataSource()), "payment-test");
+
+        TransactionAmount amount = new TransactionAmount();
+        amount.setCurrency("CNY");
+        amount.setTotal(10000);
+        TransactionPayer payer = new TransactionPayer();
+        payer.setOpenid("payment-test-openid");
+        Transaction paid = new Transaction();
+        paid.setAppid("wx-payment-test");
+        paid.setMchid("1900000001");
+        paid.setOutTradeNo(outTradeNo);
+        paid.setTransactionId("4200000000000000000000000000000001");
+        paid.setTradeState(Transaction.TradeStateEnum.SUCCESS);
+        paid.setAmount(amount);
+        paid.setPayer(payer);
+        paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+
+        payments.handleVerifiedNotification(paid);
+        payments.handleVerifiedNotification(paid);
+
+        assertEquals("PAID", jdbc.queryForObject(
+                "SELECT order_status FROM sales_order WHERE id=?", String.class, order.orderId()));
+        assertEquals("PAID", jdbc.queryForObject(
+                "SELECT payment_status FROM sales_order WHERE id=?", String.class, order.orderId()));
+        assertEquals(new BigDecimal("100.00"), jdbc.queryForObject(
+                "SELECT paid_amount FROM sales_order WHERE id=?", BigDecimal.class, order.orderId()));
+        assertEquals(8L, jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+        assertEquals(0L, jdbc.queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+        assertEquals("DEDUCTED", jdbc.queryForObject("""
+                SELECT status FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=?
+                """, String.class, merchantId, order.orderId()));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='DEDUCT'
+                """, Integer.class, merchantId, order.orderId()));
+        assertEquals("SUCCESS", jdbc.queryForObject("""
+                SELECT status FROM payment_transaction
+                WHERE merchant_id=? AND out_trade_no=?
+                """, String.class, merchantId, outTradeNo));
+    }
+
+
 }
