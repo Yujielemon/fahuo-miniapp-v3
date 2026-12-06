@@ -34,10 +34,6 @@ function formatDate(value: string): string {
   return value ? value.replace('T', ' ').slice(0, 19) : '—'
 }
 
-function formatPrice(value: number): string {
-  return `¥${value.toFixed(2)}`
-}
-
 async function load(): Promise<void> {
   loading.value = true
   try {
