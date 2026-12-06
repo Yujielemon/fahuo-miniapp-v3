@@ -1,0 +1,41 @@
+# Node.js dependencies
+**/node_modules/
+
+# Build outputs
+**/target/
+**/dist/
+**/coverage/
+**/.vite/
+
+# Local environment and secrets
+**/.env
+**/.env.*
+!**/.env.example
+**/application-local.yml
+**/application-prod.yml
+**/application-secret.yml
+
+# Certificates and private keys
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.jks
+**/*.keystore
+**/id_rsa*
+**/id_ed25519*
+**/known_hosts
+
+# Runtime files
+**/logs/
+*.log
+*.pid
+
+# Temporary files and backups
+*.zip
+*.bak*
+*~
+
+# OS files
+.DS_Store
+Thumbs.db

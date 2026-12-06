@@ -1,0 +1,77 @@
+import {
+  createRouter,
+  createWebHistory,
+} from 'vue-router'
+
+import { useAuthStore } from '../stores/auth'
+
+import AdminLayout from '../layouts/AdminLayout.vue'
+
+const router = createRouter({
+  history: createWebHistory(import.meta.env.BASE_URL),
+
+  routes: [
+    {
+      path: '/login',
+      name: 'login',
+      component: () => import('../views/login/index.vue'),
+      meta: {
+        publicOnly: true,
+      },
+    },
+
+    {
+      path: '/',
+      component: AdminLayout,
+      meta: {
+        requiresAuth: true,
+      },
+      children: [
+        {
+          path: '',
+          redirect: '/dashboard',
+        },
+        {
+          path: 'dashboard',
+          name: 'dashboard',
+          component: () => import('../views/dashboard/index.vue'),
+        },
+      ],
+    },
+
+    {
+      path: '/:pathMatch(.*)*',
+      redirect: '/dashboard',
+    },
+  ],
+})
+
+// 登录状态及路由权限检查
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+
+  await auth.restoreSession()
+
+  const requiresAuth = to.matched.some(
+    (record) => record.meta.requiresAuth
+  )
+
+  if (requiresAuth && !auth.isAuthenticated) {
+    return {
+      name: 'login',
+      query: {
+        redirect: to.fullPath,
+      },
+    }
+  }
+
+  if (to.meta.publicOnly && auth.isAuthenticated) {
+    return {
+      name: 'dashboard',
+    }
+  }
+
+  return true
+})
+
+export default router

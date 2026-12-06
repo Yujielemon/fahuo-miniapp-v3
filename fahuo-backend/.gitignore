@@ -1,0 +1,26 @@
+# Maven
+target/
+**/target/
+
+# IDE
+.idea/
+.vscode/
+*.iml
+.classpath
+.project
+.settings/
+
+# Local secrets/config
+.env
+.env.*
+!.env.example
+application-local.yml
+
+# Logs/runtime
+*.log
+logs/
+*.pid
+
+# OS
+.DS_Store
+Thumbs.db
