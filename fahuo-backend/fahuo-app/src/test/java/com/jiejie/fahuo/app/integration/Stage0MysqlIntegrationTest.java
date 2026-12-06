@@ -63,6 +63,38 @@ class Stage0MysqlIntegrationTest {
                   AND p.permission_code IN ('PRODUCT_READ','PRODUCT_CREATE','PRODUCT_UPDATE',
                     'PRODUCT_PUBLISH','PRODUCT_SKU_MANAGE','PRODUCT_CATEGORY_MANAGE')
                 """, Integer.class));
+
+        assertEquals(4, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sys_role_permission rp
+                JOIN sys_role r ON r.id=rp.role_id
+                JOIN sys_permission p ON p.id=rp.permission_id
+                WHERE r.role_code='PRODUCT_MANAGER'
+                  AND p.permission_code IN ('PRICE_READ','PRICE_RULE_MANAGE','PRICE_ADJUST','PRICE_QUOTE')
+                """, Integer.class));
+    }
+
+    @Test
+    void priceCenterMigrationAddsNullableBasePricesAndRuleHistory() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
+                .load().migrate();
+
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='product' AND column_name='base_price'
+                """, Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='product_sku' AND column_name='base_price'
+                """, Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='price_rule'
+                """, Integer.class));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='price_rule_history'
+                """, Integer.class));
     }
 
     @Test
