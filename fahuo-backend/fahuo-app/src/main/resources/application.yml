@@ -81,6 +81,8 @@ fahuo:
     admin-display-name: ${FAHUO_BOOTSTRAP_ADMIN_DISPLAY_NAME:系统管理员}
   order:
     expiry-scan-ms: ${FAHUO_ORDER_EXPIRY_SCAN_MS:30000}
+  logistics:
+    wechat-enabled: ${WECHAT_LOGISTICS_ENABLED:false}
   payment:
     wechat:
       enabled: ${WECHAT_PAY_ENABLED:false}

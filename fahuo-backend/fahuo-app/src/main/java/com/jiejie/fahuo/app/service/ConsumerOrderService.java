@@ -724,11 +724,13 @@ public class ConsumerOrderService {
         ), principal.merchantId(), orderId);
 
         ShipmentView shipment=jdbc.query("""
-                SELECT carrier_code,tracking_no,shipped_at FROM shipping_task
-                WHERE merchant_id=? AND order_id=? AND status='SHIPPED'
+                SELECT t.carrier_code,t.tracking_no,t.shipped_at,CAST(l.track_json AS CHAR),l.track_at FROM shipping_task t
+                LEFT JOIN logistics_waybill l ON l.merchant_id=t.merchant_id AND l.task_id=t.id AND l.status='ACTIVE'
+                    AND l.carrier_code=t.carrier_code AND l.tracking_no=t.tracking_no
+                WHERE t.merchant_id=? AND t.order_id=? AND t.status='SHIPPED'
                 """,r->r.next()?new ShipmentView(
                     AdminShippingService.CARRIERS.getOrDefault(r.getString(1),r.getString(1)),
-                    r.getString(2),r.getObject(3,LocalDateTime.class)):null,principal.merchantId(),orderId);
+                    r.getString(2),r.getObject(3,LocalDateTime.class),readTracks(r.getString(4)),r.getObject(5,LocalDateTime.class)):null,principal.merchantId(),orderId);
 
         return new OrderView(
                 order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
@@ -826,7 +828,12 @@ public class ConsumerOrderService {
             Map<String, Object> specificationSnapshot,
             BigDecimal unitPrice, int quantity, BigDecimal lineAmount, String priceSource) {}
 
-    public record ShipmentView(String carrierName,String trackingNo,LocalDateTime shippedAt){}
+    private List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> readTracks(String data){
+        if(data==null)return List.of();
+        try{return objectMapper.readValue(data,new TypeReference<>(){});}catch(Exception e){throw new IllegalStateException("物流轨迹无法读取");}
+    }
+    public record ShipmentView(String carrierName,String trackingNo,LocalDateTime shippedAt,
+        List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt){}
 
     public record OrderView(
             long orderId, String orderNo, String orderStatus, String paymentStatus,

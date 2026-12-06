@@ -17,6 +17,7 @@ public class AdminLogisticsService {
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
     private final OperationLogService logs;
+    private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;
     }
@@ -173,6 +174,39 @@ public class AdminLogisticsService {
             return job(m,id,false);
         });
     }
+    public Waybill sync(long m,long id,long actor,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,String merchantCode){
+        if(!gateway.enabled())bad("LOGISTICS_SYNC_DISABLED","微信物流查询未启用");
+        String key=UUID.randomUUID().toString();
+        SyncInput input=tx.execute(s->{
+            Waybill w=lock(m,id);
+            if(!"WECHAT".equals(w.provider())||!"ACTIVE".equals(w.status())||!"SHIPPED".equals(w.taskStatus()))bad("LOGISTICS_SYNC_SCOPE","仅已发货微信物流助手运单支持查询");
+            String openid=jdbc.query("""
+                SELECT c.wx_openid FROM shipping_task t JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                JOIN customer c ON c.merchant_id=o.merchant_id AND c.id=o.customer_id
+                JOIN sys_merchant m ON m.id=o.merchant_id AND m.status=1
+                WHERE t.merchant_id=? AND t.id=? AND t.carrier_code=? AND t.tracking_no=? AND m.merchant_code=?
+                """,r->r.next()?r.getString(1):null,m,w.taskId(),w.carrierCode(),w.trackingNo(),merchantCode);
+            if(openid==null||openid.isBlank())bad("LOGISTICS_SYNC_SCOPE","商家或微信身份不匹配");
+            int changed=jdbc.update("""
+                UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='QUERYING'
+                WHERE merchant_id=? AND id=? AND (sync_at IS NULL OR sync_at<DATE_SUB(NOW(3),INTERVAL 60 SECOND))
+                """,key,m,id);
+            if(changed!=1)bad("LOGISTICS_SYNC_LIMIT","请勿频繁查询");
+            log(m,actor,"TRACK_START",id);
+            return new SyncInput(w.providerOrderNo(),openid,w.carrierCode(),w.trackingNo());
+        });
+        String track=null;
+        try{track=json.writeValueAsString(gateway.path(input.providerNo(),input.openid(),input.carrier(),input.tracking()));}catch(Exception ignored){}
+        String result=track;
+        return tx.execute(s->{
+            lock(m,id);
+            if(result==null)jdbc.update("UPDATE logistics_waybill SET sync_status='FAILED' WHERE merchant_id=? AND id=? AND sync_key=?",m,id,key);
+            else jdbc.update("UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3) WHERE merchant_id=? AND id=? AND sync_key=?",result,m,id,key);
+            log(m,actor,result==null?"TRACK_FAILED":"TRACK_RESULT",id);
+            return get(m,id);
+        });
+    }
+    private record SyncInput(String providerNo,String openid,String carrier,String tracking){}
     private PrintJob job(long m,long id,boolean lock){PrintJob j=jdbc.query(JOB+" WHERE merchant_id=? AND id=?"+(lock?" FOR UPDATE":""),r->r.next()?mapJob(r):null,m,id);if(j==null)missing();return j;}
     private void page(int p,int s){if(p<1||p>100000||s<1||s>100)bad("LOGISTICS_PAGE","分页参数无效");}
     private String note(String s){if(s==null||s.isBlank()||s.length()>255)bad("LOGISTICS_NOTE","请填写1至255字处理说明");return s.trim();}
