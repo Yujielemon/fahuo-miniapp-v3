@@ -88,6 +88,12 @@ export interface SkuSavePayload {
   sortOrder: number
 }
 
+export interface ImageUploadResult {
+  url: string
+  contentType: string
+  sizeBytes: number
+}
+
 function unwrap<T>(response: AxiosResponse<ApiResponse<T>>): T {
   const result = response.data
   if (result.code !== 'SUCCESS') {
@@ -176,6 +182,24 @@ export const productApi = {
       { images }
     )
     unwrap(response)
+  },
+
+  async uploadImage(
+    file: File,
+    usage: 'cover' | 'detail' | 'sku'
+  ): Promise<ImageUploadResult> {
+    const formData = new FormData()
+    formData.append('file', file)
+    formData.append('usage', usage)
+    const response = await http.post<ApiResponse<ImageUploadResult>>(
+      '/v1/admin/uploads/images',
+      formData,
+      {
+        timeout: 60000,
+        headers: { 'Content-Type': 'multipart/form-data' },
+      }
+    )
+    return unwrap(response)
   },
 
   async categories(): Promise<ProductCategory[]> {
