@@ -6,10 +6,10 @@ import type { ApiResponse } from '../../api/types'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
 const auth=useAuthStore(),base='/v1/admin/shipping'
-interface Row {orderId:number;orderNo:string;warehouseId:number;warehouseName:string;orderStatus:string;paymentStatus:string;fulfillmentStatus:string;reviewReason:string|null;taskId:number|null;taskStatus:string|null;carrierCode:string|null;trackingNo:string|null;packedAt:string|null;shippedAt:string|null;createdAt:string}
+interface Row {orderId:number;orderNo:string;warehouseId:number;warehouseName:string;orderStatus:string;paymentStatus:string;fulfillmentStatus:string;reviewReason:string|null;taskId:number|null;taskStatus:string|null;carrierCode:string|null;trackingNo:string|null;packedAt:string|null;shippedAt:string|null;createdAt:string;hasRefund:boolean}
 interface Item {itemId:number;productName:string;styleCode:string;skuCode:string;specification:string;quantity:number}
 interface Event {operatorId:number;action:string;note:string|null;createdAt:string}
-interface Detail {order:Row;items:Item[];events:Event[]}
+interface Detail {order:Row;items:Item[];events:Event[];fulfillmentBlockReason:string|null}
 interface Page {items:Row[];total:number}
 interface BatchItem {orderNo:string;carrierCode:string;trackingNo:string}
 interface BatchResult {orderNo:string;success:boolean;code:string}
@@ -50,7 +50,7 @@ async function action(kind:'create'|'pack'|'ship'|'cancel'){
     if(kind==='ship'){await ElMessageBox.confirm('请核实全部包裹、快递单号与收货信息，确认后不可自行撤销。','确认发货');payload={carrierCode:carrier.value,trackingNo:tracking.value}}
     const url=base+'/tasks/'+encodeURIComponent(d.order.orderNo)+(kind==='create'?'':'/'+kind)
     const {data}=await http.post<ApiResponse<Row>>(url,payload);if(data.code!=='SUCCESS')throw new Error(data.message)
-    ElMessage.success('操作成功');await load();if(visible.value)await open(d.order.orderNo)
+    ElMessage.success('操作成功');await load();if(visible.value&&detail.value?.order.orderNo===d.order.orderNo)await open(d.order.orderNo)
   }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
 }
@@ -81,20 +81,20 @@ onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,st
     <el-table :data="rows" v-loading="loading" row-key="orderId" @selection-change="selected=$event">
       <el-table-column v-if="state==='PACKED'" type="selection" width="45"/>
       <el-table-column prop="orderNo" label="订单号" min-width="200"/><el-table-column prop="warehouseName" label="仓库" min-width="120"/><el-table-column label="订单状态" min-width="130"><template #default="{row}">{{labels[row.orderStatus]||row.orderStatus}}</template></el-table-column>
-      <el-table-column label="发货任务" width="120"><template #default="{row}">{{labels[row.taskStatus||'WAITING']}}</template></el-table-column><el-table-column prop="reviewReason" label="支付异常原因" min-width="170"/><el-table-column prop="trackingNo" label="物流单号" min-width="160"/><el-table-column prop="shippedAt" label="发货时间" min-width="170"/>
+      <el-table-column label="发货任务" width="120"><template #default="{row}">{{labels[row.taskStatus||'WAITING']}}</template></el-table-column><el-table-column label="异常提示" min-width="190"><template #default="{row}">{{row.reviewReason||(row.hasRefund?'存在退款记录，须核实':'—')}}</template></el-table-column><el-table-column prop="trackingNo" label="物流单号" min-width="160"/><el-table-column prop="shippedAt" label="发货时间" min-width="170"/>
       <el-table-column label="操作" width="95"><template #default="{row}"><el-button link type="primary" @click="open(row.orderNo)">详情</el-button></template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total,prev,pager,next" @current-change="load"/>
     <el-dialog v-model="visible" title="发货任务详情" width="min(1000px,96vw)" @closed="detailSeq++;detail=null;address=null">
       <template v-if="detail">
         <el-descriptions :column="2" border><el-descriptions-item label="订单">{{detail.order.orderNo}}</el-descriptions-item><el-descriptions-item label="原仓库">{{detail.order.warehouseName}}</el-descriptions-item><el-descriptions-item label="任务状态">{{labels[detail.order.taskStatus||'WAITING']}}</el-descriptions-item><el-descriptions-item label="订单状态">{{labels[detail.order.orderStatus]||detail.order.orderStatus}}</el-descriptions-item></el-descriptions>
-        <el-alert v-if="detail.order.reviewReason" :title="detail.order.reviewReason" type="error" :closable="false"/>
+        <el-alert v-if="detail.order.reviewReason||detail.fulfillmentBlockReason" :title="detail.order.reviewReason||detail.fulfillmentBlockReason||''" type="error" :closable="false"/>
         <h3>收货信息</h3><el-button v-if="auth.hasPermission('ORDER_READ')&&auth.hasPermission('ORDER_ADDRESS_READ')&&!address" @click="reveal">查看历史地址（审计）</el-button><div v-if="address">{{address.recipientName}} {{address.phone}} {{address.province}}{{address.city}}{{address.district}}{{address.detailAddress}}</div>
         <h3>拣货核对</h3><el-table :data="detail.items"><el-table-column prop="productName" label="商品" min-width="130"/><el-table-column prop="styleCode" label="款号"/><el-table-column prop="skuCode" label="SKU"/><el-table-column prop="specification" label="规格快照" min-width="180"/><el-table-column prop="quantity" label="应拣数量"/><el-table-column v-if="detail.order.taskStatus==='PICKING'" label="实际核对数量" width="175"><template #default="{row}"><el-input-number v-model="checks[row.itemId]" :min="0" :max="999" :precision="0"/></template></el-table-column></el-table>
-        <el-button v-if="(!detail.order.taskStatus||detail.order.taskStatus==='CANCELLED')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary" @click="action('create')">生成拣货任务</el-button>
-        <el-button v-if="detail.order.taskStatus==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary" @click="action('pack')">确认核对并打包</el-button>
+        <el-button v-if="(!detail.order.taskStatus||detail.order.taskStatus==='CANCELLED')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary"  :disabled="!!detail.fulfillmentBlockReason" @click="action('create')">生成拣货任务</el-button>
+        <el-button v-if="detail.order.taskStatus==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary"  :disabled="!!detail.fulfillmentBlockReason" @click="action('pack')">确认核对并打包</el-button>
         <el-button v-if="['PICKING','PACKED'].includes(detail.order.taskStatus||'')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" @click="action('cancel')">取消任务</el-button>
-        <template v-if="detail.order.taskStatus==='PACKED'||detail.order.taskStatus==='SHIPPED'"><h3>物流信息</h3><el-form inline><el-form-item label="物流公司"><el-select v-model="carrier" :disabled="detail.order.taskStatus==='SHIPPED'" style="width:170px"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></el-form-item><el-form-item label="物流单号"><el-input v-model="tracking" maxlength="64" :disabled="detail.order.taskStatus==='SHIPPED'"/></el-form-item></el-form><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('SHIPPING_CONFIRM')" type="primary" :loading="busy" @click="action('ship')">确认发货</el-button></template>
+        <template v-if="detail.order.taskStatus==='PACKED'||detail.order.taskStatus==='SHIPPED'"><h3>物流信息</h3><el-form inline><el-form-item label="物流公司"><el-select v-model="carrier" :disabled="detail.order.taskStatus==='SHIPPED'" style="width:170px"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></el-form-item><el-form-item label="物流单号"><el-input v-model="tracking" maxlength="64" :disabled="detail.order.taskStatus==='SHIPPED'"/></el-form-item></el-form><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('SHIPPING_CONFIRM')" type="primary" :loading="busy"  :disabled="!!detail.fulfillmentBlockReason" @click="action('ship')">确认发货</el-button></template>
         <h3>发货操作记录</h3><el-table :data="detail.events"><el-table-column prop="operatorId" label="操作人"/><el-table-column prop="action" label="动作"/><el-table-column prop="note" label="说明" min-width="180"/><el-table-column prop="createdAt" label="时间" min-width="180"/></el-table>
       </template>
     </el-dialog>

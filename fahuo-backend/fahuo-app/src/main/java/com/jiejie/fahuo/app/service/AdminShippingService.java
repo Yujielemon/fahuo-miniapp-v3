@@ -19,7 +19,9 @@ public class AdminShippingService {
     public static final Map<String,String> CARRIERS=Map.of("SF","顺丰速运","ZTO","中通快递","YTO","圆通速递","STO","申通快递","YUNDA","韵达快递","JD","京东物流","EMS","邮政EMS","JT","极兔速递");
     private static final String SELECT="""
         SELECT o.id,o.order_no,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
-        o.payment_review_reason,t.id AS task_id,t.status AS task_status,t.carrier_code,t.tracking_no,t.packed_at,t.shipped_at,o.created_at
+        o.payment_review_reason,t.id AS task_id,t.status AS task_status,t.carrier_code,t.tracking_no,t.packed_at,t.shipped_at,o.created_at,
+        EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) AS has_refund
         FROM sales_order o JOIN warehouse w ON w.merchant_id=o.merchant_id AND w.id=o.warehouse_id
         LEFT JOIN shipping_task t ON t.merchant_id=o.merchant_id AND t.order_id=o.id
         """;
@@ -47,15 +49,17 @@ public class AdminShippingService {
                 SELECT operator_id,action,note,created_at FROM shipping_event
                 WHERE merchant_id=? AND task_id=? ORDER BY id DESC LIMIT 200
                 """,(r,n)->new Event(r.getLong(1),r.getString(2),r.getString(3),r.getObject(4,LocalDateTime.class)),m,row.taskId());
-            return new Detail(row,items,events);
+            String block="SHIPPED".equals(row.fulfillmentStatus())?null:orders.detail(m,no).fulfillmentBlockReason();
+            return new Detail(row,items,events,block);
         });
     }
     public Row create(long m,String no,long actor){
         return tx.execute(s->{
             Locked o=lockOrder(m,no);
             Task t=task(m,o.id());
-            if(t!=null&&Set.of("PICKING","PACKED","SHIPPED").contains(t.status()))return row(m,no);
+            if(t!=null&&"SHIPPED".equals(t.status()))return row(m,no);
             orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+            if(t!=null&&Set.of("PICKING","PACKED").contains(t.status()))return row(m,no);
             if(t==null){
                 jdbc.update("INSERT INTO shipping_task(merchant_id,order_id,warehouse_id,status,created_by) VALUES(?,?,?,'PICKING',?)",m,o.id(),o.warehouseId(),actor);
                 t=task(m,o.id());
@@ -156,15 +160,15 @@ public class AdminShippingService {
         jdbc.update("INSERT INTO shipping_event(merchant_id,task_id,operator_id,action,note) VALUES(?,?,?,?,?)",m,task,actor,action,note);
     }
     private Row map(java.sql.ResultSet r)throws java.sql.SQLException{
-        return new Row(r.getLong("id"),r.getString("order_no"),r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("payment_review_reason"),r.getObject("task_id",Long.class),r.getString("task_status"),r.getString("carrier_code"),r.getString("tracking_no"),r.getObject("packed_at",LocalDateTime.class),r.getObject("shipped_at",LocalDateTime.class),r.getObject("created_at",LocalDateTime.class));
+        return new Row(r.getLong("id"),r.getString("order_no"),r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("payment_review_reason"),r.getObject("task_id",Long.class),r.getString("task_status"),r.getString("carrier_code"),r.getString("tracking_no"),r.getObject("packed_at",LocalDateTime.class),r.getObject("shipped_at",LocalDateTime.class),r.getObject("created_at",LocalDateTime.class),r.getBoolean("has_refund"));
     }
     private void bad(String code,String message){throw BusinessException.conflict(code,message);}
     private record Locked(long id,long warehouseId,String fulfillment){}
     private record Task(long id,long warehouseId,String status,String carrier,String tracking){}
-    public record Row(long orderId,String orderNo,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason,Long taskId,String taskStatus,String carrierCode,String trackingNo,LocalDateTime packedAt,LocalDateTime shippedAt,LocalDateTime createdAt){}
+    public record Row(long orderId,String orderNo,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason,Long taskId,String taskStatus,String carrierCode,String trackingNo,LocalDateTime packedAt,LocalDateTime shippedAt,LocalDateTime createdAt,boolean hasRefund){}
     public record Item(long itemId,String productName,String styleCode,String skuCode,String specification,int quantity){}
     public record Event(long operatorId,String action,String note,LocalDateTime createdAt){}
-    public record Detail(Row order,List<Item> items,List<Event> events){}
+    public record Detail(Row order,List<Item> items,List<Event> events,String fulfillmentBlockReason){}
     public record Page(List<Row> items,long total){}
     public record CheckItem(Long itemId,Integer quantity){}
     public record ShipCommand(String carrierCode,String trackingNo){}

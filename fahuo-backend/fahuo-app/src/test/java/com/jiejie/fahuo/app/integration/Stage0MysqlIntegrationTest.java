@@ -1331,6 +1331,8 @@ class Stage0MysqlIntegrationTest {
                 new DataSourceTransactionManager(jdbc.getDataSource()));
         var pending = refunds.create(merchantId,1L,outTradeNo,new BigDecimal("40.00"),"测试退款","refund-key-test-001");
         assertEquals("UNKNOWN",pending.status());
+        assertTrue(shipping.detail(merchantId,order.orderNo()).order().hasRefund());
+        assertNotNull(shipping.detail(merchantId,order.orderNo()).fulfillmentBlockReason());
         assertThrows(BusinessException.class,()->shipping.ship(merchantId,order.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789")));
         assertEquals("CANCELLED",shipping.cancel(merchantId,order.orderNo(),actor,"退款核实").taskStatus());
         assertThrows(BusinessException.class,()->shipping.create(merchantId,order.orderNo(),actor));
@@ -1486,6 +1488,22 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->shipping.detail(otherMerchant,normal.orderNo()));
         assertThrows(BusinessException.class,()->refunds.create(merchantId,actor,normalTrade,new BigDecimal("1.00"),"已发货","refund-key-shipped-01"));
         assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        // A second packed order cannot reuse a tracking number; the entire failed transaction rolls back.
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",merchantId,cartId,skuId);
+        var next=transaction.execute(s->orders.createOrder(principal,address.id(),"payment-order-key-003",""));
+        String nextTrade="42345678901234567890123456789012";
+        jdbc.update("INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status) VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')",merchantId,next.orderId(),customerId,nextTrade);
+        paid.setOutTradeNo(nextTrade);paid.setTransactionId("4200000000000000000000000000000005");paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        payments.handleVerifiedNotification(paid);
+        shipping.create(merchantId,next.orderNo(),actor);
+        var nextItem=shipping.detail(merchantId,next.orderNo()).items().get(0);
+        shipping.pack(merchantId,next.orderNo(),actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(nextItem.itemId(),1)));
+        assertThrows(BusinessException.class,()->shipping.ship(merchantId,next.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","sf123456789")));
+        assertEquals("PACKED",shipping.detail(merchantId,next.orderNo()).order().taskStatus());
+        assertEquals("UNFULFILLED",orders.getOrder(principal,next.orderNo()).fulfillmentStatus());
+        assertNull(orders.getOrder(principal,next.orderNo()).shipment());
+        assertEquals("SHIPPED",shipping.ship(merchantId,next.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF987654321")).taskStatus());
+        assertEquals(6L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
     }
 
 
