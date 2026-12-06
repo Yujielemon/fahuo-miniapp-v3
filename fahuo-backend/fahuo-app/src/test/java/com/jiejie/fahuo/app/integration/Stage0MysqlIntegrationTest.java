@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -872,11 +874,13 @@ class Stage0MysqlIntegrationTest {
                 VALUES(?, ?, ?, 10, 0)
                 """, merchantId, warehouseId, skuId);
 
+        TransactionTemplate transaction = new TransactionTemplate(
+                new DataSourceTransactionManager(jdbc.getDataSource()));
         ConsumerAddressService addressService = new ConsumerAddressService(jdbc, "order-test");
-        var address = addressService.create(principal,
+        var address = transaction.execute(status -> addressService.create(principal,
                 new ConsumerAddressService.AddressCommand(
                         "张三", "13800138000", "浙江省", "杭州市", "余杭区",
-                        "文一西路100号", null, true));
+                        "文一西路100号", null, true)));
         assertTrue(address.isDefault());
 
         ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
@@ -889,7 +893,8 @@ class Stage0MysqlIntegrationTest {
         assertFalse(unconfigured.canCreateOrder());
         assertTrue(unconfigured.blockingReasons().contains("SHIPPING_FEE_NOT_CONFIGURED"));
         BusinessException shippingError = assertThrows(BusinessException.class,
-                () -> orders.createOrder(principal, address.id(), "order-test-key-001", ""));
+                () -> transaction.execute(status ->
+                        orders.createOrder(principal, address.id(), "order-test-key-001", "")));
         assertEquals("SHIPPING_FEE_NOT_CONFIGURED", shippingError.getCode());
         assertEquals(0L, jdbc.queryForObject(
                 "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
@@ -907,7 +912,8 @@ class Stage0MysqlIntegrationTest {
         assertEquals(new BigDecimal("100.00"), confirmation.payableAmount());
         assertEquals(warehouseId, confirmation.warehouseId());
 
-        var order = orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货");
+        var order = transaction.execute(status ->
+                orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货"));
         assertEquals("PENDING_PAYMENT", order.orderStatus());
         assertEquals("UNPAID", order.paymentStatus());
         assertEquals(new BigDecimal("100.00"), order.itemAmount());
@@ -934,7 +940,8 @@ class Stage0MysqlIntegrationTest {
                 Integer.class, merchantId, cartId));
 
         // Same customer + same idempotency key returns the original order without a second reservation.
-        var retry = orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货");
+        var retry = transaction.execute(status ->
+                orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货"));
         assertEquals(order.orderId(), retry.orderId());
         assertEquals(order.orderNo(), retry.orderNo());
         assertEquals(2L, jdbc.queryForObject(
@@ -942,10 +949,10 @@ class Stage0MysqlIntegrationTest {
                 Long.class, merchantId, warehouseId, skuId));
 
         // Later edits to the address book must not rewrite the historical order snapshot.
-        addressService.update(principal, address.id(),
+        transaction.execute(status -> addressService.update(principal, address.id(),
                 new ConsumerAddressService.AddressCommand(
                         "张三", "13800138000", "浙江省", "杭州市", "余杭区",
-                        "新地址999号", null, false));
+                        "新地址999号", null, false)));
         var historicalOrder = orders.getOrder(principal, order.orderNo());
         assertEquals("文一西路100号", historicalOrder.addressSnapshot().get("detailAddress"));
 
@@ -954,8 +961,8 @@ class Stage0MysqlIntegrationTest {
                 SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
                 WHERE merchant_id=? AND id=?
                 """, merchantId, order.orderId());
-        assertEquals(1, orders.closeExpiredOrders());
-        assertEquals(0, orders.closeExpiredOrders());
+        assertEquals(1, transaction.execute(status -> orders.closeExpiredOrders()));
+        assertEquals(0, transaction.execute(status -> orders.closeExpiredOrders()));
         assertEquals("CLOSED", orders.getOrder(principal, order.orderNo()).orderStatus());
         assertEquals(0L, jdbc.queryForObject(
                 "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
@@ -971,12 +978,13 @@ class Stage0MysqlIntegrationTest {
                 """, Integer.class, merchantId, order.orderId()));
 
         // A failed stock check must not create an order or remove the selected cart row.
-        carts.addItem(principal, skuId, 11, null);
+        transaction.execute(status -> carts.addItem(principal, skuId, 11, null));
         var insufficient = orders.getConfirmation(principal, address.id());
         assertFalse(insufficient.canCreateOrder());
         assertFalse(insufficient.stockAvailable());
         BusinessException stockError = assertThrows(BusinessException.class,
-                () -> orders.createOrder(principal, address.id(), "order-test-key-002", ""));
+                () -> transaction.execute(status ->
+                        orders.createOrder(principal, address.id(), "order-test-key-002", "")));
         assertEquals("ORDER_STOCK_NOT_ENOUGH", stockError.getCode());
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=?",
