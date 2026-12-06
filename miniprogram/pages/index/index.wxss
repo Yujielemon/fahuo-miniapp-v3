@@ -29,3 +29,17 @@
 .notice { margin-top: 28rpx; padding: 24rpx; border-radius: 16rpx; background: #fff; }
 .notice-title { font-size: 25rpx; font-weight: 700; }
 .notice-text { margin-top: 12rpx; color: #8792a2; font-size: 23rpx; line-height: 1.7; }
+
+.account-entry {
+  display: flex; align-items: center; margin-top: 20rpx; padding: 24rpx;
+  border-radius: 16rpx; background: #fff;
+}
+.account-entry-icon {
+  display: flex; align-items: center; justify-content: center;
+  width: 68rpx; height: 68rpx; border-radius: 16rpx;
+  color: #2f8b68; background: #e9f5ef; font-size: 30rpx; font-weight: 700;
+}
+.account-entry-content { flex: 1; margin-left: 18rpx; }
+.account-entry-title { color: #304258; font-size: 26rpx; font-weight: 700; }
+.account-entry-desc { margin-top: 8rpx; color: #8792a2; font-size: 21rpx; }
+.account-entry-arrow { color: #9aa5b3; font-size: 42rpx; }
