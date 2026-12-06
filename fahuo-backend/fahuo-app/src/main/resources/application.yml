@@ -59,6 +59,7 @@ springdoc:
 
 fahuo:
   storage:
+    provider: ${FAHUO_STORAGE_PROVIDER:local}
     local-root: ${FAHUO_UPLOAD_ROOT:/var/lib/fahuo/uploads}
     public-base-url: ${FAHUO_PUBLIC_FILE_BASE_URL:}
   consumer:
