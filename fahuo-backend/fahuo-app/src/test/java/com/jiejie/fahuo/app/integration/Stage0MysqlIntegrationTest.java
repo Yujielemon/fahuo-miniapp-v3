@@ -2,6 +2,8 @@ package com.jiejie.fahuo.app.integration;
 
 import com.jiejie.fahuo.app.bootstrap.AuthBootstrapRunner;
 import com.jiejie.fahuo.product.ProductManagementService;
+import com.jiejie.fahuo.product.ProductBasePriceService;
+import java.math.BigDecimal;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.DefaultApplicationArguments;
@@ -117,6 +119,47 @@ class Stage0MysqlIntegrationTest {
                   AND p.permission_code IN ('PRODUCT_READ','PRODUCT_CREATE','PRODUCT_UPDATE',
                     'PRODUCT_PUBLISH','PRODUCT_SKU_MANAGE','PRODUCT_CATEGORY_MANAGE')
                 """, Integer.class));
+    }
+
+    @Test
+    void productAndSkuBasePricesAreMerchantScopedAndUseTwoDecimalPrecision() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
+                .load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('price-test','价格测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='price-test'", Long.class);
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted) VALUES(?, 'PRICE-STYLE','价格测试商品',0,0)", merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='PRICE-STYLE'", Long.class, merchantId);
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,status) VALUES(?, ?, 'PRICE-SKU',1)",
+                merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND product_id=?", Long.class, merchantId, productId);
+
+        ProductBasePriceService prices = new ProductBasePriceService(jdbc);
+        prices.setProductBasePrice(merchantId, productId, new BigDecimal("128.50"));
+        prices.setSkuBasePrice(merchantId, skuId, new BigDecimal("129.00"));
+
+        assertEquals(new BigDecimal("128.50"), jdbc.queryForObject(
+                "SELECT base_price FROM product WHERE merchant_id=? AND id=?",
+                BigDecimal.class, merchantId, productId));
+        assertEquals(new BigDecimal("129.00"), jdbc.queryForObject(
+                "SELECT base_price FROM product_sku WHERE merchant_id=? AND id=?",
+                BigDecimal.class, merchantId, skuId));
+
+        assertThrows(RuntimeException.class,
+                () -> prices.setProductBasePrice(merchantId, productId, new BigDecimal("-0.01")));
+        assertThrows(RuntimeException.class,
+                () -> prices.setSkuBasePrice(merchantId, skuId, new BigDecimal("1.234")));
+        assertThrows(RuntimeException.class,
+                () -> prices.setProductBasePrice(merchantId + 999, productId, new BigDecimal("99.00")));
+
+        prices.setProductBasePrice(merchantId, productId, null);
+        assertNull(jdbc.queryForObject(
+                "SELECT base_price FROM product WHERE merchant_id=? AND id=?",
+                BigDecimal.class, merchantId, productId));
     }
 
     @Test
