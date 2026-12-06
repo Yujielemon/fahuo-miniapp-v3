@@ -6,6 +6,7 @@ import com.jiejie.fahuo.product.ProductBasePriceService;
 import com.jiejie.fahuo.product.PriceRuleService;
 import com.jiejie.fahuo.product.PriceRuleService.PriceRuleCommand;
 import com.jiejie.fahuo.product.SchemeEPricingService;
+import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.SchemeEPriceManagementService;
 import java.math.BigDecimal;
 import org.flywaydb.core.Flyway;
@@ -494,6 +495,94 @@ class Stage0MysqlIntegrationTest {
         long conflictingActivityId = management.createLivestreamActivity(merchantId, 1L, overlapping);
         assertThrows(RuntimeException.class,
                 () -> management.setLivestreamActivityStatus(merchantId, 1L, conflictingActivityId, 1));
+    }
+
+    @Test
+    void consumerQuoteCalculatesMultipleItemsUsingServerTimeAndReportsMissingPrices() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('consumer-quote','消费者报价测试')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='consumer-quote'", Long.class);
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'CONSUMER-STYLE', '消费者报价商品', 1, 0, 100.00)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='CONSUMER-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,status,base_price)
+                VALUES(?, ?, 'CONSUMER-LIVE-SKU', 1, 110.00),
+                       (?, ?, 'CONSUMER-INHERIT-SKU', 1, NULL)
+                """, merchantId, productId, merchantId, productId);
+        Long liveSkuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='CONSUMER-LIVE-SKU'",
+                Long.class, merchantId);
+        Long inheritedSkuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='CONSUMER-INHERIT-SKU'",
+                Long.class, merchantId);
+
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        jdbc.update("""
+                INSERT INTO livestream_price_activity
+                  (merchant_id,activity_code,activity_name,starts_at,ends_at,status)
+                VALUES (?, 'CONSUMER-LIVE', '消费者报价直播',
+                        ?, ?, 1)
+                """, merchantId,
+                java.sql.Timestamp.valueOf(now.minusMinutes(5)),
+                java.sql.Timestamp.valueOf(now.plusHours(1)));
+        Long activityId = jdbc.queryForObject(
+                "SELECT id FROM livestream_price_activity WHERE merchant_id=? AND activity_code='CONSUMER-LIVE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO livestream_price_activity_item
+                  (merchant_id,activity_id,product_id,sku_id,activity_price)
+                VALUES (?, ?, ?, ?, 85.00)
+                """, merchantId, activityId, productId, liveSkuId);
+
+        ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
+                jdbc, new SchemeEPricingService(jdbc), "consumer-quote");
+        var result = quotes.quote(java.util.List.of(
+                new ConsumerPriceQuoteService.QuoteItemCommand(liveSkuId, 2, activityId),
+                new ConsumerPriceQuoteService.QuoteItemCommand(inheritedSkuId, 1, null)
+        ));
+
+        assertEquals("READY", result.status());
+        assertEquals(new BigDecimal("270.00"), result.totalAmount());
+        assertEquals(2, result.items().size());
+        assertEquals(new BigDecimal("85.00"), result.items().get(0).unitPrice());
+        assertEquals(new BigDecimal("170.00"), result.items().get(0).lineAmount());
+        assertEquals("LIVESTREAM_ACTIVITY", result.items().get(0).priceSource());
+        assertEquals(new BigDecimal("100.00"), result.items().get(1).unitPrice());
+        assertEquals("PRODUCT_BASE", result.items().get(1).priceSource());
+
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'NO-PRICE-STYLE', '未配置价格商品', 1, 0, NULL)
+                """, merchantId);
+        Long noPriceProductId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='NO-PRICE-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,status,base_price)
+                VALUES(?, ?, 'NO-PRICE-SKU', 1, NULL)
+                """, merchantId, noPriceProductId);
+        Long noPriceSkuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='NO-PRICE-SKU'",
+                Long.class, merchantId);
+
+        var unavailable = quotes.quote(java.util.List.of(
+                new ConsumerPriceQuoteService.QuoteItemCommand(noPriceSkuId, 1, null)));
+        assertEquals("PRICE_UNAVAILABLE", unavailable.status());
+        assertNull(unavailable.totalAmount());
+        assertFalse(unavailable.items().get(0).priceAvailable());
+        assertEquals("BASE_PRICE_NOT_CONFIGURED", unavailable.items().get(0).unavailableReason());
+
+        assertThrows(RuntimeException.class, () -> quotes.quote(java.util.List.of(
+                new ConsumerPriceQuoteService.QuoteItemCommand(liveSkuId, 1000, activityId))));
     }
 
     @Test
