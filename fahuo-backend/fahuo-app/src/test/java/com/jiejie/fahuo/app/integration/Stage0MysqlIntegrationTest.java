@@ -1011,7 +1011,7 @@ class Stage0MysqlIntegrationTest {
                 INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
                 VALUES(?,?,?,'WECHAT',2,'90000000000000000000000000000002',100.00,'CNY','CLOSED')
                 """,merchantId,order.orderId(),customerId);
-        assertFalse(transaction.execute(status -> orders.closeExpiredOrder(order.orderId())));
+        assertEquals(Boolean.FALSE, transaction.execute(status -> orders.closeExpiredOrder(order.orderId())));
         assertEquals(2L,jdbc.queryForObject("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         jdbc.update("UPDATE payment_transaction SET status='CLOSED' WHERE out_trade_no=?",staleNo);
         Integer firstExpiryBatch = transaction.execute(status -> orders.closeExpiredOrders());
