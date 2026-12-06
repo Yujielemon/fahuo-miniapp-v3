@@ -190,7 +190,7 @@ async function toggleStatus(row: PriceRule): Promise<void> {
   try {
     await ElMessageBox.confirm(
       enabling
-        ? '启用后该规则将进入有效规则匹配范围。请先确认规则类型、条件和动作已按方案 E 核对。'
+        ? '启用后仅保存规则启用状态。当前版本尚未接入正式订单计价引擎，不会改变订单成交价；请先确认规则类型、条件和动作已按方案 E 核对。'
         : '停用后该规则将不再参与后续规则匹配。确定停用吗？',
       enabling ? '确认启用价格规则' : '确认停用价格规则',
       { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' }
