@@ -1,0 +1,104 @@
+package com.jiejie.fahuo.app.service;
+import com.jiejie.fahuo.common.exception.BusinessException;
+import com.jiejie.fahuo.system.service.OperationLogService;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.*;
+
+@Service
+public class AdminRefundRestockService {
+    private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final AdminWarehouseService warehouse;private final OperationLogService logs;
+    public AdminRefundRestockService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.warehouse=warehouse;this.logs=logs;}
+    private static final String SELECT="""
+        SELECT r.id,r.order_id,o.order_no,r.reason,r.status,r.created_by,r.reviewed_by,r.review_note,r.created_at
+        FROM refund_restock r JOIN sales_order o ON o.merchant_id=r.merchant_id AND o.id=r.order_id
+        """;
+    public Page list(long m,String status,int page,int size){
+        if(page<1||page>100000||size<1||size>100)bad("RESTOCK_PAGE","分页无效");
+        String q=" WHERE r.merchant_id=?";List<Object>a=new ArrayList<>();a.add(m);
+        if(status!=null&&!status.isBlank()){if(!Set.of("PENDING","APPROVED","REJECTED").contains(status))bad("RESTOCK_STATUS","状态无效");q+=" AND r.status=?";a.add(status);}
+        long total=Objects.requireNonNull(jdbc.queryForObject("SELECT COUNT(*) FROM refund_restock r"+q,Long.class,a.toArray()));a.add(size);a.add((long)(page-1)*size);
+        return new Page(jdbc.query(SELECT+q+" ORDER BY r.id DESC LIMIT ? OFFSET ?",(r,n)->map(r),a.toArray()),total);
+    }
+    public Restock submit(long m,long actor,Command c){
+        if(c==null||c.orderNo()==null||c.orderNo().isBlank()||c.orderNo().length()>32||c.requestKey()==null||!c.requestKey().matches("[A-Za-z0-9_-]{16,64}")||!Boolean.TRUE.equals(c.physicalChecked()))bad("RESTOCK_INVALID","须核实未发货商品全部可重新销售");
+        String reason=note(c.reason());
+        return tx.execute(s->{
+            Order o=lockOrder(m,c.orderNo());
+            Restock existing=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.request_key=? FOR UPDATE",r->r.next()?map(r):null,m,c.requestKey());
+            if(existing!=null){if(existing.orderId()==o.id()&&existing.createdBy()==actor&&existing.reason().equals(reason))return existing;bad("RESTOCK_KEY","请求编号已使用");}
+            if(!jdbc.query("SELECT id FROM refund_restock WHERE merchant_id=? AND order_id=? AND status IN ('PENDING','APPROVED') FOR UPDATE",(r,n)->r.getLong(1),m,o.id()).isEmpty())bad("RESTOCK_EXISTS","已有库存恢复记录");
+            validate(m,o);
+            jdbc.update("INSERT INTO refund_restock(merchant_id,order_id,request_key,reason,created_by) VALUES(?,?,?,?,?)",m,o.id(),c.requestKey(),reason,actor);
+            long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
+            log(m,actor,"SUBMIT",id);return require(m,id,false);
+        });
+    }
+    public Restock review(long m,long id,long actor,boolean approve,boolean physicalChecked,String note){
+        String n=note(note);
+        if(approve&&!physicalChecked)bad("RESTOCK_PHYSICAL","复核人须确认全部实物已回到原仓且可售");
+        return tx.execute(s->{
+            Restock before=require(m,id,false);Order o=lockOrder(m,before.orderNo());Restock r=require(m,id,true);
+            if(r.createdBy()==actor)bad("RESTOCK_SELF_REVIEW","提交人与复核人不能相同");
+            String result=approve?"APPROVED":"REJECTED";
+            if(!"PENDING".equals(r.status())){if(result.equals(r.status())&&Objects.equals(r.reviewedBy(),actor)&&n.equals(r.reviewNote()))return r;bad("RESTOCK_STATE","恢复单已处理");}
+            if(approve){
+                Map<Long,Long> quantities=validate(m,o);
+                for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,o.warehouseId(),item.getKey(),item.getValue(),id);
+                // Preserve historical PAID amount/status; order business status records refund closure.
+                if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status='PAID'",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
+            }
+            jdbc.update("UPDATE refund_restock SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND id=?",result,actor,n,m,id);
+            log(m,actor,approve?"APPROVE":"REJECT",id);return require(m,id,false);
+        });
+    }
+    private Map<Long,Long> validate(long m,Order o){
+        if(!"PAID".equals(o.status())||!"PAID".equals(o.payment())||!"UNFULFILLED".equals(o.fulfillment())||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0)
+            bad("RESTOCK_ORDER","仅正常已全额付款、未发货的订单可恢复");
+        var payments=jdbc.query("SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3)),m,o.id());
+        var success=payments.stream().filter(p->"SUCCESS".equals(p.status())).toList();
+        if(success.size()!=1||success.get(0).amount().compareTo(o.payable())!=0||payments.stream().anyMatch(p->!Set.of("SUCCESS","CLOSED","FAILED").contains(p.status())))bad("RESTOCK_PAYMENT","支付存在异常或未知结果");
+        BigDecimal refunded=BigDecimal.ZERO;
+        for(Payment p:payments){
+            var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
+            for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
+        }
+        if(refunded.compareTo(o.payable())!=0)bad("RESTOCK_REFUND","须已核实全额退款成功");
+        var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,n)->new Task(r.getLong(1),r.getString(2)),m,o.id());
+        for(Task t:tasks){
+            if(!"CANCELLED".equals(t.status()))bad("RESTOCK_SHIPPING","须先取消未发货任务并核实实物");
+            if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())bad("RESTOCK_WAYBILL","仍有有效运单");
+        }
+        var items=jdbc.query("SELECT id,sku_id,quantity FROM sales_order_item WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Item(r.getLong(1),r.getLong(2),r.getLong(3)),m,o.id());
+        var reservations=jdbc.query("SELECT order_item_id,sku_id,warehouse_id,quantity,status FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Reservation(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getString(5)),m,o.id());
+        if(items.isEmpty())bad("RESTOCK_ITEMS","库存扣减记录缺失");
+        Map<Long,Item> byId=new HashMap<>();Map<Long,Long> counts=new HashMap<>();Map<Long,Long> quantities=new TreeMap<>();
+        for(Item i:items)byId.put(i.id(),i);
+        for(Reservation r:reservations){Item i=byId.get(r.itemId());if(i==null||i.sku()!=r.sku()||r.warehouse()!=o.warehouseId()||!"DEDUCTED".equals(r.status()))bad("RESTOCK_ITEMS","库存扣减记录异常");counts.merge(r.itemId(),r.qty(),Math::addExact);}
+        for(Item i:items){if(counts.getOrDefault(i.id(),0L)!=i.qty())bad("RESTOCK_ITEMS","库存扣减数量不匹配");quantities.merge(i.sku(),i.qty(),Math::addExact);}
+        return quantities;
+    }
+    private Order lockOrder(long m,String no){
+        Order o=jdbc.query("SELECT id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8)):null,m,no);
+        if(o==null)missing();return o;
+    }
+    private Restock require(long m,long id,boolean lock){Restock r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.id=?"+(lock?" FOR UPDATE":""),rs->rs.next()?map(rs):null,m,id);if(r==null)missing();return r;}
+    private Restock map(java.sql.ResultSet r)throws java.sql.SQLException{return new Restock(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getLong(6),r.getObject(7,Long.class),r.getString(8),r.getObject(9,LocalDateTime.class));}
+    private String note(String s){if(s==null||s.isBlank()||s.length()>255)bad("RESTOCK_NOTE","请输入实物核实凭证及说明（1至255字）");return s.trim();}
+    private void log(long m,long actor,String action,long id){logs.record(m,actor,"AFTERSALE",action,"REFUND_RESTOCK",id,"全额退款库存恢复复核",null,null);}
+    private void bad(String code,String message){throw BusinessException.conflict(code,message);}
+    private void missing(){throw BusinessException.notFound("RESTOCK_NOT_FOUND","售后记录不存在");}
+    private record Order(long id,long warehouseId,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reason){}
+    private record Payment(long id,String status,BigDecimal amount){}
+    private record Refund(String status,BigDecimal amount){}
+    private record Task(long id,String status){}
+    private record Item(long id,long sku,long qty){}
+    private record Reservation(long itemId,long sku,long warehouse,long qty,String status){}
+    public record Command(String orderNo,String requestKey,String reason,Boolean physicalChecked){}
+    public record Restock(long id,long orderId,String orderNo,String reason,String status,long createdBy,Long reviewedBy,String reviewNote,LocalDateTime createdAt){}
+    public record Page(List<Restock> items,long total){}
+}

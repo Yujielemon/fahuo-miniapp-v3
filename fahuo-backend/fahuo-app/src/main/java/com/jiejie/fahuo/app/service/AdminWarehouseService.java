@@ -197,6 +197,12 @@ public class AdminWarehouseService {
         lockWarehouse(m,warehouse,true);requireSku(m,sku);
         change(m,warehouse,sku,delta,delta>0?"PURCHASE_IN":"PURCHASE_RETURN","PURCHASE_MOVEMENT",movement,"经复核的采购收退货");
     }
+    void applyRefundRestock(long m,long warehouse,long sku,long qty,long restock){
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()||qty<=0)
+            throw new IllegalStateException("退款库存恢复必须在审批事务内执行");
+        lockWarehouse(m,warehouse,true);requireSku(m,sku);
+        change(m,warehouse,sku,qty,"REFUND_RESTOCK","REFUND_RESTOCK",restock,"全额退款未发货商品经实物复核恢复库存");
+    }
     private void change(long m,long warehouse,long sku,long delta,String type,String reference,long operation,String remark){
         Balance b=balance(m,warehouse,sku);
         if(b==null){

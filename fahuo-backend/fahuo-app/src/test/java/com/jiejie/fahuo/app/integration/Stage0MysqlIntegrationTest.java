@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(23, jdbc.queryForObject(
+        assertEquals(24, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1677,6 +1677,17 @@ class Stage0MysqlIntegrationTest {
         assertEquals(3L,purchase.movements(m,order.id(),1,2).total());
         assertEquals(2,purchase.movements(m,order.id(),1,2).items().size());
         assertEquals(1,purchase.movements(m,order.id(),2,2).items().size());
+        var finance=new com.jiejie.fahuo.app.service.AdminFinanceCenterService(jdbc,tm,logs);
+        var today=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"));
+        var voucher=new com.jiejie.fahuo.app.service.AdminFinanceCenterService.Command("SUPPLIER_PAYMENT",order.id(),"bank-proof-0001",new BigDecimal("80.00"),today,"已核实外部付款");
+        var payment=finance.submit(m,actor,voucher);
+        assertEquals(payment.id(),finance.submit(m,actor,voucher).id());
+        assertThrows(BusinessException.class,()->finance.review(m,payment.id(),actor,true,"自审"));
+        assertEquals(new BigDecimal("80.00"),finance.settlements(m,null,1,20).items().get(0).due());
+        finance.review(m,payment.id(),reviewer,true,"外部凭证核实");
+        finance.review(m,payment.id(),reviewer,true,"外部凭证核实");
+        assertEquals(0,finance.settlements(m,null,1,20).items().get(0).due().signum());
+        assertThrows(BusinessException.class,()->finance.submit(m,actor,new com.jiejie.fahuo.app.service.AdminFinanceCenterService.Command("SUPPLIER_PAYMENT",order.id(),"bank-proof-0002",new BigDecimal("1.00"),today,"超付")));
         var lateReturnCommand=new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("return-key-000002",item.id(),"RETURN",1L,"关闭后退货");
         var lateReturn=purchase.submitMove(m,order.id(),actor,lateReturnCommand);
         assertEquals(lateReturn.id(),purchase.submitMove(m,order.id(),actor,lateReturnCommand).id());
@@ -1684,6 +1695,18 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->purchase.reviewMove(m+1,order.id(),lateReturn.id(),reviewer,true,"越权"));
         purchase.reviewMove(m,order.id(),lateReturn.id(),reviewer,true,"验收退货");
         assertEquals(new BigDecimal("60.00"),purchase.detail(m,order.id()).order().netReceivedAmount());
+        assertEquals(new BigDecimal("20.00"),finance.settlements(m,null,1,20).items().get(0).recoverable());
+        var credit=finance.submit(m,actor,new com.jiejie.fahuo.app.service.AdminFinanceCenterService.Command("SUPPLIER_REFUND",order.id(),"bank-credit-0001",new BigDecimal("20.00"),today,"已核实供应商退款"));
+        finance.review(m,credit.id(),reviewer,true,"确认到账");
+        var expense=finance.submit(m,actor,new com.jiejie.fahuo.app.service.AdminFinanceCenterService.Command("EXPENSE",null,"expense-proof-0001",new BigDecimal("5.00"),today,"外部费用"));
+        finance.review(m,expense.id(),reviewer,true,"确认费用");
+        var overview=finance.overview(m);
+        assertEquals(new BigDecimal("80.00"),overview.supplierPayments());
+        assertEquals(new BigDecimal("20.00"),overview.supplierRefunds());
+        assertEquals(new BigDecimal("-65.00"),overview.recordedNetCashFlow());
+        assertEquals(0,overview.recoverable().signum());
+        assertEquals(0L,finance.records(m+1,null,1,20).total());
+        assertThrows(BusinessException.class,()->finance.review(m+1,expense.id(),reviewer,true,"越权"));
         assertEquals(3L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
         assertEquals(3L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).reserved());
         assertEquals(3L,wh.flows(m,null,sku,1,20).total());
