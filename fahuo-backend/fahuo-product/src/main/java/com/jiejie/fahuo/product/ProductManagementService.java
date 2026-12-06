@@ -28,7 +28,7 @@ public class ProductManagementService {
         int pageSize = Math.min(100, Math.max(1, rawPageSize));
         String keyword = rawKeyword == null ? "" : rawKeyword.trim();
 
-        StringBuilder where = new StringBuilder(" WHERE p.merchant_id=? AND p.deleted=0");
+        StringBuilder where = new StringBuilder(" WHERE p.merchant_id=? AND p.deleted=0 ");
         List<Object> args = new ArrayList<>();
         args.add(merchantId);
 
