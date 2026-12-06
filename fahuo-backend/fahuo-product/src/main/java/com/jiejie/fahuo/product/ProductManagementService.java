@@ -278,6 +278,22 @@ public class ProductManagementService {
         if (productIds.isEmpty()) {
             throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在");
         }
+        long productId = productIds.get(0);
+        Integer productStatus = jdbc.queryForObject(
+                "SELECT status FROM product WHERE merchant_id=? AND id=? AND deleted=0 FOR UPDATE",
+                Integer.class, merchantId, productId);
+        if (productStatus != null && productStatus == 1
+                && command.status() != null && command.status() == 0) {
+            Integer activeSkuCount = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM product_sku
+                    WHERE merchant_id=? AND product_id=? AND status=1
+                    """, Integer.class, merchantId, productId);
+            if (activeSkuCount != null && activeSkuCount <= 1) {
+                throw BusinessException.conflict(
+                        "PRODUCT_LAST_ACTIVE_SKU",
+                        "商品已上架，不能停用最后一个启用规格；请先下架商品或启用其他规格");
+            }
+        }
         String skuCode = required(command.skuCode(), "规格编号");
         ensureUniqueSkuCode(merchantId, skuCode, skuId);
         validateSpecificationJson(command.specificationJson());
