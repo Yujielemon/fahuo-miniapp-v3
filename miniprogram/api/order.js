@@ -23,8 +23,24 @@ function getOrder(orderNo) {
   })
 }
 
+function startWechatPayment(orderNo) {
+  return request({
+    url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/payments/wechat',
+    method: 'POST'
+  })
+}
+
+function getPaymentStatus(orderNo) {
+  return request({
+    url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/payment-status',
+    method: 'GET'
+  })
+}
+
 module.exports = {
   getOrderConfirmation,
   createOrder,
-  getOrder
+  getOrder,
+  startWechatPayment,
+  getPaymentStatus
 }
