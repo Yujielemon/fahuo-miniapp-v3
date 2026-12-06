@@ -177,7 +177,7 @@ onMounted(() => { void load() })
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="load">查询</el-button>
-          <el-button @click="Object.assign(filters, {})">重置</el-button>
+          <el-button @click="filters.customerId = undefined; filters.productId = undefined; filters.status = undefined; load()">重置</el-button>
         </el-form-item>
       </el-form>
       <el-table v-loading="loading" :data="rows" row-key="id">
