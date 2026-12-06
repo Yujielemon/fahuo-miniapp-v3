@@ -21,19 +21,15 @@ import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class ConsumerOrderService {
     private static final int MAX_ORDER_LINES = 50;
-    private static final int MAX_LINE_QUANTITY = 999;
     private static final int PAYMENT_TIMEOUT_MINUTES = 15;
     private static final BigDecimal ZERO = new BigDecimal("0.00");
     private static final DateTimeFormatter ORDER_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
@@ -241,7 +237,6 @@ public class ConsumerOrderService {
                 safeRemark, Timestamp.valueOf(createdAt), Timestamp.valueOf(paymentDeadlineAt));
         Long orderId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
 
-        Map<Long, Long> orderItemIdsByCartItem = new HashMap<>();
         for (CartLine line : lines) {
             QuoteLine quote = quoteByScope.get(scopeKey(line.skuId(), line.livestreamActivityId()));
             String specificationSnapshot = writeJson(specificationSnapshot(line));
@@ -259,7 +254,6 @@ public class ConsumerOrderService {
                     specificationSnapshot, quote.unitPrice(), line.quantity(),
                     quote.lineAmount(), quote.priceSource(), priceSnapshot);
             Long orderItemId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-            orderItemIdsByCartItem.put(line.cartItemId(), orderItemId);
             jdbc.update("""
                     INSERT INTO sales_order_item_reservation
                         (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
