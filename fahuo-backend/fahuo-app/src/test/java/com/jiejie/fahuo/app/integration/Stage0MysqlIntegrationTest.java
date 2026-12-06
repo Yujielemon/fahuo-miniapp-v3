@@ -333,7 +333,7 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
-    void schemeEQuoteResolvesBaseAndSkuPricesAndReportsCustomerLivestreamConflict() {
+    void schemeEQuoteChoosesTheLowerCustomerOrLivestreamPriceAndHandlesEqualPrices() {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
@@ -398,10 +398,29 @@ class Stage0MysqlIntegrationTest {
         assertEquals(new BigDecimal("85.00"), liveQuote.finalPrice());
         assertEquals("LIVESTREAM_ACTIVITY", liveQuote.priceSource());
 
-        var conflictQuote = pricing.quote(merchantId, skuId, customerId, activityId, duringLive);
-        assertTrue(conflictQuote.resolutionRequired());
-        assertNull(conflictQuote.finalPrice());
-        assertEquals("CUSTOMER_VS_LIVESTREAM_POLICY_REQUIRED", conflictQuote.resolutionReason());
+        var lowerLivestreamQuote = pricing.quote(merchantId, skuId, customerId, activityId, duringLive);
+        assertEquals(new BigDecimal("85.00"), lowerLivestreamQuote.finalPrice());
+        assertEquals("LIVESTREAM_ACTIVITY", lowerLivestreamQuote.priceSource());
+        assertFalse(lowerLivestreamQuote.resolutionRequired());
+        assertNull(lowerLivestreamQuote.resolutionReason());
+
+        jdbc.update("""
+                UPDATE customer_product_price SET price=75.00
+                WHERE merchant_id=? AND customer_id=? AND product_id=? AND sku_id=? AND status=1
+                """, merchantId, customerId, productId, skuId);
+        var lowerCustomerQuote = pricing.quote(merchantId, skuId, customerId, activityId, duringLive);
+        assertEquals(new BigDecimal("75.00"), lowerCustomerQuote.finalPrice());
+        assertEquals("CUSTOMER_SPECIAL", lowerCustomerQuote.priceSource());
+        assertFalse(lowerCustomerQuote.resolutionRequired());
+
+        jdbc.update("""
+                UPDATE customer_product_price SET price=85.00
+                WHERE merchant_id=? AND customer_id=? AND product_id=? AND sku_id=? AND status=1
+                """, merchantId, customerId, productId, skuId);
+        var equalPriceQuote = pricing.quote(merchantId, skuId, customerId, activityId, duringLive);
+        assertEquals(new BigDecimal("85.00"), equalPriceQuote.finalPrice());
+        assertEquals("CUSTOMER_AND_LIVESTREAM", equalPriceQuote.priceSource());
+        assertFalse(equalPriceQuote.resolutionRequired());
 
         jdbc.update("UPDATE product_sku SET base_price=NULL WHERE merchant_id=? AND id=?",
                 merchantId, skuId);
