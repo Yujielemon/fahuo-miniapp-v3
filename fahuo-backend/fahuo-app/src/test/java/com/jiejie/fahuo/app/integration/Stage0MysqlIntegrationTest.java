@@ -626,6 +626,8 @@ class Stage0MysqlIntegrationTest {
 
         Object parsedPrincipal = jwt.parsePrincipal(firstLogin.accessToken());
         assertInstanceOf(ConsumerPrincipal.class, parsedPrincipal);
+        assertThrows(IllegalArgumentException.class,
+                () -> jwt.parseAccessToken(firstLogin.accessToken()));
         ConsumerPrincipal principal = (ConsumerPrincipal) parsedPrincipal;
         assertEquals(customerId, principal.customerId());
         assertEquals(merchantId, principal.merchantId());
