@@ -55,7 +55,14 @@ function clearCart() {
   })
 }
 
+function prepareBuyNow(skuId, quantity, livestreamActivityId) {
+  const data = { skuId: Number(skuId), quantity: Number(quantity) }
+  if (livestreamActivityId) data.livestreamActivityId = Number(livestreamActivityId)
+  return request({url:'/consumer/cart/buy-now',method:'POST',data})
+}
+
 module.exports = {
+  prepareBuyNow,
   getCart,
   addCartItem,
   updateCartItemQuantity,

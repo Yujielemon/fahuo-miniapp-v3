@@ -1,389 +1,137 @@
-const { getProduct } = require('../../api/product')
-const { quotePrices } = require('../../api/pricing')
-const { addCartItem, updateCartSelection } = require('../../api/cart')
-const { getAccessToken } = require('../../utils/request')
-
-function uniqueValues(items, key) {
-  const values = []
-  items.forEach((item) => {
-    const value = (item[key] || '').trim()
-    if (value && !values.includes(value)) values.push(value)
-  })
-  return values
-}
-
-function sizesForColor(skus, colorName) {
-  const matched = colorName
-    ? skus.filter((sku) => sku.colorName === colorName)
-    : skus
-  return uniqueValues(matched, 'sizeName')
-}
-
-function findSku(skus, colorName, sizeName) {
-  return skus.find((sku) => {
-    const colorMatches = !colorName || sku.colorName === colorName
-    const sizeMatches = !sizeName || sku.sizeName === sizeName
-    return colorMatches && sizeMatches
-  }) || null
-}
-
-function parseExtraSpecs(raw) {
-  if (!raw) return []
-  try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw
-    if (Array.isArray(value)) {
-      return value.map((item, index) => ({
-        label: item.label || item.name || ('规格' + (index + 1)),
-        value: item.value || item.text || ''
-      })).filter((item) => item.value !== '')
-    }
-    if (value && typeof value === 'object') {
-      const ignored = ['color', 'colorName', 'size', 'sizeName', '颜色', '尺码']
-      return Object.keys(value)
-        .filter((key) => !ignored.includes(key))
-        .map((key) => ({ label: key, value: String(value[key]) }))
-    }
-  } catch (error) {
-    return []
-  }
-  return []
-}
-
-function buildGallery(product, sku) {
-  const urls = []
-  if (sku && sku.imageUrl) urls.push(sku.imageUrl)
-  if (product && product.coverImage) urls.push(product.coverImage)
-  ;((product && product.images) || []).forEach((image) => {
-    if (image.imageUrl) urls.push(image.imageUrl)
-  })
-  return urls.filter((url, index) => urls.indexOf(url) === index)
-}
-
+const {getProduct,getSku}=require('../../api/product')
+const {quotePrices}=require('../../api/pricing')
+const {addCartItem,prepareBuyNow}=require('../../api/cart')
+const {getAccessToken}=require('../../utils/request')
+const {payload}=require('../../utils/catalog')
+const {norm,stock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
+const labels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
 Page({
-  data: {
-    loading: true,
-    error: '',
-    product: null,
-    productId: '',
-    skus: [],
-    gallery: [],
-    colorOptions: [],
-    sizeOptions: [],
-    selectedColor: '',
-    selectedSize: '',
-    selectedSku: null,
-    extraSpecs: [],
-    quantity: 1,
-    livestreamActivityId: '',
-    priceLoading: false,
-    priceQuote: null,
-    priceError: '',
-    cartSubmitting: false
-  },
-
-  onShow() {
-    // Returning from login refreshes the visible quote with the authenticated customer identity.
-    if (this.data.selectedSku) {
-      this.loadPriceQuote(this.data.selectedSku.id, this.data.quantity)
-    }
-  },
-
-  onLoad(options) {
-    if (!options.id) {
-      this.setData({ loading: false, error: '缺少商品编号，无法打开商品详情' })
-      return
-    }
-    const rawActivityId = options.livestreamActivityId || ''
-    const activityId = Number(rawActivityId)
-    this.setData({
-      productId: options.id,
-      livestreamActivityId: Number.isSafeInteger(activityId) && activityId > 0 ? String(activityId) : ''
-    })
-    this._requestedSkuId = options.skuId ? String(options.skuId) : ''
-    this.loadProduct(options.id)
-  },
-
-  async loadProduct(productId) {
-    this._priceQuoteSequence = (this._priceQuoteSequence || 0) + 1
-    this.setData({ loading: true, error: '', priceLoading: false, priceQuote: null, priceError: '' })
-    try {
-      const response = await getProduct(productId)
-      if (response.code && response.code !== 'SUCCESS') {
-        throw new Error(response.message || '商品详情读取失败')
-      }
-
-      const product = response.data || response
-      const skus = Array.isArray(product.skus) ? product.skus : []
-      const colorOptions = uniqueValues(skus, 'colorName')
-      const requested = this._requestedSkuId ? skus.find(s => String(s.id) === this._requestedSkuId) : null
-      if (this._requestedSkuId && !requested) {
-        this.setData({ loading: false, product: null, skus: [], selectedSku: null, priceQuote: null,
-          error: '该规格已停用或不属于此商品，请返回重新搜索编号' })
-        return
-      }
-      const selectedColor = requested ? (requested.colorName || '') : (colorOptions[0] || '')
-      const sizeOptions = sizesForColor(skus, selectedColor)
-      const selectedSize = requested ? (requested.sizeName || '') : (sizeOptions[0] || '')
-      const selectedSku = requested || findSku(skus, selectedColor, selectedSize) || skus[0] || null
-
-      this.setData({
-        product,
-        skus,
-        colorOptions,
-        selectedColor,
-        sizeOptions,
-        selectedSize,
-        selectedSku,
-        extraSpecs: parseExtraSpecs(selectedSku && selectedSku.specificationJson),
-        gallery: buildGallery(product, selectedSku),
-        loading: false,
-        priceQuote: null,
-        priceError: ''
-      })
-      if (selectedSku) {
-        this.loadPriceQuote(selectedSku.id, this.data.quantity)
-      }
-    } catch (error) {
-      this.setData({
-        loading: false,
-        error: error.message || '商品详情读取失败，请稍后重试'
-      })
-    }
-  },
-
-  selectColor(event) {
-    const selectedColor = event.currentTarget.dataset.value
-    const sizeOptions = sizesForColor(this.data.skus, selectedColor)
-    const selectedSize = sizeOptions.includes(this.data.selectedSize)
-      ? this.data.selectedSize
-      : (sizeOptions[0] || '')
-    const selectedSku = findSku(this.data.skus, selectedColor, selectedSize)
-
-    this.setData({
-      selectedColor,
-      sizeOptions,
-      selectedSize,
-      selectedSku,
-      extraSpecs: parseExtraSpecs(selectedSku && selectedSku.specificationJson),
-      gallery: buildGallery(this.data.product, selectedSku),
-      priceQuote: null,
-      priceError: ''
-    })
-    this.loadPriceQuote(selectedSku && selectedSku.id, this.data.quantity)
-  },
-
-  selectSize(event) {
-    const selectedSize = event.currentTarget.dataset.value
-    const selectedSku = findSku(this.data.skus, this.data.selectedColor, selectedSize)
-    this.setData({
-      selectedSize,
-      selectedSku,
-      extraSpecs: parseExtraSpecs(selectedSku && selectedSku.specificationJson),
-      gallery: buildGallery(this.data.product, selectedSku),
-      priceQuote: null,
-      priceError: ''
-    })
-    this.loadPriceQuote(selectedSku && selectedSku.id, this.data.quantity)
-  },
-
-  selectSku(event) {
-    const skuId = String(event.currentTarget.dataset.id)
-    const selectedSku = this.data.skus.find((sku) => String(sku.id) === skuId)
-    if (!selectedSku) return
-
-    this.setData({
-      selectedSku,
-      selectedColor: selectedSku.colorName || '',
-      selectedSize: selectedSku.sizeName || '',
-      sizeOptions: sizesForColor(this.data.skus, selectedSku.colorName || ''),
-      extraSpecs: parseExtraSpecs(selectedSku.specificationJson),
-      gallery: buildGallery(this.data.product, selectedSku),
-      priceQuote: null,
-      priceError: ''
-    })
-    this.loadPriceQuote(selectedSku.id, this.data.quantity)
-  },
-
-  changeQuantity(event) {
-    const delta = Number(event.currentTarget.dataset.delta) || 0
-    const quantity = Math.max(1, this.data.quantity + delta)
-    this.setData({ quantity })
-    if (this.data.selectedSku) this.loadPriceQuote(this.data.selectedSku.id, quantity)
-  },
-
-  async loadPriceQuote(skuId, quantity) {
-    const sequence = (this._priceQuoteSequence || 0) + 1
-    this._priceQuoteSequence = sequence
-
-    if (!skuId) {
-      this.setData({ priceLoading: false, priceQuote: null, priceError: '' })
-      return
-    }
-
-    this.setData({ priceLoading: true, priceQuote: null, priceError: '' })
-    const item = { skuId: Number(skuId), quantity: Number(quantity) }
-    if (this.data.livestreamActivityId) {
-      item.livestreamActivityId = Number(this.data.livestreamActivityId)
-    }
-
-    try {
-      const response = await quotePrices([item])
-      if (sequence !== this._priceQuoteSequence) return
-      if (response.code && response.code !== 'SUCCESS') {
-        throw new Error(response.message || '价格试算失败')
-      }
-      const result = response.data || response
-      const line = result.items && result.items[0]
-      if (!line) throw new Error('价格服务未返回商品报价')
-      const sourceLabels = {
-        PRODUCT_BASE: '商品统一价',
-        SKU_BASE: '规格价格',
-        CUSTOMER_SPECIAL: '客户专属价',
-        LIVESTREAM_ACTIVITY: '直播活动价',
-        CUSTOMER_AND_LIVESTREAM: '客户专属价与直播活动价'
-      }
-      this.setData({
-        priceQuote: {
-          ...line,
-          priceSourceLabel: sourceLabels[line.priceSource] || '未配置价格来源'
-        },
-        priceError: line.priceAvailable ? '' : '当前商品暂未配置有效价格，请联系客服'
-      })
-    } catch (error) {
-      if (sequence !== this._priceQuoteSequence) return
-      this.setData({
-        priceQuote: null,
-        priceError: error.message || '价格试算失败，请稍后重试'
-      })
-    } finally {
-      if (sequence === this._priceQuoteSequence) {
-        this.setData({ priceLoading: false })
-      }
-    }
-  },
-
-  onUnload() {
-    this._priceQuoteSequence = (this._priceQuoteSequence || 0) + 1
-  },
-
-  buildSelectedItem() {
-    const product = this.data.product
-    const sku = this.data.selectedSku
-    if (!product || !sku) return null
-
-    return {
-      productId: product.id,
-      skuId: sku.id,
-      productName: product.productName,
-      styleCode: product.styleCode,
-      skuCode: sku.skuCode,
-      colorName: sku.colorName || '',
-      sizeName: sku.sizeName || '',
-      imageUrl: sku.imageUrl || product.coverImage || '',
-      quantity: this.data.quantity
-    }
-  },
-
-  async addToCart() {
-    const item = this.buildSelectedItem()
-    if (!item) {
-      wx.showToast({ title: '请先选择可用规格', icon: 'none' })
-      return
-    }
-    if (this.data.cartSubmitting) return
-    if (!getAccessToken()) {
-      wx.showModal({
-        title: '需要微信登录',
-        content: '登录后才能使用云端购物车，并同步客户专属价格。',
-        confirmText: '去登录',
-        success: (result) => {
-          if (result.confirm) wx.navigateTo({ url: '/pages/account/index' })
-        }
-      })
-      return
-    }
-    if (this.data.priceLoading || !this.data.priceQuote || !this.data.priceQuote.priceAvailable) {
-      wx.showToast({ title: '请等待有效价格计算完成', icon: 'none' })
-      return
-    }
-
-    this.setData({ cartSubmitting: true })
-    try {
-      const response = await addCartItem(
-        item.skuId,
-        item.quantity,
-        this.data.livestreamActivityId || null
-      )
-      if (!response || response.code !== 'SUCCESS') {
-        throw new Error((response && response.message) || '加入购物车失败')
-      }
-      wx.showToast({ title: '已加入购物车', icon: 'success' })
-    } catch (error) {
-      if (error.statusCode === 401) {
-        wx.showModal({
-          title: '登录状态已失效',
-          content: '请重新登录后再加入购物车。',
-          confirmText: '去登录',
-          success: (result) => {
-            if (result.confirm) wx.navigateTo({ url: '/pages/account/index' })
-          }
-        })
-      } else {
-        wx.showToast({ title: error.message || '加入购物车失败', icon: 'none' })
-      }
-    } finally {
-      this.setData({ cartSubmitting: false })
-    }
-  },
-
-  async buyNow() {
-    const item = this.buildSelectedItem()
-    if (!item) {
-      wx.showToast({ title: '请先选择可用规格', icon: 'none' })
-      return
-    }
-    if (!getAccessToken()) {
-      wx.showModal({
-        title: '需要微信登录',
-        content: '登录后才能创建订单并使用客户专属价格。',
-        confirmText: '去登录',
-        success: (result) => {
-          if (result.confirm) wx.navigateTo({ url: '/pages/account/index' })
-        }
-      })
-      return
-    }
-    if (this.data.cartSubmitting) return
-    if (this.data.priceLoading || !this.data.priceQuote || !this.data.priceQuote.priceAvailable) {
-      wx.showToast({ title: '请等待有效价格计算完成', icon: 'none' })
-      return
-    }
-
-    this.setData({ cartSubmitting: true })
-    try {
-      // Buy-now first clears the previous selection, then adds/reselects this SKU.
-      await updateCartSelection(false)
-      const response = await addCartItem(
-        item.skuId,
-        item.quantity,
-        this.data.livestreamActivityId || null
-      )
-      if (!response || response.code !== 'SUCCESS') {
-        throw new Error((response && response.message) || '准备立即购买失败')
-      }
-      wx.navigateTo({ url: '/pages/checkout/index' })
-    } catch (error) {
-      wx.showToast({ title: error.message || '准备立即购买失败', icon: 'none' })
-    } finally {
-      this.setData({ cartSubmitting: false })
-    }
-  },
-
-  retry() {
-    if (this.data.productId) {
-      this.loadProduct(this.data.productId)
-      return
-    }
-    wx.navigateBack()
+ data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',stockError:'',availableQuantity:null,canBuy:false,cartSubmitting:false},
+ onLoad(o){
+  if(!o.id){this.setData({loading:false,error:'缺少商品编号'});return}
+  const a=Number(o.livestreamActivityId)
+  this._requestedSkuId=o.skuId?String(o.skuId):''
+  this.setData({productId:o.id,livestreamActivityId:Number.isSafeInteger(a)&&a>0?String(a):''})
+  this.loadProduct(o.id)
+ },
+ onShow(){if(this.data.selectedSku&&!this.data.loading&&!this.data.cartSubmitting)this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
+ onHide(){this._quoteSeq=(this._quoteSeq||0)+1;this.setData({canBuy:false,priceQuote:null,priceLoading:false})},
+ onUnload(){this._detailSeq=(this._detailSeq||0)+1;this._quoteSeq=(this._quoteSeq||0)+1},
+ async loadProduct(id){
+  const seq=(this._detailSeq||0)+1;this._detailSeq=seq;this._quoteSeq=(this._quoteSeq||0)+1
+  this.setData({loading:true,error:'',product:null,selectedSku:null,canBuy:false,priceQuote:null,priceLoading:false})
+  try{
+   const product=payload(await getProduct(id))
+   if(seq!==this._detailSeq)return
+   if(String(product.id)!==String(id))throw Error('商品响应不匹配')
+   const skus=Array.isArray(product.skus)?product.skus:[]
+   const requested=this._requestedSkuId?skus.find(s=>String(s.id)===this._requestedSkuId):null
+   if(this._requestedSkuId&&!requested)throw Error('该规格已停用或不属于此商品，请返回重新搜索编号')
+   this.setData({product,skus,loading:false,failedImages:{}})
+   await this.applySelection(initial(skus,requested),1)
+  }catch(e){if(seq===this._detailSeq)this.setData({loading:false,error:e.message||'商品详情读取失败',selectedSku:null,canBuy:false})}
+ },
+ applySelection(s,quantity=1){
+  const sku=s.selectedSku
+  const max=stock(sku)
+  quantity=Math.max(1,Math.min(999,Number(quantity)||1,max>0?max:999))
+  this.setData({...s,extraSpecs:extra(sku&&sku.specificationJson),gallery:gallery(this.data.product,sku),galleryIndex:0,quantity,availableQuantity:max,canBuy:false,priceQuote:null,priceError:'',stockError:''})
+  return this.loadPriceQuote(sku&&sku.id,quantity)
+ },
+ selectColor(e){
+  if(this.data.cartSubmitting)return
+  const color=e.currentTarget.dataset.value
+  const rows=this.data.skus.filter(s=>norm(s.colorName)===color)
+  if(!rows.length)return
+  const size=rows.some(s=>norm(s.sizeName)===this.data.selectedSize)?this.data.selectedSize:norm((rows.find(s=>stock(s)>0)||rows[0]).sizeName)
+  const preferred=this.data.selectedSku&&this.data.selectedColor===color&&this.data.selectedSize===size?this.data.selectedSku.id:null
+  return this.applySelection(selection(this.data.skus,color,size,preferred),this.data.quantity)
+ },
+ selectSize(e){
+  if(this.data.cartSubmitting)return
+  const size=e.currentTarget.dataset.value
+  if(!this.data.skus.some(s=>norm(s.colorName)===this.data.selectedColor&&norm(s.sizeName)===size))return
+  const preferred=this.data.selectedSku&&this.data.selectedSize===size?this.data.selectedSku.id:null
+  return this.applySelection(selection(this.data.skus,this.data.selectedColor,size,preferred),this.data.quantity)
+ },
+ selectSku(e){
+  if(this.data.cartSubmitting)return
+  const sku=this.data.skus.find(s=>String(s.id)===String(e.currentTarget.dataset.id))
+  if(sku)return this.applySelection(selection(this.data.skus,norm(sku.colorName),norm(sku.sizeName),sku.id),this.data.quantity)
+ },
+ changeQuantity(e){
+  if(this.data.cartSubmitting||!this.data.selectedSku)return
+  const delta=Number(e.currentTarget.dataset.delta)
+  if(delta!==1&&delta!==-1)return
+  const quantity=Math.max(1,Math.min(999,this.data.quantity+delta,this.data.availableQuantity>0?this.data.availableQuantity:999))
+  if(quantity===this.data.quantity)return
+  this.setData({quantity,canBuy:false,priceQuote:null})
+  return this.loadPriceQuote(this.data.selectedSku.id,quantity)
+ },
+ async loadPriceQuote(skuId,quantity){
+  const seq=(this._quoteSeq||0)+1;this._quoteSeq=seq
+  this._quoteToken=null
+  this.setData({priceLoading:!!skuId,priceQuote:null,priceError:'',stockError:'',canBuy:false})
+  if(!skuId){this.setData({availableQuantity:null});return}
+  const token=getAccessToken(),productId=this.data.product.id,activity=this.data.livestreamActivityId
+  const item={skuId:Number(skuId),quantity}
+  if(activity)item.livestreamActivityId=Number(activity)
+  try{
+   const [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
+   if(seq!==this._quoteSeq)return
+   if(token!==getAccessToken()){this.setData({priceError:'登录状态已变化，请刷新报价',availableQuantity:null});return}
+   let max=null
+   try{
+    if(s.status!=='fulfilled')throw s.reason
+    const current=payload(s.value)
+    if(String(current.id)!==String(skuId)||String(current.productId)!==String(productId))throw Error('规格响应不匹配')
+    max=stock(current)
+    if(max===null)throw Error('库存信息暂不可用')
+    const skus=this.data.skus.map(x=>String(x.id)===String(skuId)?{...x,availableQuantity:max}:x)
+    this.setData({...selection(skus,this.data.selectedColor,this.data.selectedSize,skuId),skus,availableQuantity:max})
+   }catch(e){this.setData({availableQuantity:null,stockError:e.message||'库存查询失败'})}
+   let line
+   try{
+    if(q.status!=='fulfilled')throw q.reason
+    const data=payload(q.value);line=Array.isArray(data.items)?data.items[0]:null
+    if(!quoteMatches(line,productId,skuId,quantity,activity))throw Error('报价与当前规格不匹配，请刷新')
+    if(line.priceAvailable!==true||!money(line.unitPrice)||!money(line.lineAmount))throw Error('该规格暂未配置有效价格')
+    this._quoteToken=token
+    this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},canBuy:max!==null&&max>=quantity})
+   }catch(e){this.setData({priceQuote:null,priceError:e.message||'报价失败，请刷新',canBuy:false})}
+  }finally{if(seq===this._quoteSeq)this.setData({priceLoading:false})}
+ },
+ refreshQuote(){if(!this.data.cartSubmitting&&this.data.selectedSku)return this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
+ changeGallery(e){this.setData({galleryIndex:e.detail.current})},
+ imageError(e){const index=String(e.currentTarget.dataset.index);const url=e.currentTarget.dataset.url;if(this.data.gallery[Number(index)]===url)this.setData({failedImages:{...this.data.failedImages,[index]:true}})},
+ previewImage(e){const url=e.currentTarget.dataset.url;const urls=this.data.gallery.filter((_,i)=>!this.data.failedImages[String(i)]);if(url&&urls.includes(url))wx.previewImage({current:url,urls})},
+ copyCode(e){const value=e.currentTarget.dataset.code;if(value)wx.setClipboardData({data:String(value)})},
+ goCart(){if(!this.data.cartSubmitting)wx.navigateTo({url:'/pages/cart/index'})},
+ retry(){if(this.data.productId)this.loadProduct(this.data.productId);else wx.navigateBack()},
+ async submit(buyNow){
+  if(this.data.cartSubmitting)return
+  const sku=this.data.selectedSku
+  if(!sku){wx.showToast({title:'请选择具体规格',icon:'none'});return}
+  if(!getAccessToken()){
+   wx.showModal({title:'请先微信登录',content:'登录后使用购物车和客户专属价格。',confirmText:'去登录',success:r=>{if(r.confirm)wx.navigateTo({url:'/pages/account/index'})}});return
   }
+  if(!this.data.canBuy||this.data.priceLoading||this._quoteToken!==getAccessToken()||!quoteMatches(this.data.priceQuote,this.data.product.id,sku.id,this.data.quantity,this.data.livestreamActivityId)){
+   wx.showToast({title:'请刷新价格及库存',icon:'none'});this.refreshQuote();return
+  }
+  const quantity=this.data.quantity,activity=this.data.livestreamActivityId||null
+  this.setData({cartSubmitting:true})
+  try{
+   const cart=payload(await (buyNow?prepareBuyNow:addCartItem)(sku.id,quantity,activity))
+   if(buyNow){
+    const selected=Array.isArray(cart.items)?cart.items.filter(x=>x.selected):[]
+    if(selected.length!==1||String(selected[0].skuId)!==String(sku.id)||Number(selected[0].quantity)!==quantity||String(selected[0].livestreamActivityId??'')!==String(activity??''))throw Error('结算商品发生变化，请到购物车核实')
+    wx.navigateTo({url:'/pages/checkout/index'})
+   }else wx.showToast({title:'已加入购物车',icon:'success'})
+  }catch(e){
+   if(e.code==='BUY_NOW_CART_QUANTITY_CONFLICT')wx.showModal({title:'购物车已有该规格',content:'已有数量与本次不同，请在购物车确认数量后结算。',confirmText:'去购物车',success:r=>{if(r.confirm)this.goCart()}})
+   else wx.showModal({title:'未能确认操作结果',content:(e.message||'操作失败')+'。请先检查购物车，避免重复加入。',showCancel:false})
+  }finally{this.setData({cartSubmitting:false});this.refreshQuote()}
+ },
+ addToCart(){return this.submit(false)},
+ buyNow(){return this.submit(true)}
 })
