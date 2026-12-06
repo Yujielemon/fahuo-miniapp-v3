@@ -45,6 +45,7 @@ public class JwtTokenService {
                 .subject(Long.toString(principal.staffId()))
                 .id(UUID.randomUUID().toString())
                 .claim("principalType", "STAFF")
+                .claim("authVersion", principal.authVersion())
                 .claim("merchantId", principal.merchantId())
                 .claim("username", principal.username())
                 .claim("displayName", principal.displayName())
@@ -96,7 +97,7 @@ public class JwtTokenService {
                 claims.get("username", String.class),
                 claims.get("displayName", String.class),
                 toStringList(claims.get("roles")),
-                toStringList(claims.get("permissions")));
+                toStringList(claims.get("permissions")),claims.get("authVersion")==null?0L:Long.parseLong(String.valueOf(claims.get("authVersion"))));
     }
 
     public StaffPrincipal parseAccessToken(String token) {

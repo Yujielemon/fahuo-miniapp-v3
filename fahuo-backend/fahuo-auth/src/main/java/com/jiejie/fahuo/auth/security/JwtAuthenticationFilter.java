@@ -34,6 +34,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             WHERE c.merchant_id=? AND c.id=? AND c.status=1 AND c.auth_version=?
             """,Long.class,c.merchantId(),c.customerId(),c.authVersion()),1L);
     }
+    public boolean isCurrentStaff(StaffPrincipal p){
+        return java.util.Objects.equals(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM sys_staff s JOIN sys_merchant m ON m.id=s.merchant_id AND m.status=1
+            WHERE s.id=? AND s.merchant_id=? AND s.status=1 AND s.deleted=0 AND s.auth_version=?
+            """,Long.class,p.staffId(),p.merchantId(),p.authVersion()),1L);
+    }
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
@@ -44,6 +50,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 Object principal = jwtTokenService.parsePrincipal(header.substring(7).trim());
                 List<SimpleGrantedAuthority> authorities = new ArrayList<>();
                 if (principal instanceof StaffPrincipal staff) {
+                    if(!isCurrentStaff(staff))throw new IllegalArgumentException("员工会话已失效");
                     authorities.add(new SimpleGrantedAuthority("ROLE_STAFF"));
                     staff.roles().forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
                     staff.permissions().forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));

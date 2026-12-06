@@ -16,6 +16,7 @@ public class StaffManagementService {
    (rs,n)->new StaffView(rs.getLong("id"),rs.getString("username"),rs.getString("display_name"),rs.getString("phone"),rs.getInt("status"),rs.getTimestamp("last_login_at")==null?null:rs.getTimestamp("last_login_at").toLocalDateTime(),rs.getString("role_names")),merchantId);
  }
  @Transactional public long createStaff(long merchantId,StaffCreateRequest req){
+  lockMerchant(merchantId);validatePassword(req.password());
   Integer c=jdbc.queryForObject("SELECT COUNT(*) FROM sys_staff WHERE merchant_id=? AND username=? AND deleted=0",Integer.class,merchantId,req.username());
   if(c!=null&&c>0)throw BusinessException.conflict("STAFF_USERNAME_EXISTS","员工账号已存在");
   jdbc.update("INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,phone,status,failed_login_count,created_at,updated_at) VALUES(?,?,?,?,?,1,0,NOW(3),NOW(3))",merchantId,req.username(),encoder.encode(req.password()),req.displayName(),req.phone());
@@ -33,11 +34,13 @@ public class StaffManagementService {
   if(jdbc.update("UPDATE sys_staff SET display_name=?,phone=?,updated_at=NOW(3) WHERE id=? AND merchant_id=? AND deleted=0",name,phone,id,merchantId)!=1)throw BusinessException.notFound("STAFF_NOT_FOUND","员工账号不存在");
  }
  @Transactional public void resetPassword(long merchantId,long id,long currentId,String password){
+  lockMerchant(merchantId);validatePassword(password);
   if(id==currentId)throw BusinessException.badRequest("STAFF_SELF_PASSWORD_RESET","不能通过员工管理接口重置自己的密码");
   if(jdbc.update("UPDATE sys_staff SET password_hash=?,failed_login_count=0,locked_until=NULL,password_changed_at=NOW(3),updated_at=NOW(3) WHERE id=? AND merchant_id=? AND deleted=0",encoder.encode(password),id,merchantId)!=1)throw BusinessException.notFound("STAFF_NOT_FOUND","员工账号不存在");
   revoke(id,merchantId);
  }
  @Transactional public void assignRoles(long merchantId,long id,long currentId,List<Long> requested,boolean superAdmin){
+  lockMerchant(merchantId);
   if(id==currentId)throw BusinessException.badRequest("STAFF_SELF_ROLE_CHANGE","不能通过员工管理接口修改自己的角色");
   List<Long> ids=requested.stream().distinct().toList();
   if(ids.isEmpty())throw BusinessException.badRequest("STAFF_ROLE_REQUIRED","员工至少需要一个角色");
@@ -59,10 +62,16 @@ public class StaffManagementService {
   revoke(id,merchantId);
  }
  @Transactional public void changeStatus(long merchantId,long id,long currentId,int status){
+  lockMerchant(merchantId);
   if(status!=0&&status!=1)throw BusinessException.badRequest("STAFF_STATUS_INVALID","员工状态值不正确");
   if(id==currentId&&status==0)throw BusinessException.badRequest("STAFF_SELF_DISABLE","不能禁用当前登录账号");
+  if(status==0 && isSuper(merchantId,id) && !hasOtherSuper(merchantId,id))throw BusinessException.conflict("LAST_SUPER_ADMIN","不能停用最后一个有效超级管理员");
   if(jdbc.update("UPDATE sys_staff SET status=?,updated_at=NOW(3) WHERE id=? AND merchant_id=? AND deleted=0",status,id,merchantId)!=1)throw BusinessException.notFound("STAFF_NOT_FOUND","员工账号不存在");
-  if(status==0)revoke(id,merchantId);
+  revoke(id,merchantId);
  }
- private void revoke(long id,long merchantId){jdbc.update("UPDATE sys_refresh_token SET revoked_at=NOW(3) WHERE staff_id=? AND merchant_id=? AND revoked_at IS NULL",id,merchantId);}
+ private void lockMerchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR UPDATE",r->r.next()?r.getLong(1):null,m)==null)throw BusinessException.notFound("MERCHANT_NOT_FOUND","商家不存在");}
+ private boolean isSuper(long m,long id){return jdbc.queryForObject("SELECT COUNT(*) FROM sys_staff_role sr JOIN sys_role r ON r.id=sr.role_id WHERE sr.staff_id=? AND r.merchant_id=? AND r.role_code='SUPER_ADMIN'",Long.class,id,m)>0;}
+ private boolean hasOtherSuper(long m,long id){return jdbc.queryForObject("SELECT COUNT(DISTINCT s.id) FROM sys_staff s JOIN sys_staff_role sr ON sr.staff_id=s.id JOIN sys_role r ON r.id=sr.role_id AND r.merchant_id=s.merchant_id WHERE s.merchant_id=? AND s.id<>? AND s.status=1 AND s.deleted=0 AND r.status=1 AND r.role_code='SUPER_ADMIN'",Long.class,m,id)>0;}
+ private void validatePassword(String p){if(p==null||p.length()<12||p.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>72)throw BusinessException.badRequest("STAFF_PASSWORD_INVALID","密码至少12字符且UTF-8不超过72字节");}
+ private void revoke(long id,long merchantId){jdbc.update("UPDATE sys_staff SET auth_version=auth_version+1 WHERE id=? AND merchant_id=?",id,merchantId);jdbc.update("UPDATE sys_refresh_token SET revoked_at=NOW(3) WHERE staff_id=? AND merchant_id=? AND revoked_at IS NULL",id,merchantId);}
 }
