@@ -25,6 +25,15 @@
     </view>
   </view>
 
+  <view class="account-entry cart-entry" bindtap="goCart">
+    <view class="account-entry-icon cart-entry-icon">购</view>
+    <view class="account-entry-content">
+      <view class="account-entry-title">我的购物车</view>
+      <view class="account-entry-desc">查看已选规格、数量及实时价格</view>
+    </view>
+    <view class="account-entry-arrow">›</view>
+  </view>
+
   <view class="account-entry" bindtap="goAccount">
     <view class="account-entry-icon">我</view>
     <view class="account-entry-content">
