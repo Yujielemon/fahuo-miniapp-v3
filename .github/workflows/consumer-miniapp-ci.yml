@@ -5,10 +5,12 @@ on:
     branches:
       - feature/consumer-miniapp-foundation
       - feature/stage0-integration
+      - feature/stage1-price-center
   pull_request:
     branches:
       - main
       - feature/stage0-integration
+      - feature/stage1-price-center
 
 permissions:
   contents: read
