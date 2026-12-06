@@ -71,6 +71,11 @@ async function handleLogout(): Promise<void> {
           <template #title>商品管理</template>
         </el-menu-item>
 
+        <el-menu-item v-if="auth.hasPermission('PRICE_READ')" index="/price-center">
+          <el-icon><Wallet /></el-icon>
+          <template #title>商品价格中心</template>
+        </el-menu-item>
+
         <el-menu-item index="future-customers" disabled>
           <el-icon><User /></el-icon>
           <template #title>客户管理（待开发）</template>
