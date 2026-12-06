@@ -84,7 +84,7 @@ Page({
       return
     }
     const rawActivityId = options.livestreamActivityId || ''
-    const activityId = /^\\d+$/.test(String(rawActivityId)) ? Number(rawActivityId) : 0
+    const activityId = Number(rawActivityId)
     this.setData({
       productId: options.id,
       livestreamActivityId: Number.isSafeInteger(activityId) && activityId > 0 ? String(activityId) : ''
@@ -93,7 +93,8 @@ Page({
   },
 
   async loadProduct(productId) {
-    this.setData({ loading: true, error: '' })
+    this._priceQuoteSequence = (this._priceQuoteSequence || 0) + 1
+    this.setData({ loading: true, error: '', priceLoading: false, priceQuote: null, priceError: '' })
     try {
       const response = await getProduct(productId)
       if (response.code && response.code !== 'SUCCESS') {
@@ -217,8 +218,18 @@ Page({
       const result = response.data || response
       const line = result.items && result.items[0]
       if (!line) throw new Error('价格服务未返回商品报价')
+      const sourceLabels = {
+        PRODUCT_BASE: '商品统一价',
+        SKU_BASE: '规格价格',
+        CUSTOMER_SPECIAL: '客户专属价',
+        LIVESTREAM_ACTIVITY: '直播活动价',
+        CUSTOMER_AND_LIVESTREAM: '客户专属价与直播活动价'
+      }
       this.setData({
-        priceQuote: line,
+        priceQuote: {
+          ...line,
+          priceSourceLabel: sourceLabels[line.priceSource] || '未配置价格来源'
+        },
         priceError: line.priceAvailable ? '' : '当前商品暂未配置有效价格，请联系客服'
       })
     } catch (error) {
