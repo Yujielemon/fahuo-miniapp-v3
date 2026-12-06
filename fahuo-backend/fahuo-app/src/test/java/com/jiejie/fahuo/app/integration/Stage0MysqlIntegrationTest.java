@@ -38,7 +38,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(5, jdbc.queryForObject(
+        assertEquals(6, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
@@ -82,6 +82,8 @@ class Stage0MysqlIntegrationTest {
                 JOIN sys_role r ON r.id=rp.role_id
                 JOIN sys_permission p ON p.id=rp.permission_id
                 WHERE r.role_code='PRODUCT_MANAGER'
+                  AND p.permission_code IN ('PRODUCT_READ','PRODUCT_CREATE','PRODUCT_UPDATE',
+                    'PRODUCT_PUBLISH','PRODUCT_SKU_MANAGE','PRODUCT_CATEGORY_MANAGE')
                 """, Integer.class));
     }
 
