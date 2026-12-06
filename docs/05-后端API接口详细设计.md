@@ -134,11 +134,13 @@
 | PUT | /consumer/cart/selection | 全选/取消全选 | 消费者 |
 | DELETE | /consumer/cart/items/{itemId} | 删除购物车单项 | 消费者 |
 | DELETE | /consumer/cart/items | 清空购物车 | 消费者 |
-| GET | /addresses | 地址列表 | 消费者 |
-| POST | /addresses | 新增地址 | 消费者 |
-| PATCH | /addresses/{addressId} | 修改地址 | 消费者 |
-| DELETE | /addresses/{addressId} | 删除地址 | 消费者 |
-| POST | /orders | 创建订单 | 消费者 |
+| GET | /consumer/addresses | 地址列表 | 消费者 |
+| POST | /consumer/addresses | 新增地址 | 消费者 |
+| PUT | /consumer/addresses/{addressId} | 修改地址 | 消费者 |
+| DELETE | /consumer/addresses/{addressId} | 删除地址 | 消费者 |
+| GET | /consumer/orders/confirmation | 订单确认预览及实时核价/库存检查 | 消费者 |
+| POST | /consumer/orders | 从购物车已选商品创建订单 | 消费者 |
+| GET | /consumer/orders/{orderNo} | 订单详情 | 订单所有人 |
 | GET | /orders | 订单列表 | 消费者 |
 | GET | /orders/{orderNo} | 订单详情 | 订单所有人 |
 | POST | /orders/{orderNo}/cancel | 申请取消（规则待确认） | 订单所有人 |
@@ -389,28 +391,73 @@
 - 购物车报价不锁库存、不扣减库存、不构成订单。订单创建阶段必须对已选商品再次计算价格、校验库存并保存成交价快照。
 - 商品或 SKU 后续不可售时，购物车保留该行并返回不可售状态，消费者需要删除或等待商品恢复上架。
 
-### 6.3 创建订单
+### 6.3 订单确认与创建
 
-`POST /api/v1/orders`
+**订单确认预览：**
 
-请求示例：
+`GET /api/v1/consumer/orders/confirmation?addressId=123`
 
+`addressId` 可省略；省略时优先选择客户默认地址。返回：
+- 当前购物车中已选商品明细；商品和规格名称、款式编号、SKU 编号及规格快照字段。
+- 服务端通过 Scheme E 重新计算的单价、行金额和价格来源。
+- 地址列表及当前选择的地址。
+- 每个 SKU 跨仓可用数量、单仓可用数量及是否满足本订单。
+- 商品金额、已配置运费、应付金额。
+- `canCreateOrder` 与 `blockingReasons[])，说明缺少地址、价格、库存或运费配置等阻断原因。
+- 预览接口只读，不锁库存、不创建订单；最终创建时会再次校验。
+
+**创建订单：**
+
+`POST /api/v1/consumer/orders`
+
+请求：
 ```json
 {
-  "address_id": "address-id",
-  "items": [
-    {
-      "sku_id": "sku-id",
-      "quantity": 2
-    }
-  ],
-  "remark": ""
+  "addressId": 123,
+  "idempotencyKey": "mini-m9abc123-4f9d8c7b6a",
+  "remark": "请尽快发货"
 }
 ```
 
-服务端必须重新读取价格和库存，不信任客户端传入的价格。返回建议包含 order_no、order_status、payment_deadline_at、payable_amount。
+请求中不接收商品价格、商品金额、运费、应付金额、customerId 或 merchantId。服务端仅使用当前消费者购物车中已选商品及服务端客户身份。
 
-创建订单、库存预占和订单明细快照必须保持一致。客户端应传递幂等键或等效请求标识。
+**事务与校验顺序：**
+1. 验证 ConsumerPrincipal、客户状态及当前商家主体。
+2. 锁定 customer 行，同一消费者的下单请求串行处理；按 merchant/customer/idempotencyKey 查询是否已有订单，有则返回原订单。
+3. 锁定购物车和已选明细，检查商品/SKU 仍可售，数量在 1～999，商品行不超过 50。
+4. 锁定并读取当前客户自己的收货地址，生成不可变地址快照。
+5. 重新调用 Scheme E 价格中心计算 A/B/C/D 最终成交价；任何一行无有效价格均拒绝创建。
+6. 读取明确启用的商家运费配置；未配置时返回 `SHIPPING_FEE_NOT_CONFIGURED`。显式配置 `0.00` 才代表包邮，不将缺少配置解释为免费。
+7. 按 SKU 汇总所需数量，锁定活动仓库库存行并选择一个能够满足本订单全部 SKU 数量的仓库；无法由单一仓库满足时返回 `ORDER_STOCK_NOT_ENOUGH`。当前阶段不自动跨仓拆单。
+8. 在同一数据库事务内增加 reserved_qty，写入订单、订单明细价格/商品/规格快照、库存预占明细和库存流水。
+9. 只删除本次已下单的购物车已选明细，未选商品保留。
+10. 返回订单编号、待付款状态、商品金额、运费、应付金额、仓库及支付截止时间。
+
+**金额规则：**
+- `item_amount` 为服务端逐行成交价乘数量后求和。
+- 当前未接入优惠活动，`discount_amount=0.00`。
+- `payable_amount=item_amount-discount_amount+shipping_fee`。
+- 金额使用 DECIMAL/BigDecimal；客户端传入的任何金额字段均不参与计算。
+- 运费暂时只读取商家明确启用的固定金额配置。正式运费规则仍需专项确认，不能把该技术占位当作最终运费方案。
+
+**幂等规则：**
+- `idempotencyKey` 必填，8～64 位。
+- 数据库按 `merchant_id + customer_id + idempotency_key` 唯一约束。
+- 同一消费者重复提交相同幂等键，返回原订单，不重复预占库存或重复删除购物车。
+- 小程序在网络超时后使用同一个幂等键重试。
+
+**成功响应关键字段：**
+- `orderNo`、`orderStatus=PENDING_PAYMENT`、`paymentStatus=UNPAID`。
+- `itemAmount`、`discountAmount`、`shippingFee`、`payableAmount`、`currency=CNY)。
+- `warehouseId`、`warehouseName)。
+- `createdAt`、`paymentDeadlineAt`。
+- `addressSnapshot`、`items[])（成交单价、数量、行金额、价格来源和规格快照）。
+
+**订单详情：**
+
+`GET /api/v1/consumer/orders/{orderNo}`
+
+必须同时按当前 ConsumerPrincipal 的 merchantId 和 customerId 查询，禁止跨客户访问。地址及商品均从订单快照读取，不依赖客户后续修改的地址簿或商品主数据。
 
 ### 6.4 微信预支付
 
@@ -439,12 +486,12 @@
 
 ## 7. 订单超时与库存接口协作
 
-- 订单创建时设置 payment_deadline_at = created_at + 15 分钟。
+- 订单创建时设置 payment_deadline_at = created_at + 15 分钟；当前服务端通过定时任务每30秒扫描一次到期订单。
 - 超时任务扫描待付款且已到期订单。
 - 关闭操作必须进行状态条件判断，防止已付款订单被关闭。
-- 关闭成功后释放库存预占并记录库存流水。
+- 关闭成功后释放库存预占并记录库存流水；订单状态更新、预占数量回退和 RELEASE 流水写入处于同一事务。
 - 支付成功回调与关闭任务竞争时必须有明确的原子状态迁移方案。
-- 具体实现可使用数据库任务表、队列或定时任务，最终由技术架构决定。
+- 当前实现使用数据库条件更新、`FOR UPDATE SKIP LOCKED` 与 Spring 定时任务；支付接入后必须让支付成功与超时关闭竞争同一订单行锁，并校验支付截止时间。
 
 ## 8. 建议错误码
 
@@ -459,7 +506,10 @@
 | PRICE_CHANGED | 价格发生变化，需要重新确认 |
 | ORDER_EXPIRED | 订单已超时 |
 | ORDER_STATUS_INVALID | 订单状态不允许此操作 |
-| ORDER_STOCK_NOT_ENOUGH | 库存不足 |
+| ORDER_STOCK_NOT_ENOUGH | 单仓库存不足或无法由单一仓库满足订单 | 
+| SHIPPING_FEE_NOT_CONFIGURED | 商家尚未配置运费，禁止创建待付款订单 |
+| IDEMPOTENCY_KEY_INVALID | 幂等键格式不正确 |
+| CUSTOMER_ADDRESS_NOT_FOUND | 收货地址不存在或不属于当前消费者 |
 | PAYMENT_AMOUNT_MISMATCH | 支付金额不匹配 |
 | PAYMENT_CALLBACK_INVALID | 支付回调验证失败 |
 | IDEMPOTENCY_CONFLICT | 幂等键冲突 |
@@ -483,9 +533,9 @@
 3. 管理端 RBAC 及数据权限矩阵。
 4. 商品规格和价格规则完整字段。
 5. 方案 E 的全部价格规则；客户专属价与直播活动价同时命中时取较低价。
-6. 运费、优惠和订单金额计算字段。
+6. 最终运费规则及优惠活动规则；当前只支持显式固定运费配置作为结算门槛。
 7. 订单状态及取消/退款 API。
-8. 库存预占、扣减和释放的事务时点。
+8. 库存扣减时点、库存调整/入库管理 API；当前已实现订单预占与超时释放。
 9. 多仓库分配和拆单 API。
 10. 物流、电子面单及本地打印接口。
 11. 采购入库、退货和财务对账完整接口。
