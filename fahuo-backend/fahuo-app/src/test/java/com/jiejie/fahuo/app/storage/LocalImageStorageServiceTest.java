@@ -25,7 +25,7 @@ class LocalImageStorageServiceTest {
                 "file", "cover.png", "image/png", png
         );
 
-        LocalImageStorageService.StoredImage stored = storage.store(7, "cover", file);
+        ImageStorageService.StoredImage stored = storage.store(7, "cover", file);
 
         assertTrue(stored.url().startsWith(
                 "https://files.example.test/uploads/products/7/cover/"
