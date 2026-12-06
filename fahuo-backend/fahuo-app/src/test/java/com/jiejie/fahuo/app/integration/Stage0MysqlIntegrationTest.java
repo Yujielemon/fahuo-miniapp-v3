@@ -5,7 +5,6 @@ import com.jiejie.fahuo.app.service.WechatConsumerAuthService;
 import com.jiejie.fahuo.app.service.ConsumerCartService;
 import com.jiejie.fahuo.app.service.ConsumerAddressService;
 import com.jiejie.fahuo.app.service.ConsumerOrderService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.app.wechat.WechatCodeSessionClient;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
@@ -884,7 +883,7 @@ class Stage0MysqlIntegrationTest {
                 jdbc, new SchemeEPricingService(jdbc), "order-test");
         ConsumerCartService carts = new ConsumerCartService(jdbc, quotes, "order-test");
         ConsumerOrderService orders = new ConsumerOrderService(
-                jdbc, quotes, addressService, new ObjectMapper(), "order-test");
+                jdbc, quotes, addressService, "order-test");
 
         var unconfigured = orders.getConfirmation(principal, null);
         assertFalse(unconfigured.canCreateOrder());
