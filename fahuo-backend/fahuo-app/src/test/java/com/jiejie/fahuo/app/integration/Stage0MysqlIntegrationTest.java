@@ -1043,6 +1043,9 @@ class Stage0MysqlIntegrationTest {
         var staleCart=assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","请尽快发货",fingerprint)));
         assertEquals("ORDER_CONFIRMATION_CHANGED",staleCart.getCode());
         jdbc.update("UPDATE consumer_cart_item SET quantity=2 WHERE cart_id=?",cartId);
+        jdbc.update("UPDATE product SET base_price=51.00 WHERE id=?",productId);
+        assertEquals("ORDER_CONFIRMATION_CHANGED",assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","请尽快发货",fingerprint))).getCode());
+        jdbc.update("UPDATE product SET base_price=50.00 WHERE id=?",productId);
         jdbc.update("UPDATE merchant_shipping_config SET flat_shipping_fee=8.00 WHERE merchant_id=?",merchantId);
         assertEquals("ORDER_CONFIRMATION_CHANGED",assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","请尽快发货",fingerprint))).getCode());
         jdbc.update("UPDATE merchant_shipping_config SET flat_shipping_fee=0.00 WHERE merchant_id=?",merchantId);

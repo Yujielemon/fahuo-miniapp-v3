@@ -162,3 +162,50 @@ test('cart stale response and mutation failure cannot leave checkout enabled',as
  assert.equal(p.data.cart,null);assert.match(p.data.error,/核实/)
  storage.delete('fahuo_consumer_access_token')
 })
+
+test('checkout pending key survives page recreation and is scoped to customer and environment',()=>{
+ const u=require(root+'/utils/checkout-safety')
+ const key=u.getOrCreatePending('1:2')
+ assert.equal(u.getOrCreatePending('1:2'),key)
+ assert.notEqual(u.getOrCreatePending('1:3'),key)
+ u.clearPending('1:2','different-key')
+ assert.equal(u.readPending('1:2'),key)
+ u.clearPending('1:2',key)
+ assert.equal(u.readPending('1:2'),null)
+ u.clearPending('1:3',u.readPending('1:3'))
+})
+test('checkout requires a server fingerprint, preserves zero shipping, displays extra SKU attributes',()=>{
+ const u=require(root+'/utils/checkout-safety')
+ const c={checkoutOwner:'1:2',items:[{unitPrice:12,lineAmount:24,specificationSnapshot:{specification:{material:'棉'}}}],addresses:[{id:1}],selectedAddress:{id:1},canCreateOrder:true,shippingFeeConfigured:true,shippingFee:0,itemAmount:24,payableAmount:24}
+ assert.equal(u.decorate(c).ready,false)
+ const decorated=u.decorate({...c,confirmationFingerprint:'a'.repeat(64)})
+ assert.equal(decorated.ready,true);assert.equal(decorated.shippingLabel,'免运费')
+ assert.equal(decorated.payableLabel,'¥24.00');assert.equal(decorated.items[0].extraSpecs[0].value,'棉')
+})
+test('checkout timeout keeps durable submission key; recovery never creates another order',async()=>{
+ storage.set('fahuo_consumer_access_token','checkout-test-token')
+ const api=require(root+'/api/order'),u=require(root+'/utils/checkout-safety')
+ const owner='101:202',finger='b'.repeat(64)
+ u.clearPending(owner,u.readPending(owner))
+ const c={checkoutOwner:owner,items:[],addresses:[{id:1}],selectedAddress:{id:1},canCreateOrder:true,confirmationFingerprint:finger,shippingFeeConfigured:true,shippingFee:0,payableAmount:20}
+ api.getOrderConfirmation=()=>Promise.resolve(ok(c))
+ let submits=0,firstKey
+ api.createOrder=data=>{submits++;firstKey=data.idempotencyKey;assert.equal(data.confirmationFingerprint,finger);return Promise.reject(Error('timeout'))}
+ const p=page('/pages/checkout/index.js');await p.loadConfirmation();await p.submitOrder()
+ assert.equal(submits,1);assert.equal(u.readPending(owner),firstKey);assert.equal(p.data.confirmation,null)
+ api.findOrderByRequest=key=>{assert.equal(key,firstKey);return Promise.resolve(ok({orderNo:'ORDER-RECOVERED'}))}
+ const prev=wx.redirectTo;wx.redirectTo=o=>{nav=o.url;o.success()}
+ try{const reopened=page('/pages/checkout/index.js');await reopened.loadConfirmation();assert.equal(submits,1);assert.equal(nav,'/pages/order-detail/index?orderNo=ORDER-RECOVERED');assert.equal(u.readPending(owner),null)}
+ finally{wx.redirectTo=prev;storage.delete('fahuo_consumer_access_token')}
+})
+test('not-found recovery permits explicit same-key retry, never auto-submits',async()=>{
+ storage.set('fahuo_consumer_access_token','checkout-test-token')
+ const api=require(root+'/api/order'),u=require(root+'/utils/checkout-safety'),owner='101:303',key=u.getOrCreatePending(owner)
+ const c={checkoutOwner:owner,items:[],addresses:[{id:2}],selectedAddress:{id:2},canCreateOrder:true,confirmationFingerprint:'c'.repeat(64),shippingFeeConfigured:true,shippingFee:0,payableAmount:20}
+ api.getOrderConfirmation=()=>Promise.resolve(ok(c))
+ api.findOrderByRequest=()=>Promise.reject(Object.assign(Error('not found'),{statusCode:404,code:'ORDER_REQUEST_NOT_FOUND'}))
+ let count=0;api.createOrder=data=>{count++;assert.equal(data.idempotencyKey,key);return Promise.resolve(ok({orderNo:'ORDER-RETRY'}))}
+ const prev=wx.redirectTo;wx.redirectTo=o=>{nav=o.url;o.success()}
+ try{const p=page('/pages/checkout/index.js');await p.loadConfirmation();assert.equal(count,0);assert.equal(p.data.retryReady,true);await p.submitOrder();assert.equal(count,1);assert.equal(u.readPending(owner),null)}
+ finally{wx.redirectTo=prev;storage.delete('fahuo_consumer_access_token')}
+})

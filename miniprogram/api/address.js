@@ -5,13 +5,13 @@ function getAddresses() {
 }
 
 function createAddress(data) {
-  return request({ url: '/consumer/addresses', method: 'POST', data })
+  return request({ url: '/consumer/addresses', method: 'POST', skipAuthRefresh: true, data })
 }
 
 function updateAddress(addressId, data) {
   return request({
     url: '/consumer/addresses/' + encodeURIComponent(addressId),
-    method: 'PUT',
+    method: 'PUT', skipAuthRefresh: true,
     data
   })
 }
@@ -26,7 +26,7 @@ function setDefaultAddress(addressId) {
 function deleteAddress(addressId) {
   return request({
     url: '/consumer/addresses/' + encodeURIComponent(addressId),
-    method: 'DELETE'
+    method: 'DELETE', skipAuthRefresh: true
   })
 }
 
