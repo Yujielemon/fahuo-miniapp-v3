@@ -1,7 +1,8 @@
 {
   "pages": [
     "pages/index/index",
-    "pages/search/index"
+    "pages/search/index",
+    "pages/product/index"
   ],
   "window": {
     "navigationBarTitleText": "发货小程序",
