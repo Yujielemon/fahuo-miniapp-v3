@@ -65,6 +65,8 @@ public class SecurityConfig {
                         .hasAuthority("ROLE_STAFF")
                         .requestMatchers("/api/v1/auth/wechat/logout", "/api/v1/consumer/**")
                         .hasAuthority("ROLE_CONSUMER")
+                        .requestMatchers("/api/v1/admin/**", "/api/v1/system/**")
+                        .hasAuthority("ROLE_STAFF")
                         // 消费者浏览商品及实时价格试算不要求登录；个人数据和交易写接口仍需认证。
                         .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/skus/**").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/pricing/quote").permitAll()
