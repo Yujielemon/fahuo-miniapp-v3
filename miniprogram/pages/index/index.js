@@ -1,11 +1,18 @@
+const { getCart } = require('../../api/cart')
 const { listProducts } = require('../../api/product')
 const { quotePrices } = require('../../api/pricing')
 const { getAccessToken } = require('../../utils/request')
 const { normalize, payload, productUrl, decorate, applyQuotes } = require('../../utils/catalog')
 Page({
-  data: { keyword:'', products:[], loading:false, error:'', moreError:'', hasMore:false, loaded:false },
-  onShow() { this.refreshCatalog() },
-  onHide() { this._seq = (this._seq || 0) + 1; this._cursor = null },
+  data: { cartCount:0, keyword:'', products:[], loading:false, error:'', moreError:'', hasMore:false, loaded:false },
+  onShow() { this.refreshCatalog();this.refreshCartCount() },
+  async refreshCartCount(){
+    const seq=(this._badgeSeq||0)+1;this._badgeSeq=seq;const token=getAccessToken()
+    this.setData({cartCount:0})
+    if(!token)return
+    try{const cart=payload(await getCart());if(seq===this._badgeSeq&&token===getAccessToken())this.setData({cartCount:Number(cart.totalQuantity)||0})}catch(_){}
+  },
+  onHide() { this._badgeSeq=(this._badgeSeq||0)+1;this._seq = (this._seq || 0) + 1; this._cursor = null },
   onUnload() { this.onHide() },
   onPullDownRefresh() { this.refreshCatalog().finally(() => wx.stopPullDownRefresh()) },
   onReachBottom() { this.loadMore() },

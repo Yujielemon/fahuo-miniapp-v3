@@ -3,6 +3,7 @@ const {quotePrices}=require('../../api/pricing')
 const {addCartItem,prepareBuyNow}=require('../../api/cart')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
+const {requestKey}=require('../../utils/cart-safety')
 const {norm,stock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
 const labels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
 Page({
@@ -119,17 +120,25 @@ Page({
    wx.showToast({title:'请刷新价格及库存',icon:'none'});this.refreshQuote();return
   }
   const quantity=this.data.quantity,activity=this.data.livestreamActivityId||null
+  const token=getAccessToken(),scope=JSON.stringify([String(sku.id),quantity,activity])
+  if(this._pendingAdd&&this._pendingAdd.token!==token)this._pendingAdd=null
+  if(this._pendingAdd&&(buyNow||this._pendingAdd.scope!==scope)){
+   wx.showModal({title:'请先核实上一笔加购',content:'上一次加购结果尚未确认，请进入购物车核实后再进行新操作。',confirmText:'去购物车',success:r=>{if(r.confirm){this._pendingAdd=null;this.goCart()}}});return
+  }
+  if(!buyNow&&!this._pendingAdd)this._pendingAdd={token,scope,key:requestKey()}
   this.setData({cartSubmitting:true})
   try{
-   const cart=payload(await (buyNow?prepareBuyNow:addCartItem)(sku.id,quantity,activity))
+   const cart=payload(await (buyNow?prepareBuyNow(sku.id,quantity,activity):addCartItem(sku.id,quantity,activity,this._pendingAdd.key)))
+   if(!buyNow)this._pendingAdd=null
    if(buyNow){
     const selected=Array.isArray(cart.items)?cart.items.filter(x=>x.selected):[]
     if(selected.length!==1||String(selected[0].skuId)!==String(sku.id)||Number(selected[0].quantity)!==quantity||String(selected[0].livestreamActivityId??'')!==String(activity??''))throw Error('结算商品发生变化，请到购物车核实')
     wx.navigateTo({url:'/pages/checkout/index'})
    }else wx.showToast({title:'已加入购物车',icon:'success'})
   }catch(e){
+   if(!buyNow&&e.statusCode>=400&&e.statusCode<500)this._pendingAdd=null
    if(e.code==='BUY_NOW_CART_QUANTITY_CONFLICT')wx.showModal({title:'购物车已有该规格',content:'已有数量与本次不同，请在购物车确认数量后结算。',confirmText:'去购物车',success:r=>{if(r.confirm)this.goCart()}})
-   else wx.showModal({title:'未能确认操作结果',content:(e.message||'操作失败')+'。请先检查购物车，避免重复加入。',showCancel:false})
+   else wx.showModal({title:'未能确认操作结果',content:(e.message||'操作失败')+'。可检查购物车；本页同规格同数量重试会复用请求编号。',showCancel:false})
   }finally{this.setData({cartSubmitting:false});if(!this._hidden&&!buyNow)this.refreshQuote()}
  },
  addToCart(){return this.submit(false)},

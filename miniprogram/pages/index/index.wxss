@@ -18,3 +18,5 @@
 .footer-state{text-align:center;color:#5F6E67;font-size:24rpx;padding:28rpx 0}.link{color:#17634E;font-weight:700;padding:16rpx}.price-note{margin-top:16rpx}
 .bottom-nav{position: fixed;bottom:0;left:0;right:0;background:#FFFFFF;border-top:1rpx solid #DCE5DF;display:flex;z-index:10;padding:12rpx 0 14rpx;padding-bottom: calc(14rpx + env(safe-area-inset-bottom))}
 .nav-item{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:88rpx;color:#45544E;font-size:24rpx}.nav-icon{font-size:38rpx;line-height:1.2}.active{color:#17634E;font-weight:700}
+
+.cart-icon{position:relative}.cart-badge{position:absolute;top:-4rpx;left:30rpx;border-radius:24rpx;padding:2rpx 8rpx;background:#B83E2D;color:#FFFFFF;font-size:24rpx;white-space:nowrap;line-height:1.2}
