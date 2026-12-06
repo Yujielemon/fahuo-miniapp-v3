@@ -32,7 +32,7 @@
       <view wx:if="{{priceQuote && priceQuote.priceAvailable}}" class="price-source">
         价格来源：{{priceQuote.priceSourceLabel}}
       </view>
-      <view class="price-footnote">价格由服务器实时计算；提交订单时会再次校验。客户专属价格将在消费者微信身份认证接入后按客户身份匹配。</view>
+      <view class="price-footnote">价格由服务器实时计算；提交订单时会再次校验。登录后按已绑定客户身份匹配客户专属价。</view>
     </view>
 
     <view class="spec-card">
@@ -113,7 +113,7 @@
     </view>
 
     <view class="bottom-actions">
-      <button class="cart-button" disabled="{{!selectedSku || priceLoading || !priceQuote || !priceQuote.priceAvailable}}" bindtap="addToCart">加入购物车</button>
+      <button class="cart-button" loading="{{cartSubmitting}}" disabled="{{cartSubmitting || !selectedSku || priceLoading || !priceQuote || !priceQuote.priceAvailable}}" bindtap="addToCart">加入购物车</button>
       <button class="buy-button" disabled="{{!selectedSku || priceLoading || !priceQuote || !priceQuote.priceAvailable}}" bindtap="buyNow">立即购买</button>
     </view>
   </block>
