@@ -86,6 +86,7 @@ public class AuthBootstrapRunner implements ApplicationRunner {
         );
 
         long superAdminRoleId = -1;
+        long productManagerRoleId = -1;
         for (RoleSeed role : roles) {
             KeyHolder roleKey = new GeneratedKeyHolder();
             jdbc.update((Connection connection) -> {
@@ -100,6 +101,9 @@ public class AuthBootstrapRunner implements ApplicationRunner {
             }, roleKey);
             if ("SUPER_ADMIN".equals(role.code())) {
                 superAdminRoleId = roleKey.getKey().longValue();
+            }
+            if ("PRODUCT_MANAGER".equals(role.code())) {
+                productManagerRoleId = roleKey.getKey().longValue();
             }
         }
 
@@ -124,6 +128,15 @@ public class AuthBootstrapRunner implements ApplicationRunner {
                 INSERT INTO sys_role_permission (role_id, permission_id)
                 SELECT ?, id FROM sys_permission WHERE status = 1
                 """, superAdminRoleId);
+        jdbc.update("""
+                INSERT IGNORE INTO sys_role_permission (role_id, permission_id)
+                SELECT ?, id FROM sys_permission
+                WHERE status = 1 AND permission_code IN (
+                    'PRODUCT_READ', 'PRODUCT_CREATE', 'PRODUCT_UPDATE',
+                    'PRODUCT_PUBLISH', 'PRODUCT_SKU_MANAGE',
+                    'PRODUCT_CATEGORY_MANAGE'
+                )
+                """, productManagerRoleId);
 
         log.warn("首次管理员初始化完成：merchantCode={}, adminUsername={}。请立即关闭 bootstrap 开关并移除初始化密码。",
                 merchantCode, adminUsername);

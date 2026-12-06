@@ -1,0 +1,31 @@
+.page { padding: 28rpx; }
+.hero {
+  padding: 42rpx 30rpx 34rpx;
+  border-radius: 24rpx;
+  color: #fff;
+  background: linear-gradient(135deg, #17345d, #2d69ad);
+}
+.brand { font-size: 42rpx; font-weight: 700; letter-spacing: 2rpx; }
+.subtitle { margin-top: 14rpx; color: #d7e6f8; font-size: 25rpx; }
+.search-entry {
+  display: flex; align-items: center; height: 88rpx; margin-top: 34rpx;
+  padding: 0 22rpx; border-radius: 12rpx; background: #fff; color: #8591a2;
+}
+.search-icon { font-size: 42rpx; margin-right: 12rpx; color: #63748b; }
+.search-placeholder { flex: 1; font-size: 26rpx; }
+.search-action { padding: 12rpx 22rpx; border-radius: 8rpx; color: #fff; background: #2e6db5; }
+.section { margin-top: 38rpx; }
+.section-title { margin-bottom: 20rpx; font-size: 31rpx; font-weight: 700; }
+.entry-grid { display: flex; gap: 18rpx; }
+.entry-card { flex: 1; min-width: 0; padding: 26rpx 20rpx; border-radius: 18rpx; background: #fff; }
+.entry-icon {
+  display: flex; align-items: center; justify-content: center;
+  width: 72rpx; height: 72rpx; border-radius: 18rpx; font-size: 42rpx;
+}
+.entry-icon.search { color: #2865a8; background: #eaf2fc; }
+.entry-icon.order { color: #27846c; background: #e8f6f1; }
+.entry-title { margin-top: 20rpx; font-size: 28rpx; font-weight: 700; }
+.entry-desc { margin-top: 10rpx; color: #8b96a6; font-size: 22rpx; line-height: 1.5; }
+.notice { margin-top: 28rpx; padding: 24rpx; border-radius: 16rpx; background: #fff; }
+.notice-title { font-size: 25rpx; font-weight: 700; }
+.notice-text { margin-top: 12rpx; color: #8792a2; font-size: 23rpx; line-height: 1.7; }
