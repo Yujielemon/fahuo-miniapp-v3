@@ -30,7 +30,7 @@
         {{quantity}} 件小计：¥{{priceQuote.lineAmount}}
       </view>
       <view wx:if="{{priceQuote && priceQuote.priceAvailable}}" class="price-source">
-        价格来源：{{priceQuote.priceSource}}
+        价格来源：{{priceQuote.priceSourceLabel}}
       </view>
       <view class="price-footnote">价格由服务器实时计算；提交订单时会再次校验。客户专属价格将在消费者微信身份认证接入后按客户身份匹配。</view>
     </view>
