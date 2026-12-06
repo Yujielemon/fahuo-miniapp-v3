@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(25, jdbc.queryForObject(
+        assertEquals(26, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1767,6 +1767,7 @@ class Stage0MysqlIntegrationTest {
         purchase.reviewMove(m,order.id(),receipt.id(),reviewer,true,"验收通过");
         purchase.reviewMove(m,order.id(),receipt.id(),reviewer,true,"验收通过");
         assertEquals(6L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
+        assertEquals(new BigDecimal("120.00000000"),jdbc.queryForObject("SELECT cost_value FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",BigDecimal.class,m,warehouse.id(),sku));
         assertThrows(BusinessException.class,()->purchase.reviewMove(m,order.id(),over.id(),reviewer,true,"超量"));
         assertThrows(BusinessException.class,()->purchase.close(m,order.id(),reviewer,"仍有待复核单"));
         purchase.reviewMove(m,order.id(),over.id(),reviewer,false,"超量");
@@ -1777,6 +1778,7 @@ class Stage0MysqlIntegrationTest {
         jdbc.update("UPDATE inventory SET reserved_qty=3 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",m,warehouse.id(),sku);
         purchase.reviewMove(m,order.id(),returned.id(),reviewer,true,"核实退货");
         assertEquals(4L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
+        assertEquals(new BigDecimal("80.00000000"),jdbc.queryForObject("SELECT cost_value FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",BigDecimal.class,m,warehouse.id(),sku));
         var closed=purchase.close(m,order.id(),reviewer,"不再收余量");
         assertEquals(new BigDecimal("120.00"),closed.receivedAmount());
         assertEquals(new BigDecimal("40.00"),closed.returnedAmount());
@@ -1821,6 +1823,7 @@ class Stage0MysqlIntegrationTest {
         assertEquals(3L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
         assertEquals(3L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).reserved());
         assertEquals(3L,wh.flows(m,null,sku,1,20).total());
+        assertEquals(new BigDecimal("60.00000000"),jdbc.queryForObject("SELECT cost_value FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",BigDecimal.class,m,warehouse.id(),sku));
         assertThrows(BusinessException.class,()->purchase.detail(m+1,order.id()));
         assertThrows(BusinessException.class,()->purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("receipt-key-00003",item.id(),"RECEIVE",1L,"关闭后收货")));
     }

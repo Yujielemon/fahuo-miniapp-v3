@@ -690,6 +690,7 @@ public class ConsumerPaymentService {
                     VALUES (?, ?, ?, 'DEDUCT', ?, ?, 'SALES_ORDER', ?, '微信支付成功，订单库存实物扣减')
                     """, merchantId, reservation.warehouseId(), reservation.skuId(),
                     -reservation.quantity(), -reservation.quantity(), orderId);
+            InventoryCostAccounting.record(jdbc,merchantId,reservation.warehouseId(),reservation.skuId(),"SALES_ORDER",orderId,"DEDUCT",-reservation.quantity());
         }
         jdbc.update("""
                 UPDATE sales_order_item_reservation

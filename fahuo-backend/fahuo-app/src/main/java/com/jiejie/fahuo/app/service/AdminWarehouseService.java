@@ -218,6 +218,7 @@ public class AdminWarehouseService {
             INSERT INTO inventory_txn(merchant_id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark)
             VALUES(?,?,?,?,?,0,?,?,?)
             """,m,warehouse,sku,type,delta,reference,operation,remark);
+        InventoryCostAccounting.record(jdbc,m,warehouse,sku,reference,operation,type,delta);
     }
     private static final String OP_SELECT="""
         SELECT id,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,status,submitter_id,reviewer_id,review_note,
