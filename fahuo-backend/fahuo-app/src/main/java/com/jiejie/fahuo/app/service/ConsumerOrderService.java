@@ -723,6 +723,13 @@ public class ConsumerOrderService {
                 rs.getBigDecimal("line_amount"), rs.getString("price_source_snapshot")
         ), principal.merchantId(), orderId);
 
+        ShipmentView shipment=jdbc.query("""
+                SELECT carrier_code,tracking_no,shipped_at FROM shipping_task
+                WHERE merchant_id=? AND order_id=? AND status='SHIPPED'
+                """,r->r.next()?new ShipmentView(
+                    AdminShippingService.CARRIERS.getOrDefault(r.getString(1),r.getString(1)),
+                    r.getString(2),r.getObject(3,LocalDateTime.class)):null,principal.merchantId(),orderId);
+
         return new OrderView(
                 order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
                 order.fulfillmentStatus(), order.currency(), order.itemAmount(),
@@ -731,7 +738,7 @@ public class ConsumerOrderService {
                 order.recipientName(), order.recipientPhone(),
                 readJsonMap(order.addressSnapshot()), order.remark(),
                 order.createdAt(), order.paymentDeadlineAt(), order.paidAt(),
-                order.closedAt(), List.copyOf(items));
+                order.closedAt(), List.copyOf(items),shipment);
     }
 
     private Map<String, Object> readJsonMap(String json) {
@@ -819,6 +826,8 @@ public class ConsumerOrderService {
             Map<String, Object> specificationSnapshot,
             BigDecimal unitPrice, int quantity, BigDecimal lineAmount, String priceSource) {}
 
+    public record ShipmentView(String carrierName,String trackingNo,LocalDateTime shippedAt){}
+
     public record OrderView(
             long orderId, String orderNo, String orderStatus, String paymentStatus,
             String fulfillmentStatus, String currency, BigDecimal itemAmount,
@@ -826,7 +835,7 @@ public class ConsumerOrderService {
             BigDecimal paidAmount, long warehouseId, String warehouseName,
             String recipientName, String recipientPhone, Map<String, Object> addressSnapshot,
             String remark, LocalDateTime createdAt, LocalDateTime paymentDeadlineAt,
-            LocalDateTime paidAt, LocalDateTime closedAt, List<OrderItemView> items) {
+            LocalDateTime paidAt, LocalDateTime closedAt, List<OrderItemView> items,ShipmentView shipment) {
         public OrderView {
             addressSnapshot = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(addressSnapshot));
             items = List.copyOf(items);

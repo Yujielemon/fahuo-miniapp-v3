@@ -1,0 +1,173 @@
+package com.jiejie.fahuo.app.service;
+import com.jiejie.fahuo.common.exception.BusinessException;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.time.LocalDateTime;
+import java.util.*;
+
+@Service
+public class AdminShippingService {
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final AdminOrderService orders;
+    public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;
+    }
+    public static final Map<String,String> CARRIERS=Map.of("SF","顺丰速运","ZTO","中通快递","YTO","圆通速递","STO","申通快递","YUNDA","韵达快递","JD","京东物流","EMS","邮政EMS","JT","极兔速递");
+    private static final String SELECT="""
+        SELECT o.id,o.order_no,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
+        o.payment_review_reason,t.id AS task_id,t.status AS task_status,t.carrier_code,t.tracking_no,t.packed_at,t.shipped_at,o.created_at
+        FROM sales_order o JOIN warehouse w ON w.merchant_id=o.merchant_id AND w.id=o.warehouse_id
+        LEFT JOIN shipping_task t ON t.merchant_id=o.merchant_id AND t.order_id=o.id
+        """;
+    public Page list(long m,String state,String no,Long warehouse,int page,int size){
+        if(page<1||page>100000||size<1||size>100||(no!=null&&no.length()>32))bad("SHIPPING_QUERY_INVALID","筛选参数无效");
+        List<Object> args=new ArrayList<>();args.add(m);String where=" WHERE o.merchant_id=?";
+        if(state==null||state.isBlank())state="WAITING";
+        switch(state){
+            case "WAITING" -> where+=" AND o.order_status IN ('PAID','PAYMENT_REVIEW') AND o.fulfillment_status='UNFULFILLED' AND (t.id IS NULL OR t.status='CANCELLED')";
+            case "PICKING","PACKED","SHIPPED","CANCELLED" -> {where+=" AND t.status=?";args.add(state);}
+            case "ALL" -> where+=" AND (t.id IS NOT NULL OR (o.order_status IN ('PAID','PAYMENT_REVIEW') AND o.fulfillment_status='UNFULFILLED'))";
+            default -> bad("SHIPPING_QUERY_INVALID","任务状态无效");
+        }
+        if(no!=null&&!no.isBlank()){where+=" AND o.order_no=?";args.add(no.trim());}
+        if(warehouse!=null){where+=" AND o.warehouse_id=?";args.add(warehouse);}
+        Long total=jdbc.queryForObject("SELECT COUNT(*) FROM sales_order o LEFT JOIN shipping_task t ON t.merchant_id=o.merchant_id AND t.order_id=o.id"+where,Long.class,args.toArray());
+        args.add(size);args.add((long)(page-1)*size);
+        return new Page(jdbc.query(SELECT+where+" ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?",(r,n)->map(r),args.toArray()),total==null?0:total);
+    }
+    public Detail detail(long m,String no){
+        return tx.execute(s->{
+            Row row=row(m,no);
+            var items=items(m,row.orderId());
+            List<Event> events=row.taskId()==null?List.of():jdbc.query("""
+                SELECT operator_id,action,note,created_at FROM shipping_event
+                WHERE merchant_id=? AND task_id=? ORDER BY id DESC LIMIT 200
+                """,(r,n)->new Event(r.getLong(1),r.getString(2),r.getString(3),r.getObject(4,LocalDateTime.class)),m,row.taskId());
+            return new Detail(row,items,events);
+        });
+    }
+    public Row create(long m,String no,long actor){
+        return tx.execute(s->{
+            Locked o=lockOrder(m,no);
+            Task t=task(m,o.id());
+            if(t!=null&&Set.of("PICKING","PACKED","SHIPPED").contains(t.status()))return row(m,no);
+            orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+            if(t==null){
+                jdbc.update("INSERT INTO shipping_task(merchant_id,order_id,warehouse_id,status,created_by) VALUES(?,?,?,'PICKING',?)",m,o.id(),o.warehouseId(),actor);
+                t=task(m,o.id());
+                event(m,t.id(),actor,"CREATE",null);
+            }else{
+                jdbc.update("UPDATE shipping_task SET status='PICKING',warehouse_id=?,packed_by=NULL,packed_at=NULL WHERE merchant_id=? AND id=?",o.warehouseId(),m,t.id());
+                event(m,t.id(),actor,"REOPEN",null);
+            }
+            return row(m,no);
+        });
+    }
+    public Row pack(long m,String no,long actor,List<CheckItem> checks){
+        return tx.execute(s->{
+            Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
+            if(!Set.of("PICKING","PACKED").contains(t.status()))bad("SHIPPING_STATE","仅拣货或已打包任务可核对");
+            orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+            List<Item> expected=items(m,o.id());
+            if(checks==null||checks.size()!=expected.size()||checks.size()>1000)bad("SHIPPING_CHECK_INVALID","须核对全部商品");
+            Map<Long,Integer> actual=new HashMap<>();
+            for(CheckItem i:checks){if(i==null||i.itemId()==null||i.quantity()==null||i.quantity()<=0||actual.putIfAbsent(i.itemId(),i.quantity())!=null)bad("SHIPPING_CHECK_INVALID","核对商品或数量无效");}
+            for(Item i:expected)if(!Objects.equals(actual.get(i.itemId()),i.quantity()))bad("SHIPPING_CHECK_INVALID","核对数量与订单不一致");
+            if("PACKED".equals(t.status()))return row(m,no);
+            jdbc.update("UPDATE shipping_task SET status='PACKED',packed_by=?,packed_at=NOW(3) WHERE merchant_id=? AND id=?",actor,m,t.id());
+            event(m,t.id(),actor,"PACK","全部商品数量已人工核对");
+            return row(m,no);
+        });
+    }
+    public Row cancel(long m,String no,long actor,String note){
+        if(note==null||note.isBlank()||note.length()>255)bad("SHIPPING_NOTE_INVALID","请填写取消原因");
+        return tx.execute(s->{
+            Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
+            if("CANCELLED".equals(t.status()))return row(m,no);
+            if(!"UNFULFILLED".equals(o.fulfillment())||"SHIPPED".equals(t.status()))bad("SHIPPING_STATE","已发货任务不可取消");
+            jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",m,t.id());
+            event(m,t.id(),actor,"CANCEL",note.trim());
+            return row(m,no);
+        });
+    }
+    public Row ship(long m,String no,long actor,ShipCommand c){
+        if(c==null||c.carrierCode()==null||!CARRIERS.containsKey(c.carrierCode())||c.trackingNo()==null
+            ||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))bad("SHIPPING_TRACKING_INVALID","请选择物流公司并填写有效单号");
+        String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
+        try{
+            return tx.execute(s->{
+                Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
+                if("SHIPPED".equals(t.status())){
+                    if(Objects.equals(t.carrier(),c.carrierCode())&&Objects.equals(t.tracking(),tracking))return row(m,no);
+                    bad("SHIPPING_ALREADY_SHIPPED","已发货单不可重复修改");
+                }
+                if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
+                // Same order lock as payment settlement/refund creation. Re-check at final confirmation.
+                orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+                jdbc.update("UPDATE shipping_task SET status='SHIPPED',carrier_code=?,tracking_no=?,shipped_by=?,shipped_at=NOW(3) WHERE merchant_id=? AND id=?",c.carrierCode(),tracking,actor,m,t.id());
+                int changed=jdbc.update("UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED' WHERE merchant_id=? AND id=? AND order_status='PAID' AND fulfillment_status='UNFULFILLED'",m,o.id());
+                if(changed!=1)throw new IllegalStateException("订单发货状态发生变化");
+                event(m,t.id(),actor,"SHIP","商家确认发货");
+                // Stock was deducted at verified payment, never deduct again.
+                return row(m,no);
+            });
+        }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
+    }
+    public List<BatchResult> batch(long m,long actor,List<BatchItem> requests){
+        if(requests==null||requests.isEmpty()||requests.size()>20)bad("SHIPPING_BATCH_INVALID","每批1至20个订单");
+        Set<String> seen=new HashSet<>();
+        for(BatchItem i:requests)if(i==null||i.orderNo()==null||!seen.add(i.orderNo()))bad("SHIPPING_BATCH_INVALID","订单编号不能为空或重复");
+        List<BatchResult> results=new ArrayList<>();
+        for(BatchItem i:requests){
+            try{ship(m,i.orderNo(),actor,new ShipCommand(i.carrierCode(),i.trackingNo()));results.add(new BatchResult(i.orderNo(),true,"SHIPPED"));}
+            catch(BusinessException e){results.add(new BatchResult(i.orderNo(),false,e.getCode()));}
+            catch(RuntimeException e){results.add(new BatchResult(i.orderNo(),false,"SHIPPING_RETRY_CHECK"));}
+        }
+        return results;
+    }
+    private Locked lockOrder(long m,String no){
+        if(no==null||no.isBlank()||no.length()>32)bad("SHIPPING_ORDER_INVALID","订单号无效");
+        Locked o=jdbc.query("SELECT id,warehouse_id,fulfillment_status FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?new Locked(r.getLong(1),r.getLong(2),r.getString(3)):null,m,no);
+        if(o==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return o;
+    }
+    private void activeWarehouse(long m,long wh){
+        Integer status=jdbc.query("SELECT status FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getInt(1):null,m,wh);
+        if(!Objects.equals(status,1))bad("SHIPPING_WAREHOUSE_DISABLED","原订单仓库不可用");
+    }
+    private Task task(long m,long id){
+        return jdbc.query("SELECT id,warehouse_id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",r->r.next()?new Task(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5)):null,m,id);
+    }
+    private Task requireTask(long m,long id){Task t=task(m,id);if(t==null)throw BusinessException.notFound("SHIPPING_TASK_NOT_FOUND","发货任务不存在");return t;}
+    private Row row(long m,String no){
+        Row row=jdbc.query(SELECT+" WHERE o.merchant_id=? AND o.order_no=?",r->r.next()?map(r):null,m,no);
+        if(row==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return row;
+    }
+    private List<Item> items(long m,long id){
+        return jdbc.query("""
+            SELECT id,product_name_snapshot,style_code_snapshot,sku_code_snapshot,CAST(specification_snapshot AS CHAR),quantity
+            FROM sales_order_item WHERE merchant_id=? AND order_id=? ORDER BY id
+            """,(r,n)->new Item(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5),r.getInt(6)),m,id);
+    }
+    private void event(long m,long task,long actor,String action,String note){
+        jdbc.update("INSERT INTO shipping_event(merchant_id,task_id,operator_id,action,note) VALUES(?,?,?,?,?)",m,task,actor,action,note);
+    }
+    private Row map(java.sql.ResultSet r)throws java.sql.SQLException{
+        return new Row(r.getLong("id"),r.getString("order_no"),r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("payment_review_reason"),r.getObject("task_id",Long.class),r.getString("task_status"),r.getString("carrier_code"),r.getString("tracking_no"),r.getObject("packed_at",LocalDateTime.class),r.getObject("shipped_at",LocalDateTime.class),r.getObject("created_at",LocalDateTime.class));
+    }
+    private void bad(String code,String message){throw BusinessException.conflict(code,message);}
+    private record Locked(long id,long warehouseId,String fulfillment){}
+    private record Task(long id,long warehouseId,String status,String carrier,String tracking){}
+    public record Row(long orderId,String orderNo,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason,Long taskId,String taskStatus,String carrierCode,String trackingNo,LocalDateTime packedAt,LocalDateTime shippedAt,LocalDateTime createdAt){}
+    public record Item(long itemId,String productName,String styleCode,String skuCode,String specification,int quantity){}
+    public record Event(long operatorId,String action,String note,LocalDateTime createdAt){}
+    public record Detail(Row order,List<Item> items,List<Event> events){}
+    public record Page(List<Row> items,long total){}
+    public record CheckItem(Long itemId,Integer quantity){}
+    public record ShipCommand(String carrierCode,String trackingNo){}
+    public record BatchItem(String orderNo,String carrierCode,String trackingNo){}
+    public record BatchResult(String orderNo,boolean success,String code){}
+}

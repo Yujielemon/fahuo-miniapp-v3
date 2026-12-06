@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(20, jdbc.queryForObject(
+        assertEquals(21, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1284,6 +1284,16 @@ class Stage0MysqlIntegrationTest {
         assertNull(orderDetail.fulfillmentBlockReason());
         transaction.executeWithoutResult(s->adminOrders.requireFulfillable(merchantId,order.orderNo()));
         assertThrows(BusinessException.class,()->adminOrders.close(merchantId,order.orderNo(),actor));
+        var shipping=new com.jiejie.fahuo.app.service.AdminShippingService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),adminOrders);
+        assertEquals(1L,shipping.list(merchantId,"WAITING",order.orderNo(),warehouseId,1,20).total());
+        var task=shipping.create(merchantId,order.orderNo(),actor);
+        assertEquals("PICKING",task.taskStatus());
+        assertEquals(task.taskId(),shipping.create(merchantId,order.orderNo(),actor).taskId());
+        var checkItem=shipping.detail(merchantId,order.orderNo()).items().get(0);
+        assertThrows(BusinessException.class,()->shipping.ship(merchantId,order.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789")));
+        assertThrows(BusinessException.class,()->shipping.pack(merchantId,order.orderNo(),actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(checkItem.itemId(),1))));
+        assertEquals("PACKED",shipping.pack(merchantId,order.orderNo(),actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(checkItem.itemId(),2))).taskStatus());
+        assertNull(orders.getOrder(principal,order.orderNo()).shipment());
         var adminPayments = new com.jiejie.fahuo.app.service.AdminPaymentQueryService(jdbc);
         var page = adminPayments.list(merchantId, null, "SUCCESS", false, 1, 20);
         assertEquals(1L, page.total());
@@ -1321,6 +1331,9 @@ class Stage0MysqlIntegrationTest {
                 new DataSourceTransactionManager(jdbc.getDataSource()));
         var pending = refunds.create(merchantId,1L,outTradeNo,new BigDecimal("40.00"),"测试退款","refund-key-test-001");
         assertEquals("UNKNOWN",pending.status());
+        assertThrows(BusinessException.class,()->shipping.ship(merchantId,order.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789")));
+        assertEquals("CANCELLED",shipping.cancel(merchantId,order.orderNo(),actor,"退款核实").taskStatus());
+        assertThrows(BusinessException.class,()->shipping.create(merchantId,order.orderNo(),actor));
         var confirmed = refunds.create(merchantId,1L,outTradeNo,new BigDecimal("40.00"),"测试退款","refund-key-test-001");
         assertEquals(pending.outRefundNo(),confirmed.outRefundNo());
         assertEquals("SUCCESS",confirmed.status());
@@ -1452,6 +1465,27 @@ class Stage0MysqlIntegrationTest {
         assertEquals(new BigDecimal("200.00"),jdbc.queryForObject("SELECT paid_amount FROM sales_order WHERE id=?",BigDecimal.class,order.orderId()));
         exceptions.scan(merchantId);
         assertTrue(exceptions.list(merchantId,"OPEN",1,100).items().stream().anyMatch(x->secondTradeNo.equals(x.referenceNo())&&"ORDER_PAYMENT_REVIEW".equals(x.code())));
+        // Independent normal order: exercise verified payment through shipment.
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",merchantId,cartId,skuId);
+        var normal=transaction.execute(s->orders.createOrder(principal,address.id(),"payment-order-key-002",""));
+        String normalTrade="32345678901234567890123456789012";
+        jdbc.update("INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status) VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')",merchantId,normal.orderId(),customerId,normalTrade);
+        amount.setTotal(5000);paid.setOutTradeNo(normalTrade);paid.setTransactionId("4200000000000000000000000000000004");paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        payments.handleVerifiedNotification(paid);
+        shipping.create(merchantId,normal.orderNo(),actor);
+        var normalItem=shipping.detail(merchantId,normal.orderNo()).items().get(0);
+        shipping.pack(merchantId,normal.orderNo(),actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(normalItem.itemId(),1)));
+        var result=shipping.batch(merchantId,actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.BatchItem(normal.orderNo(),"SF","SF123456789"),new com.jiejie.fahuo.app.service.AdminShippingService.BatchItem("missing","SF","SF987654321")));
+        assertTrue(result.get(0).success());assertFalse(result.get(1).success());
+        var shipped=shipping.ship(merchantId,normal.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789"));
+        assertEquals("SHIPPED",shipped.fulfillmentStatus());
+        assertEquals("SF123456789",orders.getOrder(principal,normal.orderNo()).shipment().trackingNo());
+        assertEquals(3,shipping.detail(merchantId,normal.orderNo()).events().size());
+        assertThrows(BusinessException.class,()->shipping.ship(merchantId,normal.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF987654321")));
+        assertThrows(BusinessException.class,()->shipping.cancel(merchantId,normal.orderNo(),actor,"取消"));
+        assertThrows(BusinessException.class,()->shipping.detail(otherMerchant,normal.orderNo()));
+        assertThrows(BusinessException.class,()->refunds.create(merchantId,actor,normalTrade,new BigDecimal("1.00"),"已发货","refund-key-shipped-01"));
+        assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
     }
 
 

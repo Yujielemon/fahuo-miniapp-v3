@@ -135,6 +135,11 @@ Page({
     }
   },
 
+  copyTracking() {
+    const shipment = this.data.order && this.data.order.shipment
+    if (shipment && shipment.trackingNo) wx.setClipboardData({ data: shipment.trackingNo })
+  },
+
   goCart() {
     wx.redirectTo({ url: '/pages/cart/index' })
   }

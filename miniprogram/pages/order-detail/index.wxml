@@ -11,6 +11,15 @@
       <view wx:if="{{order.orderStatus === 'CLOSED'}}" class="payment-hint">订单已关闭，预占库存已释放。</view>
     </view>
 
+    <view wx:if="{{order.shipment}}" class="section-card">
+      <view class="section-title">发货信息</view>
+      <view>物流公司：{{order.shipment.carrierName}}</view>
+      <view>物流单号：{{order.shipment.trackingNo}}</view>
+      <view>商家确认发货：{{order.shipment.shippedAt}}</view>
+      <button size="mini" bindtap="copyTracking">复制物流单号</button>
+      <view class="payment-hint">发货信息由商家登记，暂未接入物流实时轨迹。</view>
+    </view>
+
     <view class="section-card">
       <view class="section-title">收货信息</view>
       <view class="recipient">{{order.recipientName}}　{{order.recipientPhone}}</view>

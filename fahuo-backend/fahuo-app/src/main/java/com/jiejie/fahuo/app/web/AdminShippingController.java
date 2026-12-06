@@ -1,0 +1,30 @@
+package com.jiejie.fahuo.app.web;
+import com.jiejie.fahuo.app.service.AdminShippingService;
+import com.jiejie.fahuo.auth.model.StaffPrincipal;
+import com.jiejie.fahuo.common.api.ApiResponse;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import java.util.List;
+import java.util.Map;
+@RestController
+@RequestMapping("/api/v1/admin/shipping")
+@PreAuthorize("hasAuthority('SHIPPING_READ')")
+public class AdminShippingController{
+    private final AdminShippingService s;
+    public AdminShippingController(AdminShippingService s){this.s=s;}
+    @GetMapping public ApiResponse<AdminShippingService.Page> list(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String state,@RequestParam(required=false) String orderNo,@RequestParam(required=false) Long warehouseId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.list(p.merchantId(),state,orderNo,warehouseId,page,pageSize));}
+    @GetMapping("/carriers") public ApiResponse<Map<String,String>> carriers(){return ApiResponse.success(AdminShippingService.CARRIERS);}
+    @GetMapping("/tasks/{no}") public ApiResponse<AdminShippingService.Detail> detail(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){return ApiResponse.success(s.detail(p.merchantId(),no));}
+    @PostMapping("/tasks/{no}") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminShippingService.Row> create(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){return ApiResponse.success(s.create(p.merchantId(),no,p.staffId()));}
+    @PostMapping("/tasks/{no}/pack") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminShippingService.Row> pack(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no,@RequestBody List<AdminShippingService.CheckItem> items){return ApiResponse.success(s.pack(p.merchantId(),no,p.staffId(),items));}
+    @PostMapping("/tasks/{no}/cancel") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminShippingService.Row> cancel(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no,@RequestBody Note body){return ApiResponse.success(s.cancel(p.merchantId(),no,p.staffId(),body.note()));}
+    @PostMapping("/tasks/{no}/ship") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_CONFIRM')")
+    public ApiResponse<AdminShippingService.Row> ship(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no,@RequestBody AdminShippingService.ShipCommand body){return ApiResponse.success(s.ship(p.merchantId(),no,p.staffId(),body));}
+    @PostMapping("/batch-ship") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_CONFIRM')")
+    public ApiResponse<List<AdminShippingService.BatchResult>> batch(@AuthenticationPrincipal StaffPrincipal p,@RequestBody List<AdminShippingService.BatchItem> body){return ApiResponse.success(s.batch(p.merchantId(),p.staffId(),body));}
+    public record Note(String note){}
+}

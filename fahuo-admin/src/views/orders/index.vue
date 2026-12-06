@@ -18,7 +18,7 @@ const rows=ref<Order[]>([]), total=ref(0), page=ref(1), loading=ref(false), busy
 const orderNo=ref(''),orderStatus=ref(''),paymentStatus=ref(''),fulfillmentStatus=ref(''),warehouseId=ref<number>(),customerId=ref<number>(),dates=ref<string[]>([])
 const visible=ref(false), detail=ref<Detail|null>(null),address=ref<Address|null>(null),remark=ref('')
 let generation=0, detailGeneration=0
-const states:Record<string,string>={PENDING_PAYMENT:'待付款',PAID:'已付款',CLOSED:'已关闭',PAYMENT_REVIEW:'支付待核实',UNPAID:'未付款',UNFULFILLED:'未发货'}
+const states:Record<string,string>={PENDING_PAYMENT:'待付款',PAID:'已付款',CLOSED:'已关闭',PAYMENT_REVIEW:'支付待核实',UNPAID:'未付款',UNFULFILLED:'未发货',SHIPPED:'已发货'}
 const label=(s:string)=>states[s]||s
 async function load(){
   const n=++generation;loading.value=true
@@ -70,9 +70,9 @@ onMounted(()=>{
     <el-alert title="历史订单金额及收货地址以订单快照为准。已付款、退款中及异常订单禁止直接关闭或发货。" type="info" :closable="false" />
     <el-form inline style="margin-top:16px" @submit.prevent="search">
       <el-form-item label="订单号"><el-input v-model="orderNo" maxlength="32" clearable /></el-form-item>
-      <el-form-item label="订单状态"><el-select v-model="orderStatus" clearable style="width:150px"><el-option v-for="s in ['PENDING_PAYMENT','PAID','PAYMENT_REVIEW','CLOSED']" :key="s" :label="label(s)" :value="s"/></el-select></el-form-item>
+      <el-form-item label="订单状态"><el-select v-model="orderStatus" clearable style="width:150px"><el-option v-for="s in ['PENDING_PAYMENT','PAID','PAYMENT_REVIEW','CLOSED','SHIPPED']" :key="s" :label="label(s)" :value="s"/></el-select></el-form-item>
       <el-form-item label="付款状态"><el-select v-model="paymentStatus" clearable style="width:120px"><el-option v-for="s in ['UNPAID','PAID']" :key="s" :label="label(s)" :value="s"/></el-select></el-form-item>
-      <el-form-item label="履约状态"><el-select v-model="fulfillmentStatus" clearable style="width:120px"><el-option label="未发货" value="UNFULFILLED"/></el-select></el-form-item>
+      <el-form-item label="履约状态"><el-select v-model="fulfillmentStatus" clearable style="width:120px"><el-option label="未发货" value="UNFULFILLED"/><el-option label="已发货" value="SHIPPED"/></el-select></el-form-item>
       <el-form-item label="客户ID"><el-input-number v-model="customerId" :min="1" :controls="false" /></el-form-item>
       <el-form-item label="仓库ID"><el-input-number v-model="warehouseId" :min="1" :controls="false" /></el-form-item>
       <el-form-item label="下单日期"><el-date-picker v-model="dates" type="daterange" value-format="YYYY-MM-DD"/></el-form-item>
