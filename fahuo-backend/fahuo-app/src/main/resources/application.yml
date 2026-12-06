@@ -92,6 +92,8 @@ fahuo:
       notify-url: ${WECHAT_PAY_NOTIFY_URL:}
       refund-enabled: ${WECHAT_REFUND_ENABLED:false}
       refund-notify-url: ${WECHAT_REFUND_NOTIFY_URL:}
+      bill-enabled: ${WECHAT_BILL_ENABLED:false}
+      bill-cron: ${WECHAT_BILL_CRON:0 30 10 * * *}
 
 logging:
   level:

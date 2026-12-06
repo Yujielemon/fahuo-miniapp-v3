@@ -27,7 +27,7 @@ import java.util.Objects;
  * payment operation fails closed if payment is enabled but misconfigured.
  */
 @Component
-public class WechatPayClient implements WechatPayGateway, WechatRefundGateway {
+public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, WechatBillGateway {
     private final boolean enabled;
     private final String appId;
     private final String merchantId;
@@ -40,6 +40,10 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway {
     private boolean refundEnabled;
     @Value("${fahuo.payment.wechat.refund-notify-url:}")
     private String refundNotifyUrl;
+    @Value("${fahuo.payment.wechat.bill-enabled:false}")
+    private boolean billEnabled;
+    private volatile com.wechat.pay.java.service.billdownload.BillDownloadService billService;
+    private volatile com.wechat.pay.java.core.http.HttpClient billHttp;
     private volatile RefundService refundService;
     private volatile JsapiServiceExtension service;
     private volatile NotificationParser notificationParser;
@@ -198,6 +202,32 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway {
                 result.getAmount() == null ? null : result.getAmount().getCurrency());
     }
 
+    @Override
+    public boolean billEnabled(){return enabled && billEnabled;}
+
+    @Override
+    public VerifiedBill downloadTradeBill(java.time.LocalDate date){
+        if(!billEnabled())throw new IllegalStateException("微信交易账单未启用");
+        initialize();
+        var request=new com.wechat.pay.java.service.billdownload.model.GetTradeBillRequest();
+        request.setBillDate(date.toString());
+        request.setBillType(com.wechat.pay.java.service.billdownload.model.BillType.ALL);
+        var result=billService.getTradeBill(request);
+        if(result.getHashType()==null || !"SHA1".equals(result.getHashType().name())
+                || result.getHashValue()==null || !result.getHashValue().matches("[0-9a-fA-F]{40}"))
+            throw new IllegalStateException("账单摘要无效");
+        var uri=java.net.URI.create(result.getDownloadUrl());
+        if(!"https".equals(uri.getScheme()) || !"api.mch.weixin.qq.com".equals(uri.getHost())
+                || uri.getUserInfo()!=null || uri.getFragment()!=null || (uri.getPort()!=-1 && uri.getPort()!=443)
+                || !"/v3/billdownload/file".equals(uri.getPath()) || uri.getRawQuery()==null)
+            throw new IllegalStateException("账单下载地址无效");
+        try(var in=billHttp.download(uri.toString())){
+            byte[] bytes=in.readNBytes(20*1024*1024+1);
+            if(bytes.length>20*1024*1024)throw new IllegalStateException("账单超出大小上限");
+            return new VerifiedBill(bytes,result.getHashValue().toLowerCase(java.util.Locale.ROOT));
+        }catch(java.io.IOException ex){throw new IllegalStateException("账单下载失败");}
+    }
+
     private JsapiServiceExtension requireService() {
         initialize();
         return Objects.requireNonNull(service);
@@ -212,7 +242,7 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway {
         if (!enabled) {
             throw new IllegalStateException("微信支付尚未启用，请配置 WECHAT_PAY_ENABLED=true");
         }
-        if (service != null && notificationParser != null && refundService != null) {
+        if (service != null && notificationParser != null && refundService != null && billService != null && billHttp != null) {
             return;
         }
         requireSetting(appId, "WECHAT_MINIAPP_APP_ID");
@@ -241,6 +271,9 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway {
                 .signType("RSA")
                 .build();
         refundService = new RefundService.Builder().config(config).build();
+        billService=new com.wechat.pay.java.service.billdownload.BillDownloadService.Builder().config(config).build();
+        billHttp=new com.wechat.pay.java.core.http.DefaultHttpClientBuilder().config(config)
+                .readTimeoutMs(30000).build();
         notificationParser = new NotificationParser(config);
     }
 

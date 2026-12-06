@@ -73,6 +73,12 @@ const router = createRouter({
           component: () => import('../views/payments/index.vue'),
           meta: { title: '支付记录', permission: 'PAYMENT_READ' },
         },
+        {
+          path: 'reconciliation',
+          name: 'reconciliation',
+          component: () => import('../views/reconciliation/index.vue'),
+          meta: { title: '支付对账中心', permission: 'RECONCILIATION_READ' },
+        },
       ],
     },
 
