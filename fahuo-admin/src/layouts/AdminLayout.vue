@@ -134,6 +134,10 @@ async function handleLogout(): Promise<void> {
           <template #title>支付异常处理</template>
         </el-menu-item>
 
+        <el-menu-item v-if="auth.hasPermission('COST_READ')" index="/cost-center">
+          <el-icon><Wallet /></el-icon>
+          <template #title>成本及订单贡献</template>
+        </el-menu-item>
         <el-menu-item v-if="auth.hasPermission('FINANCE_READ')" index="/finance-center">
           <el-icon><Wallet /></el-icon>
           <template #title>财务中心</template>

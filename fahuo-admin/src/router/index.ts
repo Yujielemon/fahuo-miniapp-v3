@@ -80,6 +80,12 @@ const router = createRouter({
           meta: { title: '发货管理', permission: 'SHIPPING_READ' },
         },
         {
+          path: 'cost-center',
+          name: 'cost-center',
+          component: () => import('../views/cost-center/index.vue'),
+          meta: { title: '成本及订单贡献', permission: 'COST_READ' },
+        },
+        {
           path: 'finance-center',
           name: 'finance-center',
           component: () => import('../views/finance-center/index.vue'),
