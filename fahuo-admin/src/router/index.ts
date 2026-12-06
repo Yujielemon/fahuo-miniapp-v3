@@ -38,6 +38,12 @@ const router = createRouter({
           meta: { title: '工作台' },
         },
         {
+          path: 'system',
+          name: 'system',
+          component: () => import('../views/system/index.vue'),
+          meta: { title: '系统管理' },
+        },
+        {
           path: 'analytics',
           name: 'analytics',
           component: () => import('../views/dashboard/index.vue'),

@@ -1891,4 +1891,51 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("receipt-key-00003",item.id(),"RECEIVE",1L,"关闭后收货")));
     }
 
+    @Test
+    void staffSessionVersionAndSystemSettingsAreIsolated(){
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        var encoder=new BCryptPasswordEncoder();
+        var tm=new DataSourceTransactionManager(jdbc.getDataSource());
+        var tx=new TransactionTemplate(tm);
+        tx.executeWithoutResult(s->new AuthBootstrapRunner(jdbc,encoder,"system-test","系统测试","root-admin","Test-Only-Password-123","管理员").run(new DefaultApplicationArguments(new String[0])));
+        var jwt=new JwtTokenService(Base64.getEncoder().encodeToString(new byte[32]),"system-test",15,7);
+        var auth=new com.jiejie.fahuo.auth.service.AuthService(jdbc,encoder,jwt);
+        var filter=new com.jiejie.fahuo.auth.security.JwtAuthenticationFilter(jwt,jdbc);
+        var root=auth.login(new com.jiejie.fahuo.auth.dto.LoginRequest("system-test","root-admin","Test-Only-Password-123"),null,null);
+        var principal=jwt.parseAccessToken(root.accessToken());
+        long m=principal.merchantId(),actor=principal.staffId();
+        assertTrue(filter.isCurrentStaff(principal));
+        var employees=new com.jiejie.fahuo.system.service.StaffManagementService(jdbc,encoder);
+        var roles=new com.jiejie.fahuo.system.service.RoleManagementService(jdbc);
+        long role=tx.execute(s->roles.create(m,"TEST_ROLE","测试角色"));
+        long staff=tx.execute(s->employees.createStaff(m,new com.jiejie.fahuo.system.dto.StaffCreateRequest("staff-test","Test-Only-Password-456","测试员工",null,java.util.List.of(role))));
+        var login=auth.login(new com.jiejie.fahuo.auth.dto.LoginRequest("system-test","staff-test","Test-Only-Password-456"),null,null);
+        var p=jwt.parseAccessToken(login.accessToken());
+        assertTrue(filter.isCurrentStaff(p));
+        tx.executeWithoutResult(s->roles.assignPermissions(m,role,java.util.List.of()));
+        assertFalse(filter.isCurrentStaff(p));
+        assertThrows(BusinessException.class,()->tx.execute(s->auth.refresh(login.refreshToken(),null,null)));
+        var login2=auth.login(new com.jiejie.fahuo.auth.dto.LoginRequest("system-test","staff-test","Test-Only-Password-456"),null,null);
+        tx.executeWithoutResult(s->employees.changeStatus(m,staff,actor,0));
+        assertFalse(filter.isCurrentStaff(jwt.parseAccessToken(login2.accessToken())));
+        assertThrows(BusinessException.class,()->tx.execute(s->auth.refresh(login2.refreshToken(),null,null)));
+        assertThrows(BusinessException.class,()->tx.executeWithoutResult(s->employees.changeStatus(m,actor,staff,0)));
+        var service=new com.jiejie.fahuo.app.service.AdminSystemService(jdbc,tm,new com.jiejie.fahuo.system.service.OperationLogService(jdbc),encoder,new org.springframework.mock.env.MockEnvironment(),null);
+        assertFalse(service.shipping(m).enabled());
+        service.setShipping(m,actor,new com.jiejie.fahuo.app.service.AdminSystemService.ShippingCommand(new BigDecimal("8.50"),true));
+        assertEquals(new BigDecimal("8.50"),service.shipping(m).fee());
+        assertFalse(service.shipping(m+1).enabled());
+        assertTrue(service.health().mysql());
+        assertTrue(service.loginLogs(m,null,true,1,20).total()>=3);
+        assertEquals(0L,service.sessions(m+1,null,1,20).total());
+        assertThrows(BusinessException.class,()->service.revoke(principal,staff+99999));
+        assertTrue(service.notices(principal).isEmpty());
+        assertThrows(BusinessException.class,()->service.read(principal,"ORDER:9999"));
+        service.changePassword(principal,new com.jiejie.fahuo.app.service.AdminSystemService.PasswordCommand("Test-Only-Password-123","Test-Only-Password-789"));
+        assertFalse(filter.isCurrentStaff(principal));
+        assertThrows(BusinessException.class,()->tx.execute(s->auth.refresh(root.refreshToken(),null,null)));
+        assertTrue(filter.isCurrentStaff(jwt.parseAccessToken(auth.login(new com.jiejie.fahuo.auth.dto.LoginRequest("system-test","root-admin","Test-Only-Password-789"),null,null).accessToken())));
+    }
+
 }

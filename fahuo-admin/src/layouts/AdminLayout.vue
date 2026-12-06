@@ -156,9 +156,9 @@ async function handleLogout(): Promise<void> {
           <template #title>经营分析</template>
         </el-menu-item>
 
-        <el-menu-item index="future-system" disabled>
+        <el-menu-item index="/system">
           <el-icon><Setting /></el-icon>
-          <template #title>系统设置（待开发）</template>
+          <template #title>系统管理</template>
         </el-menu-item>
       </el-menu>
 
