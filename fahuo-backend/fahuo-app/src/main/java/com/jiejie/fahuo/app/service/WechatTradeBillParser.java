@@ -10,7 +10,7 @@ import java.util.*;
 
 public final class WechatTradeBillParser {
     private WechatTradeBillParser(){}
-    public record Entry(String appId,String merchantId,String type,String tradeNo,String transactionId,
+    public record Entry(String appId,String merchantId,String type,String rowType,String tradeNo,String transactionId,
                         String refundNo,String refundId,String status,String currency,BigDecimal amount){}
     public static List<Entry> parse(VerifiedBill bill,LocalDate date){
         try {
@@ -37,12 +37,13 @@ public final class WechatTradeBillParser {
                 String state=get(h,v,"交易状态");
                 if(!Set.of("SUCCESS","REFUND","REVOKED").contains(state))throw new IllegalArgumentException("未知交易类型");
                 boolean pay=state.equals("SUCCESS");
+                if(get(h,v,"商户订单号").isBlank() || get(h,v,"微信订单号").isBlank() || (!pay && (get(h,v,"商户退款单号").isBlank() || "0".equals(get(h,v,"商户退款单号")))))throw new IllegalArgumentException("账单单号缺失");
                 BigDecimal p=money(get(h,v,"订单金额")),r=money(get(h,v,"申请退款金额"));
                 if(p.signum()<0||r.signum()<0||(pay&&r.signum()!=0)||(!pay&&p.signum()!=0))throw new IllegalArgumentException("账单金额无效");
                 payments=payments.add(p);refunds=refunds.add(r);
                 settle=settle.add(money(get(h,v,"应结订单金额")));refundSettle=refundSettle.add(money(get(h,v,"退款金额")));
                 coupons=coupons.add(money(get(h,v,"充值券退款金额")));fees=fees.add(money(get(h,v,"手续费")));
-                result.add(new Entry(get(h,v,"公众账号ID"),get(h,v,"商户号"),get(h,v,"交易类型"),
+                result.add(new Entry(get(h,v,"公众账号ID"),get(h,v,"商户号"),get(h,v,"交易类型"),state,
                         identifier(get(h,v,"商户订单号")),identifier(get(h,v,"微信订单号")),
                         identifier(get(h,v,"商户退款单号")),identifier(get(h,v,"微信退款单号")),
                         pay?"SUCCESS":state.equals("REVOKED")?"REVOKED":get(h,v,"退款状态"),

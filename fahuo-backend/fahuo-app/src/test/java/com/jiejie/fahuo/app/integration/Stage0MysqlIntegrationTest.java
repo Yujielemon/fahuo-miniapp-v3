@@ -1277,6 +1277,45 @@ class Stage0MysqlIntegrationTest {
         }
         assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT SUM(amount) FROM payment_refund WHERE merchant_id=?",BigDecimal.class,merchantId));
         assertEquals(2,refunds.list(merchantId,outTradeNo,50).size());
+        // Reconciliation uses yesterday's synthetic provider bill; no real network.
+        var date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai")).minusDays(1);
+        jdbc.update("UPDATE payment_transaction SET success_time=? WHERE merchant_id=? AND out_trade_no=?",date.atTime(10,0),merchantId,outTradeNo);
+        jdbc.update("UPDATE payment_refund SET created_at=? WHERE merchant_id=?",date.atTime(10,0),merchantId);
+        var refundRows=jdbc.query("SELECT out_refund_no,refund_id,amount FROM payment_refund WHERE merchant_id=? ORDER BY id",
+                (rs,n)->com.jiejie.fahuo.app.service.TradeBillFixtures.row(date,outTradeNo,paid.getTransactionId(),rs.getString(1),rs.getString(2),"SUCCESS",rs.getBigDecimal(3).toPlainString()),merchantId);
+        String h=com.jiejie.fahuo.app.service.TradeBillFixtures.header();
+        String paymentLine=com.jiejie.fahuo.app.service.TradeBillFixtures.row(date,outTradeNo,paid.getTransactionId(),null,null,"SUCCESS","100.00");
+        String raw=h+"\n"+paymentLine+"\n"+String.join("\n",refundRows)+"\n"+com.jiejie.fahuo.app.service.TradeBillFixtures.summary(3,"100.00","100.00");
+        var bill=new java.util.concurrent.atomic.AtomicReference<>(com.jiejie.fahuo.app.service.TradeBillFixtures.verified(raw));
+        var reconGateway=new com.jiejie.fahuo.app.wechat.WechatBillGateway(){
+            public boolean billEnabled(){return true;}
+            public String appId(){return "wx-payment-test";}
+            public String merchantId(){return "1900000001";}
+            public VerifiedBill downloadTradeBill(java.time.LocalDate ignored){return bill.get();}
+        };
+        var recon=new com.jiejie.fahuo.app.service.PaymentReconciliationService(jdbc,reconGateway,new DataSourceTransactionManager(jdbc.getDataSource()),"payment-test");
+        var matched=recon.run(merchantId,date);
+        assertEquals("MATCHED",matched.status());
+        assertEquals(0,matched.differenceCount());
+        assertEquals(2,matched.refundCount());
+        String wrong=com.jiejie.fahuo.app.service.TradeBillFixtures.row(date,outTradeNo,paid.getTransactionId(),null,null,"SUCCESS","101.00");
+        String missing=com.jiejie.fahuo.app.service.TradeBillFixtures.row(date,"missing-trade","missing-txn",null,null,"SUCCESS","20.00");
+        bill.set(com.jiejie.fahuo.app.service.TradeBillFixtures.verified(h+"\n"+wrong+"\n"+missing+"\n"+missing+"\n"+String.join("\n",refundRows)+"\n"+com.jiejie.fahuo.app.service.TradeBillFixtures.summary(5,"141.00","100.00")));
+        var different=recon.run(merchantId,date);
+        assertEquals("DIFFERENCES",different.status());
+        var codes=recon.differences(merchantId,different.id(),1,50).stream().map(x->x.code()).toList();
+        assertTrue(codes.contains("AMOUNT_OR_CURRENCY_MISMATCH"));
+        assertTrue(codes.contains("MISSING_LOCAL"));
+        assertTrue(codes.contains("DUPLICATE_BILL_ROW"));
+        bill.set(com.jiejie.fahuo.app.service.TradeBillFixtures.verified(h+"\n"+String.join("\n",refundRows)+"\n"+com.jiejie.fahuo.app.service.TradeBillFixtures.summary(2,"0.00","100.00")));
+        var localMissing=recon.run(merchantId,date);
+        assertTrue(recon.differences(merchantId,localMissing.id(),1,50).stream().anyMatch(x->"MISSING_BILL".equals(x.code())));
+        bill.set(com.jiejie.fahuo.app.service.TradeBillFixtures.verified("invalid"));
+        assertEquals("FAILED",recon.run(merchantId,date).status());
+        assertEquals(4,recon.list(merchantId,30).size());
+        assertEquals(0,recon.list(otherMerchant,30).size());
+        assertThrows(BusinessException.class,()->recon.differences(otherMerchant,matched.id(),1,50));
+        assertThrows(BusinessException.class,()->recon.run(otherMerchant,date));
         // Simulate an exception queue entry, not a real payment state transition.
         jdbc.update("UPDATE sales_order SET order_status='PAYMENT_REVIEW',payment_review_reason='test review' WHERE id=?", order.orderId());
         var review = adminPayments.list(merchantId, null, null, true, 1, 20);

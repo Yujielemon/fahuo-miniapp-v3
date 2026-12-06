@@ -55,7 +55,7 @@ public class PaymentReconciliationService {
             if(!Objects.equals(e.merchantId(),gateway.merchantId())||!Objects.equals(e.appId(),gateway.appId())||!"JSAPI".equals(e.type())){
                 excluded++;continue;
             }
-            boolean pay="SUCCESS".equals(e.status()) && ("0".equals(e.refundNo())||e.refundNo().isBlank());
+            boolean pay="SUCCESS".equals(e.rowType());
             String kind=pay?"PAYMENT":"REFUND",no=pay?e.tradeNo():e.refundNo();
             if(pay){pc++;pa=pa.add(e.amount());}else{rc++;ra=ra.add(e.amount());}
             Set<String> seen=pay?seenPayments:seenRefunds;
@@ -63,7 +63,7 @@ public class PaymentReconciliationService {
             Local local=pay?payment(m,no):refund(m,no);
             String code=null;
             if(local==null)code="MISSING_LOCAL";
-            else if(!e.amount().equals(local.amount().setScale(2))||!"CNY".equals(e.currency())||!"CNY".equals(local.currency()))code="AMOUNT_OR_CURRENCY_MISMATCH";
+            else if(e.amount().compareTo(local.amount())!=0||!"CNY".equals(e.currency())||!"CNY".equals(local.currency()))code="AMOUNT_OR_CURRENCY_MISMATCH";
             else if(!Objects.equals(e.tradeNo(),local.tradeNo())||!Objects.equals(e.transactionId(),local.transactionId())
                     ||(!pay&&!Objects.equals(e.refundId(),local.refundId())))code="CHANNEL_ID_MISMATCH";
             else if(!"SUCCESS".equals(e.status())||!"SUCCESS".equals(local.status()))code="STATUS_REVIEW";
@@ -137,7 +137,7 @@ public class PaymentReconciliationService {
     }
     public List<Difference> differences(long m,long id,int page,int size){
         if(page<1||page>100000||size<1||size>100)throw BusinessException.badRequest("RECON_PAGE","分页参数无效");
-        if(jdbc.queryForObject("SELECT COUNT(*) FROM payment_reconciliation_run WHERE merchant_id=? AND id=?",Long.class,m,id)==0)
+        if(Objects.equals(jdbc.queryForObject("SELECT COUNT(*) FROM payment_reconciliation_run WHERE merchant_id=? AND id=?",Long.class,m,id),0L))
             throw BusinessException.notFound("RECON_NOT_FOUND","对账记录不存在");
         return jdbc.query("""
                 SELECT kind,reference_no,code,bill_amount,local_amount,bill_status,local_status
