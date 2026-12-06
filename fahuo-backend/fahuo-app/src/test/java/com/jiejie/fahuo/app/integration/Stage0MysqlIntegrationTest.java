@@ -3,6 +3,9 @@ package com.jiejie.fahuo.app.integration;
 import com.jiejie.fahuo.app.bootstrap.AuthBootstrapRunner;
 import com.jiejie.fahuo.app.service.WechatConsumerAuthService;
 import com.jiejie.fahuo.app.service.ConsumerCartService;
+import com.jiejie.fahuo.app.service.ConsumerAddressService;
+import com.jiejie.fahuo.app.service.ConsumerOrderService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.app.wechat.WechatCodeSessionClient;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
@@ -52,7 +55,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(10, jdbc.queryForObject(
+        assertEquals(11, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
@@ -809,6 +812,179 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0, cleared.itemCount());
         assertEquals(0, cleared.totalQuantity());
         assertEquals(new BigDecimal("0.00"), cleared.selectedAmount());
+    }
+
+    @Test
+    void consumerCheckoutCreatesIdempotentOrderReservesStockAndExpiresAfterFifteenMinutes() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('order-test','订单测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='order-test'", Long.class);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'order-test-openid', '订单测试客户', 1)
+                """, merchantId);
+        Long customerId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='order-test-openid'",
+                Long.class, merchantId);
+        ConsumerPrincipal principal = new ConsumerPrincipal(customerId, merchantId, "订单测试客户");
+
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'ORDER-STYLE', '订单测试商品', 1, 0, 50.00)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='ORDER-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku
+                    (merchant_id,product_id,sku_code,color_name,size_name,status)
+                VALUES(?, ?, 'ORDER-SKU-XL', '蓝色', 'XL', 1)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='ORDER-SKU-XL'",
+                Long.class, merchantId);
+
+        jdbc.update("""
+                INSERT INTO consumer_cart(merchant_id,customer_id) VALUES(?, ?)
+                """, merchantId, customerId);
+        Long cartId = jdbc.queryForObject(
+                "SELECT id FROM consumer_cart WHERE merchant_id=? AND customer_id=?",
+                Long.class, merchantId, customerId);
+        jdbc.update("""
+                INSERT INTO consumer_cart_item
+                    (merchant_id,cart_id,sku_id,quantity,is_selected)
+                VALUES(?, ?, ?, 2, 1)
+                """, merchantId, cartId, skuId);
+
+        jdbc.update("""
+                INSERT INTO warehouse
+                    (merchant_id,warehouse_code,warehouse_name,status,is_default,sort_order)
+                VALUES(?, 'ORDER-WH-01', '订单测试仓', 1, 1, 0)
+                """, merchantId);
+        Long warehouseId = jdbc.queryForObject(
+                "SELECT id FROM warehouse WHERE merchant_id=? AND warehouse_code='ORDER-WH-01'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty)
+                VALUES(?, ?, ?, 10, 0)
+                """, merchantId, warehouseId, skuId);
+
+        ConsumerAddressService addressService = new ConsumerAddressService(jdbc, "order-test");
+        var address = addressService.create(principal,
+                new ConsumerAddressService.AddressCommand(
+                        "张三", "13800138000", "浙江省", "杭州市", "余杭区",
+                        "文一西路100号", null, true));
+        assertTrue(address.isDefault());
+
+        ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
+                jdbc, new SchemeEPricingService(jdbc), "order-test");
+        ConsumerCartService carts = new ConsumerCartService(jdbc, quotes, "order-test");
+        ConsumerOrderService orders = new ConsumerOrderService(
+                jdbc, quotes, addressService, new ObjectMapper(), "order-test");
+
+        var unconfigured = orders.getConfirmation(principal, null);
+        assertFalse(unconfigured.canCreateOrder());
+        assertTrue(unconfigured.blockingReasons().contains("SHIPPING_FEE_NOT_CONFIGURED"));
+        BusinessException shippingError = assertThrows(BusinessException.class,
+                () -> orders.createOrder(principal, address.id(), "order-test-key-001", ""));
+        assertEquals("SHIPPING_FEE_NOT_CONFIGURED", shippingError.getCode());
+        assertEquals(0L, jdbc.queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+
+        // An explicit 0.00 is a configured free-shipping value; absent configuration is not.
+        jdbc.update("""
+                INSERT INTO merchant_shipping_config(merchant_id,flat_shipping_fee,status)
+                VALUES(?, 0.00, 1)
+                """, merchantId);
+        var confirmation = orders.getConfirmation(principal, address.id());
+        assertTrue(confirmation.canCreateOrder());
+        assertEquals(new BigDecimal("100.00"), confirmation.itemAmount());
+        assertEquals(new BigDecimal("0.00"), confirmation.shippingFee());
+        assertEquals(new BigDecimal("100.00"), confirmation.payableAmount());
+        assertEquals(warehouseId, confirmation.warehouseId());
+
+        var order = orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货");
+        assertEquals("PENDING_PAYMENT", order.orderStatus());
+        assertEquals("UNPAID", order.paymentStatus());
+        assertEquals(new BigDecimal("100.00"), order.itemAmount());
+        assertEquals(new BigDecimal("100.00"), order.payableAmount());
+        assertEquals(1, order.items().size());
+        assertEquals(new BigDecimal("50.00"), order.items().get(0).unitPrice());
+        assertEquals("PRODUCT_BASE", order.items().get(0).priceSource());
+        assertEquals("文一西路100号", order.addressSnapshot().get("detailAddress"));
+        assertEquals(order.createdAt().plusMinutes(15), order.paymentDeadlineAt());
+
+        assertEquals(2L, jdbc.queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+        assertEquals(10L, jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='RESERVE'
+                """, Integer.class, merchantId, order.orderId()));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=?",
+                Integer.class, merchantId, cartId));
+
+        // Same customer + same idempotency key returns the original order without a second reservation.
+        var retry = orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货");
+        assertEquals(order.orderId(), retry.orderId());
+        assertEquals(order.orderNo(), retry.orderNo());
+        assertEquals(2L, jdbc.queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+
+        // Later edits to the address book must not rewrite the historical order snapshot.
+        addressService.update(principal, address.id(),
+                new ConsumerAddressService.AddressCommand(
+                        "张三", "13800138000", "浙江省", "杭州市", "余杭区",
+                        "新地址999号", null, false));
+        var historicalOrder = orders.getOrder(principal, order.orderNo());
+        assertEquals("文一西路100号", historicalOrder.addressSnapshot().get("detailAddress"));
+
+        jdbc.update("""
+                UPDATE sales_order
+                SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
+                WHERE merchant_id=? AND id=?
+                """, merchantId, order.orderId());
+        assertEquals(1, orders.closeExpiredOrders());
+        assertEquals(0, orders.closeExpiredOrders());
+        assertEquals("CLOSED", orders.getOrder(principal, order.orderNo()).orderStatus());
+        assertEquals(0L, jdbc.queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseId, skuId));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='RELEASE'
+                """, Integer.class, merchantId, order.orderId()));
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? AND status='RELEASED'
+                """, Integer.class, merchantId, order.orderId()));
+
+        // A failed stock check must not create an order or remove the selected cart row.
+        carts.addItem(principal, skuId, 11, null);
+        var insufficient = orders.getConfirmation(principal, address.id());
+        assertFalse(insufficient.canCreateOrder());
+        assertFalse(insufficient.stockAvailable());
+        BusinessException stockError = assertThrows(BusinessException.class,
+                () -> orders.createOrder(principal, address.id(), "order-test-key-002", ""));
+        assertEquals("ORDER_STOCK_NOT_ENOUGH", stockError.getCode());
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=?",
+                Integer.class, merchantId, cartId));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND customer_id=?",
+                Integer.class, merchantId, customerId));
     }
 
     @Test
