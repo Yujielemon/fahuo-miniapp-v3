@@ -42,7 +42,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(6, jdbc.queryForObject(
+        assertEquals(7, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
@@ -99,6 +99,12 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM information_schema.tables
                 WHERE table_schema=DATABASE() AND table_name='price_rule_history'
                 """, Integer.class));
+
+        assertEquals("UNSPECIFIED", jdbc.queryForObject("""
+                SELECT column_default FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='price_rule'
+                  AND column_name='stacking_policy'
+                """, String.class));
     }
 
     @Test
