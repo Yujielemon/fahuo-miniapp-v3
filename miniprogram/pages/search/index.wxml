@@ -1,31 +1,14 @@
 <view class="page">
-  <view class="search-panel">
-    <input
-      class="search-input"
-      value="{{keyword}}"
-      placeholder="输入款式编号或规格编号"
-      confirm-type="search"
-      focus="{{true}}"
-      bindinput="onInput"
-      bindconfirm="onSearch"
-    />
-    <button class="search-button ui-primary ui-action" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button>
-  </view>
-
-  <view class="helper">支持款式编号和规格编号精确搜索</view>
-
-  <view wx:if="{{error}}" class="state error">{{error}}</view>
-  <view wx:elif="{{searched && products.length === 0 && !loading}}" class="state">没有找到匹配商品，请检查编号后重试。</view>
-  <view wx:elif="{{!searched}}" class="state">输入商品编号开始搜索</view>
-
-  <view wx:for="{{products}}" wx:key="id" class="product-card" data-id="{{item.id}}" bindtap="openProduct">
-    <image wx:if="{{item.coverImage}}" class="product-image" src="{{item.coverImage}}" mode="aspectFill" />
-    <view wx:else class="product-image image-placeholder">商品</view>
-    <view class="product-info">
-      <view class="product-name">{{item.productName || item.name}}</view>
-      <view class="product-code">款式编号：{{item.styleCode || '-'}}</view>
-      <view wx:if="{{item.matchedSku}}" class="product-code">命中规格：{{item.matchedSku.skuCode || '-'}}</view>
-      <view class="product-status">{{item.hasAvailableSku ? '有可选规格' : '暂无可选规格'}}</view>
-    </view>
-  </view>
+ <view class="search-panel"><input class="search-input" value="{{keyword}}" maxlength="64" placeholder="输入款式编号或规格编号" confirm-type="search" bindinput="onInput" bindconfirm="onSearch"/><text wx:if="{{keyword}}" class="clear" bindtap="clearInput">×</text><button class="search-button" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button></view>
+ <view class="helper">支持款式编号、SKU 规格编号精确搜索。</view>
+ <view wx:if="{{!searched && !loading && history.length}}" class="history"><view class="heading"><text>最近搜索</text><text class="link" bindtap="clearRecent">清除</text></view><view class="chips"><text wx:for="{{history}}" wx:key="*this" class="chip" data-term="{{item}}" bindtap="useHistory">{{item}}</text></view></view>
+ <view wx:if="{{loading}}" class="state">正在搜索…</view>
+ <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="retry" bindtap="onSearch">重新搜索</button></view>
+ <view wx:elif="{{searched && !products.length}}" class="state">没有找到匹配商品，请检查商品编号，或联系商家确认商品是否上架。</view>
+ <view wx:elif="{{searched}}" class="helper">找到 {{products.length}} 件匹配商品</view>
+ <view wx:for="{{products}}" wx:key="id" class="product-card" data-id="{{item.id}}" data-sku="{{item.matchedSku ? item.matchedSku.id : ''}}" bindtap="openProduct">
+  <image wx:if="{{item.coverImage && !item.imageFailed}}" class="cover" src="{{item.coverImage}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.id}}" binderror="imageError"/>
+  <view wx:else class="cover placeholder">暂无图片</view>
+  <view class="product-info"><view class="name">{{item.productName}}</view><view class="code">款式编号：{{item.styleCode}}</view><view wx:if="{{item.matchedSku}}" class="match">命中规格：{{item.matchedSku.skuCode}} {{item.matchedSku.colorName}} {{item.matchedSku.sizeName}}</view><view class="status">{{item.hasAvailableSku?'查看规格及实时价格':'暂无可选规格'}}</view></view><text class="arrow">›</text>
+ </view>
 </view>

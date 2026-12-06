@@ -1,50 +1,28 @@
-const { searchProducts } = require('../../api/product')
-
+const {searchProducts}=require('../../api/product')
+const {normalize,history,remember,clearHistory,payload,productUrl}=require('../../utils/catalog')
 Page({
-  data: {
-    keyword: '',
-    loading: false,
-    searched: false,
-    error: '',
-    products: []
-  },
-
-  onInput(event) {
-    this.setData({ keyword: event.detail.value, error: '' })
-  },
-
-  async onSearch() {
-    const keyword = (this.data.keyword || '').trim()
-    if (!keyword) {
-      wx.showToast({ title: '请输入商品编号', icon: 'none' })
-      return
-    }
-    if (this.data.loading) return
-
-    this.setData({ loading: true, error: '', products: [], searched: false })
-    try {
-      const response = await searchProducts(keyword)
-      const payload = response.data || response
-      const items = Array.isArray(payload) ? payload : (payload.items || payload.records || [])
-      this.setData({ products: items, searched: true })
-    } catch (error) {
-      this.setData({
-        error: error.message || '搜索失败，请稍后重试',
-        searched: true
-      })
-    } finally {
-      this.setData({ loading: false })
-    }
-  },
-
-  openProduct(event) {
-    const productId = event.currentTarget.dataset.id
-    if (!productId) {
-      wx.showToast({ title: '商品详情接口尚未接入', icon: 'none' })
-      return
-    }
-    wx.navigateTo({
-      url: '/pages/product/index?id=' + encodeURIComponent(productId)
-    })
-  }
+ data:{keyword:'',loading:false,searched:false,error:'',products:[],history:[]},
+ onLoad(options){this.setData({history:history(),keyword:normalize(options.q)});if(this.data.keyword)this.onSearch()},
+ onShow(){this.setData({history:history()})},
+ onUnload(){this._seq=(this._seq||0)+1},
+ onInput(e){this._seq=(this._seq||0)+1;this.setData({keyword:e.detail.value,loading:false,searched:false,error:'',products:[]})},
+ clearInput(){this.onInput({detail:{value:''}})},
+ useHistory(e){this.onInput({detail:{value:normalize(e.currentTarget.dataset.term)}});this.onSearch()},
+ clearRecent(){clearHistory();this.setData({history:[]})},
+ async onSearch(){
+   const q=normalize(this.data.keyword)
+   if(!q){wx.showToast({title:'请输入商品编号',icon:'none'});return}
+   if(this.data.loading)return
+   const seq=(this._seq||0)+1;this._seq=seq
+   this.setData({keyword:q,loading:true,error:'',products:[],searched:false})
+   try{
+     const rows=payload(await searchProducts(q))
+     if(seq!==this._seq)return
+     if(!Array.isArray(rows))throw new Error('商品搜索响应无效')
+     this.setData({products:rows.map(x=>({...x,imageFailed:false})),searched:true,history:remember(q)})
+   }catch(e){if(seq===this._seq)this.setData({error:e.message||'搜索失败，请重试',searched:true})}
+   finally{if(seq===this._seq)this.setData({loading:false})}
+ },
+ openProduct(e){const {id,sku}=e.currentTarget.dataset;if(id)wx.navigateTo({url:productUrl(id,sku)})},
+ imageError(e){const id=String(e.currentTarget.dataset.id);this.setData({products:this.data.products.map(x=>String(x.id)===id?{...x,imageFailed:true}:x)})}
 })

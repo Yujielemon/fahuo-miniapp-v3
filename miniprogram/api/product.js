@@ -22,7 +22,14 @@ function getSku(skuId) {
   })
 }
 
+function listProducts(cursor) {
+  const data = { size: 12 }
+  if (cursor) { data.afterSort = cursor.sort; data.afterId = cursor.id }
+  return request({ url: '/products/catalog', method: 'GET', data })
+}
+
 module.exports = {
+  listProducts,
   searchProducts,
   getProduct,
   getSku

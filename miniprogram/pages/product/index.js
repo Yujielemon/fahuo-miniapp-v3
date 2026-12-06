@@ -99,6 +99,7 @@ Page({
       productId: options.id,
       livestreamActivityId: Number.isSafeInteger(activityId) && activityId > 0 ? String(activityId) : ''
     })
+    this._requestedSkuId = options.skuId ? String(options.skuId) : ''
     this.loadProduct(options.id)
   },
 
@@ -114,10 +115,16 @@ Page({
       const product = response.data || response
       const skus = Array.isArray(product.skus) ? product.skus : []
       const colorOptions = uniqueValues(skus, 'colorName')
-      const selectedColor = colorOptions[0] || ''
+      const requested = this._requestedSkuId ? skus.find(s => String(s.id) === this._requestedSkuId) : null
+      if (this._requestedSkuId && !requested) {
+        this.setData({ loading: false, product: null, skus: [], selectedSku: null, priceQuote: null,
+          error: '该规格已停用或不属于此商品，请返回重新搜索编号' })
+        return
+      }
+      const selectedColor = requested ? (requested.colorName || '') : (colorOptions[0] || '')
       const sizeOptions = sizesForColor(skus, selectedColor)
-      const selectedSize = sizeOptions[0] || ''
-      const selectedSku = findSku(skus, selectedColor, selectedSize) || skus[0] || null
+      const selectedSize = requested ? (requested.sizeName || '') : (sizeOptions[0] || '')
+      const selectedSku = requested || findSku(skus, selectedColor, selectedSize) || skus[0] || null
 
       this.setData({
         product,
