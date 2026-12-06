@@ -825,7 +825,16 @@ public class ConsumerPaymentService {
     }
 
     private LocalDateTime parseSuccessTime(String successTime) {
-        return OffsetDateTime.parse(successTime).withOffsetSameInstant(CHINA_OFFSET).toLocalDateTime();
+        // sales_order uses MySQL DATETIME values produced by NOW(3), so convert
+        // WeChat's RFC3339 instant into the current MySQL session's local offset
+        // before comparing it with payment_deadline_at.
+        Integer offsetSeconds = jdbc.queryForObject(
+                "SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(3), NOW(3))", Integer.class);
+        ZoneOffset databaseOffset = ZoneOffset.ofTotalSeconds(
+                offsetSeconds == null ? CHINA_OFFSET.getTotalSeconds() : offsetSeconds);
+        return OffsetDateTime.parse(successTime)
+                .withOffsetSameInstant(databaseOffset)
+                .toLocalDateTime();
     }
 
     private boolean isOrderNotExist(ServiceException exception) {
