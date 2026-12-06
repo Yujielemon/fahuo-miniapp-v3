@@ -89,6 +89,9 @@ fahuo:
       merchant-serial-number: ${WECHAT_PAY_MCH_SERIAL_NO:}
       private-key-path: ${WECHAT_PAY_PRIVATE_KEY_PATH:}
       api-v3-key: ${WECHAT_PAY_API_V3_KEY:}
+      verification-mode: ${WECHAT_PAY_VERIFICATION_MODE:AUTO_CERTIFICATE}
+      public-key-id: ${WECHAT_PAY_PUBLIC_KEY_ID:}
+      public-key-path: ${WECHAT_PAY_PUBLIC_KEY_PATH:}
       notify-url: ${WECHAT_PAY_NOTIFY_URL:}
       refund-enabled: ${WECHAT_REFUND_ENABLED:false}
       refund-notify-url: ${WECHAT_REFUND_NOTIFY_URL:}

@@ -1,6 +1,9 @@
 package com.jiejie.fahuo.app.wechat;
 
 import com.wechat.pay.java.core.RSAAutoCertificateConfig;
+import com.wechat.pay.java.core.RSAPublicKeyConfig;
+import com.wechat.pay.java.core.Config;
+import com.wechat.pay.java.core.notification.NotificationConfig;
 import com.wechat.pay.java.core.notification.NotificationParser;
 import com.wechat.pay.java.core.notification.RequestParam;
 import com.wechat.pay.java.service.payments.jsapi.JsapiServiceExtension;
@@ -44,6 +47,12 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
     private boolean billEnabled;
     private volatile com.wechat.pay.java.service.billdownload.BillDownloadService billService;
     private volatile com.wechat.pay.java.core.http.HttpClient billHttp;
+    @Value("${fahuo.payment.wechat.verification-mode:AUTO_CERTIFICATE}")
+    private String verificationMode = "AUTO_CERTIFICATE";
+    @Value("${fahuo.payment.wechat.public-key-id:}")
+    private String publicKeyId;
+    @Value("${fahuo.payment.wechat.public-key-path:}")
+    private String publicKeyPath;
     private volatile RefundService refundService;
     private volatile JsapiServiceExtension service;
     private volatile NotificationParser notificationParser;
@@ -160,8 +169,7 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
     @Override
     public RefundResult createRefund(String transactionId, String outRefundNo, long refundFen, long totalFen, String reason) {
         if (!refundCreationEnabled()) throw new IllegalStateException("微信退款尚未启用");
-        if (refundNotifyUrl == null || !refundNotifyUrl.startsWith("https://")
-                || refundNotifyUrl.contains("?") || refundNotifyUrl.contains("#")) {
+        if (!WechatPaymentPreflight.validCallback(refundNotifyUrl, "/api/v1/payments/wechat/refund-notify")) {
             throw new IllegalStateException("WECHAT_REFUND_NOTIFY_URL 必须是 HTTPS 回调地址");
         }
         CreateRequest request = new CreateRequest();
@@ -252,19 +260,34 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
         requireSetting(apiV3Key, "WECHAT_PAY_API_V3_KEY");
         requireSetting(notifyUrl, "WECHAT_PAY_NOTIFY_URL");
 
-        if (apiV3Key.length() != 32) {
+        if (apiV3Key.getBytes(java.nio.charset.StandardCharsets.UTF_8).length != 32) {
             throw new IllegalStateException("WECHAT_PAY_API_V3_KEY 必须为32位字符");
         }
-        if (!notifyUrl.startsWith("https://") || notifyUrl.contains("?")) {
+        if (!WechatPaymentPreflight.validCallback(notifyUrl, "/api/v1/payments/wechat/notify")) {
             throw new IllegalStateException("WECHAT_PAY_NOTIFY_URL 必须是无查询参数的 HTTPS 完整回调地址");
         }
 
-        RSAAutoCertificateConfig config = new RSAAutoCertificateConfig.Builder()
-                .merchantId(merchantId)
-                .privateKeyFromPath(privateKeyPath)
-                .merchantSerialNumber(merchantSerialNumber)
-                .apiV3Key(apiV3Key)
-                .build();
+        Config config;
+        NotificationConfig notifyConfig;
+        if ("PUBLIC_KEY".equals(verificationMode)) {
+            requireSetting(publicKeyId, "WECHAT_PAY_PUBLIC_KEY_ID");
+            requireSetting(publicKeyPath, "WECHAT_PAY_PUBLIC_KEY_PATH");
+            if (!publicKeyId.matches("PUB_KEY_ID_[0-9]+")) throw new IllegalStateException("微信支付公钥ID格式错误");
+            RSAPublicKeyConfig publicConfig = new RSAPublicKeyConfig.Builder()
+                    .merchantId(merchantId).privateKeyFromPath(privateKeyPath)
+                    .merchantSerialNumber(merchantSerialNumber).apiV3Key(apiV3Key)
+                    .publicKeyId(publicKeyId).publicKeyFromPath(publicKeyPath).build();
+            config=publicConfig;
+            notifyConfig=publicConfig;
+        } else if ("AUTO_CERTIFICATE".equals(verificationMode)) {
+            RSAAutoCertificateConfig certConfig = new RSAAutoCertificateConfig.Builder()
+                    .merchantId(merchantId).privateKeyFromPath(privateKeyPath)
+                    .merchantSerialNumber(merchantSerialNumber).apiV3Key(apiV3Key).build();
+            config=certConfig;
+            notifyConfig=certConfig;
+        } else {
+            throw new IllegalStateException("WECHAT_PAY_VERIFICATION_MODE 无效");
+        }
 
         service = new JsapiServiceExtension.Builder()
                 .config(config)
@@ -274,7 +297,7 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
         billService=new com.wechat.pay.java.service.billdownload.BillDownloadService.Builder().config(config).build();
         billHttp=new com.wechat.pay.java.core.http.DefaultHttpClientBuilder().config(config)
                 .readTimeoutMs(30000).build();
-        notificationParser = new NotificationParser(config);
+        notificationParser = new NotificationParser(notifyConfig);
     }
 
     private void requireSetting(String value, String environmentName) {
