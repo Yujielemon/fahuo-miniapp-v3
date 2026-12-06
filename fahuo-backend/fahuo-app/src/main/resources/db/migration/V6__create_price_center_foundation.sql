@@ -21,7 +21,7 @@ CREATE TABLE price_rule (
     condition_json JSON NOT NULL,
     action_json JSON NOT NULL,
     priority INT NOT NULL DEFAULT 0,
-    stacking_policy VARCHAR(24) NOT NULL DEFAULT 'EXCLUSIVE' COMMENT 'EXCLUSIVE/STACKABLE; final policy per rule contract',
+    stacking_policy VARCHAR(24) NOT NULL DEFAULT 'UNSPECIFIED' COMMENT '待按方案E规则清单映射的叠加策略编码',
     effective_from DATETIME(3) NULL,
     effective_to DATETIME(3) NULL,
     version INT NOT NULL DEFAULT 1,
