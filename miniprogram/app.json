@@ -4,7 +4,10 @@
     "pages/search/index",
     "pages/product/index",
     "pages/account/index",
-    "pages/cart/index"
+    "pages/cart/index",
+    "pages/address/index",
+    "pages/checkout/index",
+    "pages/order-detail/index"
   ],
   "window": {
     "navigationBarTitleText": "发货小程序",
