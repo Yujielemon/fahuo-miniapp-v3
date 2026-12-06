@@ -283,7 +283,7 @@ public class PriceRuleService {
     }
 
     private static String normalizedStackingPolicy(String value) {
-        return StringUtils.hasText(value) ? value.trim().toUpperCase() : "EXCLUSIVE";
+        return StringUtils.hasText(value) ? value.trim().toUpperCase() : "UNSPECIFIED";
     }
 
     private static LocalDateTime toLocalDateTime(java.sql.Timestamp value) {
