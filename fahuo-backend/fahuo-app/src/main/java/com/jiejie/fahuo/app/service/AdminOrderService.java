@@ -1,0 +1,159 @@
+package com.jiejie.fahuo.app.service;
+
+import com.jiejie.fahuo.common.exception.BusinessException;
+import com.jiejie.fahuo.system.service.OperationLogService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.*;
+
+@Service
+public class AdminOrderService {
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final ConsumerOrderService orders;
+    private final OperationLogService logs;
+    private final ObjectMapper json = new ObjectMapper();
+    public AdminOrderService(JdbcTemplate jdbc,PlatformTransactionManager manager,ConsumerOrderService orders,OperationLogService logs){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;
+    }
+    private static final String SELECT="""
+        SELECT o.id,o.order_no,o.customer_id,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
+        o.currency,o.item_amount,o.discount_amount,o.shipping_fee,o.payable_amount,o.paid_amount,o.payment_review_reason,
+        o.merchant_remark,o.created_at,o.payment_deadline_at,o.paid_at,o.closed_at,o.remark,
+        (SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND r.status='SUCCESS') AS refunded_amount,
+        (SELECT COUNT(*) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) AS refund_count
+        FROM sales_order o JOIN warehouse w ON w.merchant_id=o.merchant_id AND w.id=o.warehouse_id
+        """;
+    public Page list(long m,String no,String orderStatus,String paymentStatus,String fulfillmentStatus,Long warehouseId,Long customerId,LocalDate from,LocalDate to,int page,int size){
+        if(page<1||page>100000||size<1||size>100||(no!=null&&no.length()>32)||(warehouseId!=null&&warehouseId<=0)||(customerId!=null&&customerId<=0)
+            ||(from!=null&&to!=null&&from.isAfter(to))||(to!=null&&to.isAfter(LocalDate.of(9999,12,30))))
+            throw BusinessException.badRequest("ORDER_QUERY_INVALID","订单筛选参数无效");
+        StringBuilder where=new StringBuilder(" WHERE o.merchant_id=?");List<Object> args=new ArrayList<>();args.add(m);
+        eq(where,args,"o.order_no",no);eq(where,args,"o.order_status",orderStatus);eq(where,args,"o.payment_status",paymentStatus);
+        eq(where,args,"o.fulfillment_status",fulfillmentStatus);
+        if(warehouseId!=null){where.append(" AND o.warehouse_id=?");args.add(warehouseId);}
+        if(customerId!=null){where.append(" AND o.customer_id=?");args.add(customerId);}
+        if(from!=null){where.append(" AND o.created_at>=?");args.add(from.atStartOfDay());}
+        if(to!=null){where.append(" AND o.created_at<?");args.add(to.plusDays(1).atStartOfDay());}
+        Long total=jdbc.queryForObject("SELECT COUNT(*) FROM sales_order o"+where,Long.class,args.toArray());
+        args.add(size);args.add((long)(page-1)*size);
+        List<Summary> rows=jdbc.query(SELECT+where+" ORDER BY o.created_at DESC,o.id DESC LIMIT ? OFFSET ?",(rs,n)->map(rs),args.toArray());
+        return new Page(rows,total==null?0:total,page,size);
+    }
+    private void eq(StringBuilder where,List<Object> args,String column,String value){
+        if(value==null||value.isBlank())return;
+        if(!value.matches("[A-Za-z0-9_-]{1,32}"))throw BusinessException.badRequest("ORDER_QUERY_INVALID","订单筛选参数无效");
+        where.append(" AND ").append(column).append("=?");args.add(value);
+    }
+    public Detail detail(long m,String no){
+        return tx.execute(s->{
+            Summary order=require(m,no);
+            long id=order.id();
+            List<Item> items=jdbc.query("""
+                SELECT id,product_name_snapshot,style_code_snapshot,sku_code_snapshot,CAST(specification_snapshot AS CHAR),
+                unit_price,quantity,line_amount,price_source_snapshot FROM sales_order_item WHERE merchant_id=? AND order_id=? ORDER BY id
+                """,(rs,n)->new Item(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),readJson(rs.getString(5)),
+                rs.getBigDecimal(6),rs.getInt(7),rs.getBigDecimal(8),rs.getString(9)),m,id);
+            List<Payment> payments=jdbc.query("""
+                SELECT out_trade_no,attempt_no,amount,status,success_time FROM payment_transaction
+                WHERE merchant_id=? AND order_id=? ORDER BY attempt_no
+                """,(rs,n)->new Payment(rs.getString(1),rs.getInt(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id);
+            List<Refund> refunds=jdbc.query("""
+                SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at FROM payment_refund r
+                JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+                WHERE p.merchant_id=? AND p.order_id=? ORDER BY r.id
+                """,(rs,n)->new Refund(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id);
+            return new Detail(order,items,payments,refunds,fulfillmentBlock(m,order));
+        });
+    }
+    public JsonNode address(long m,String no,long actor){
+        return tx.execute(s->{
+            Summary o=require(m,no);
+            String snapshot=jdbc.queryForObject("SELECT CAST(address_snapshot AS CHAR) FROM sales_order WHERE merchant_id=? AND id=?",String.class,m,o.id());
+            logs.record(m,actor,"ORDER","VIEW_ADDRESS","SALES_ORDER",o.id(),"查看历史收货地址",null,null);
+            return readJson(snapshot);
+        });
+    }
+    public Summary remark(long m,String no,long actor,String note){
+        if(note==null||note.length()>500)throw BusinessException.badRequest("ORDER_REMARK_INVALID","商家备注不得超过500字");
+        return tx.execute(s->{
+            long id=lock(m,no);
+            jdbc.update("UPDATE sales_order SET merchant_remark=? WHERE merchant_id=? AND id=?",note.isBlank()?null:note.trim(),m,id);
+            logs.record(m,actor,"ORDER","UPDATE_REMARK","SALES_ORDER",id,"更新商家内部备注",null,null);
+            return require(m,no);
+        });
+    }
+    public Summary close(long m,String no,long actor){
+        return tx.execute(s->{
+            long id=lock(m,no);
+            Summary current=require(m,no);
+            if("CLOSED".equals(current.orderStatus())&&"UNPAID".equals(current.paymentStatus()))return current;
+            if(!orders.closeExpiredOrder(id))
+                throw BusinessException.conflict("ORDER_CLOSE_BLOCKED","仅超期未付款且所有支付尝试已终止的订单可关闭，请等待微信关单核实");
+            logs.record(m,actor,"ORDER","CLOSE_EXPIRED","SALES_ORDER",id,"关闭超期未付款订单",null,null);
+            return require(m,no);
+        });
+    }
+    // This is a reusable guard, not a shipment reservation. Future shipment mutations
+    // must invoke it inside the same order-locking transaction as their state change.
+    public void requireFulfillable(long m,String no){
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("履约校验必须在业务事务内调用");
+        lock(m,no);
+        String block=fulfillmentBlock(m,require(m,no));
+        if(block!=null)throw BusinessException.conflict("ORDER_FULFILLMENT_BLOCKED",block);
+    }
+    private String fulfillmentBlock(long m,Summary o){
+        if(!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
+            ||o.paidAmount().compareTo(o.payableAmount())!=0||o.payableAmount().signum()<=0||o.reviewReason()!=null)
+            return "订单、支付或履约状态不允许发货";
+        if(o.refundCount()>0)return "存在退款记录，需核实售后后才能发货";
+        Long success=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status='SUCCESS' AND amount=?",Long.class,m,o.id(),o.payableAmount());
+        Long unsafe=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status NOT IN ('CLOSED','FAILED')",Long.class,m,o.id());
+        if(!Objects.equals(success,1L)||!Objects.equals(unsafe,1L))return "支付交易存在不确定或重复收款";
+        Long mismatch=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_order_item i WHERE i.merchant_id=? AND i.order_id=?
+                AND (SELECT COALESCE(SUM(r.quantity),0) FROM sales_order_item_reservation r
+                     WHERE r.merchant_id=i.merchant_id AND r.order_id=i.order_id AND r.order_item_id=i.id AND r.status='DEDUCTED'
+                       AND r.sku_id=i.sku_id AND r.warehouse_id=?)<>i.quantity
+                """,Long.class,m,o.id(),o.warehouseId());
+        Long items=jdbc.queryForObject("SELECT COUNT(*) FROM sales_order_item WHERE merchant_id=? AND order_id=?",Long.class,m,o.id());
+        if(items==null||items==0||!Objects.equals(mismatch,0L))return "库存扣减记录不完整";
+        return null;
+    }
+    private long lock(long m,String no){
+        Long id=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",rs->rs.next()?rs.getLong(1):null,m,no);
+        if(id==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return id;
+    }
+    private Summary require(long m,String no){
+        if(no==null||no.length()>32)throw BusinessException.badRequest("ORDER_NO_INVALID","订单号无效");
+        Summary v=jdbc.query(SELECT+" WHERE o.merchant_id=? AND o.order_no=?",rs->rs.next()?map(rs):null,m,no);
+        if(v==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return v;
+    }
+    private JsonNode readJson(String v){try{return json.readTree(v);}catch(Exception e){throw new IllegalStateException("订单快照无法解析");}}
+    private Summary map(java.sql.ResultSet r)throws java.sql.SQLException{
+        return new Summary(r.getLong("id"),r.getString("order_no"),r.getLong("customer_id"),r.getLong("warehouse_id"),r.getString("warehouse_name"),
+                r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("currency"),
+                r.getBigDecimal("item_amount"),r.getBigDecimal("discount_amount"),r.getBigDecimal("shipping_fee"),r.getBigDecimal("payable_amount"),
+                r.getBigDecimal("paid_amount"),r.getBigDecimal("refunded_amount"),r.getLong("refund_count"),r.getString("payment_review_reason"),
+                r.getString("merchant_remark"),r.getString("remark"),r.getObject("created_at",LocalDateTime.class),r.getObject("payment_deadline_at",LocalDateTime.class),
+                r.getObject("paid_at",LocalDateTime.class),r.getObject("closed_at",LocalDateTime.class));
+    }
+    public record Summary(long id,String orderNo,long customerId,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,
+            String currency,BigDecimal itemAmount,BigDecimal discountAmount,BigDecimal shippingFee,BigDecimal payableAmount,BigDecimal paidAmount,BigDecimal refundedAmount,
+            long refundCount,String reviewReason,String merchantRemark,String customerRemark,LocalDateTime createdAt,LocalDateTime paymentDeadlineAt,LocalDateTime paidAt,LocalDateTime closedAt){}
+    public record Page(List<Summary> items,long total,int page,int pageSize){}
+    public record Item(long id,String productName,String styleCode,String skuCode,JsonNode specification,BigDecimal unitPrice,int quantity,BigDecimal lineAmount,String priceSource){}
+    public record Payment(String outTradeNo,int attemptNo,BigDecimal amount,String status,LocalDateTime successTime){}
+    public record Refund(String outRefundNo,String outTradeNo,BigDecimal amount,String status,LocalDateTime createdAt){}
+    public record Detail(Summary order,List<Item> items,List<Payment> payments,List<Refund> refunds,String fulfillmentBlockReason){}
+}

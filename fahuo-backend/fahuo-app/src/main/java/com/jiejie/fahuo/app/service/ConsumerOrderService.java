@@ -339,11 +339,18 @@ public class ConsumerOrderService {
     }
 
     private boolean closeExpiredOrderInternal(ExpiredOrder order) {
+        // The order row is already locked. All attempts, not just the latest,
+        // must be terminal and unpaid before inventory may be released.
+        List<String> states = jdbc.query("""
+                SELECT status FROM payment_transaction WHERE merchant_id=? AND order_id=? FOR UPDATE
+                """, (rs,n)->rs.getString(1),order.merchantId(),order.orderId());
+        if (states.stream().anyMatch(s -> !"CLOSED".equals(s) && !"FAILED".equals(s))) return false;
         int changed = jdbc.update("""
                 UPDATE sales_order
                 SET order_status='CLOSED', closed_at=NOW(3), updated_at=NOW(3)
                 WHERE id=? AND merchant_id=?
-                  AND order_status='PENDING_PAYMENT'
+                  AND order_status='PENDING_PAYMENT' AND payment_status='UNPAID'
+                  AND paid_amount=0 AND fulfillment_status='UNFULFILLED'
                   AND payment_deadline_at<=NOW(3)
                 """, order.orderId(), order.merchantId());
         if (changed != 1) return false;

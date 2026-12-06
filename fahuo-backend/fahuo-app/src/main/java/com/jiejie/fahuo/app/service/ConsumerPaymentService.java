@@ -705,9 +705,10 @@ public class ConsumerPaymentService {
                 LEFT JOIN payment_transaction p ON p.id=(
                     SELECT p2.id FROM payment_transaction p2
                     WHERE p2.merchant_id=o.merchant_id AND p2.order_id=o.id
-                    ORDER BY p2.attempt_no DESC LIMIT 1
+                    ORDER BY CASE WHEN p2.status IN ('CREATING','UNKNOWN','PREPAY') THEN 0 ELSE 1 END,
+                             p2.attempt_no DESC LIMIT 1
                 )
-                WHERE o.order_status='PENDING_PAYMENT'
+                WHERE o.order_status='PENDING_PAYMENT' AND o.payment_status='UNPAID'
                   AND o.payment_deadline_at<=NOW(3)
                 ORDER BY COALESCE(p.updated_at, o.payment_deadline_at), o.payment_deadline_at, o.id
                 LIMIT 100

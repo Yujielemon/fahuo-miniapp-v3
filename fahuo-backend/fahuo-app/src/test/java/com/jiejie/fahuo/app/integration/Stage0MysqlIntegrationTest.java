@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(16, jdbc.queryForObject(
+        assertEquals(17, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1001,6 +1001,15 @@ class Stage0MysqlIntegrationTest {
                     payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
                 WHERE merchant_id=? AND id=?
                 """, merchantId, order.orderId());
+        // A locally unresolved older payment must prevent any stock release.
+        String staleNo="90000000000000000000000000000001";
+        jdbc.update("""
+                INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
+                VALUES(?,?,?,'WECHAT',1,?,100.00,'CNY','UNKNOWN')
+                """,merchantId,order.orderId(),customerId,staleNo);
+        assertFalse(transaction.execute(status -> orders.closeExpiredOrder(order.orderId())));
+        assertEquals(2L,jdbc.queryForObject("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        jdbc.update("UPDATE payment_transaction SET status='CLOSED' WHERE out_trade_no=?",staleNo);
         Integer firstExpiryBatch = transaction.execute(status -> orders.closeExpiredOrders());
         Integer secondExpiryBatch = transaction.execute(status -> orders.closeExpiredOrders());
         assertEquals(Integer.valueOf(1), firstExpiryBatch);
@@ -1218,6 +1227,15 @@ class Stage0MysqlIntegrationTest {
                 WHERE merchant_id=? AND out_trade_no=?
                 """, String.class, merchantId, outTradeNo));
 
+        var adminOrders=new com.jiejie.fahuo.app.service.AdminOrderService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),orders,
+                new com.jiejie.fahuo.system.service.OperationLogService(jdbc));
+        assertEquals(1L,adminOrders.list(merchantId,order.orderNo(),"PAID","PAID","UNFULFILLED",warehouseId,customerId,null,null,1,20).total());
+        var orderDetail=adminOrders.detail(merchantId,order.orderNo());
+        assertEquals(1,orderDetail.items().size());
+        assertEquals(1,orderDetail.payments().size());
+        assertNull(orderDetail.fulfillmentBlockReason());
+        transaction.executeWithoutResult(s->adminOrders.requireFulfillable(merchantId,order.orderNo()));
+        assertThrows(BusinessException.class,()->adminOrders.close(merchantId,order.orderNo(),1L));
         var adminPayments = new com.jiejie.fahuo.app.service.AdminPaymentQueryService(jdbc);
         var page = adminPayments.list(merchantId, null, "SUCCESS", false, 1, 20);
         assertEquals(1L, page.total());
@@ -1228,6 +1246,9 @@ class Stage0MysqlIntegrationTest {
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('payment-other','其他商家')");
         Long otherMerchant = jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='payment-other'", Long.class);
         assertEquals(0L, adminPayments.list(otherMerchant, null, null, false, 1, 20).total());
+        assertEquals(0L,adminOrders.list(otherMerchant,null,null,null,null,null,null,null,null,1,20).total());
+        assertThrows(BusinessException.class,()->adminOrders.detail(otherMerchant,order.orderNo()));
+        assertThrows(BusinessException.class,()->adminOrders.address(otherMerchant,order.orderNo(),1L));
         assertThrows(com.jiejie.fahuo.common.exception.BusinessException.class,
                 () -> adminPayments.list(merchantId, null, "INVALID", false, 1, 20));
         // Simulate the WeChat gateway: no real refund or network call.
@@ -1255,6 +1276,9 @@ class Stage0MysqlIntegrationTest {
         var confirmed = refunds.create(merchantId,1L,outTradeNo,new BigDecimal("40.00"),"测试退款","refund-key-test-001");
         assertEquals(pending.outRefundNo(),confirmed.outRefundNo());
         assertEquals("SUCCESS",confirmed.status());
+        assertEquals(new BigDecimal("40.00"),adminOrders.detail(merchantId,order.orderNo()).order().refundedAmount());
+        assertNotNull(adminOrders.detail(merchantId,order.orderNo()).fulfillmentBlockReason());
+        assertThrows(BusinessException.class,()->transaction.executeWithoutResult(s->adminOrders.requireFulfillable(merchantId,order.orderNo())));
         refunds.verifiedNotification(confirmed.outRefundNo());
         assertEquals("SUCCESS",refunds.get(merchantId,confirmed.outRefundNo()).status());
         assertEquals(2,calls.get());
