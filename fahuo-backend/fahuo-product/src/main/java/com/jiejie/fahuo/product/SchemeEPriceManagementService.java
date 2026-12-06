@@ -2,11 +2,15 @@ package com.jiejie.fahuo.product;
 
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.sql.PreparedStatement;
+import java.sql.Statement;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -62,16 +66,31 @@ public class SchemeEPriceManagementService {
         lockProduct(merchantId, command.productId());
         validateCustomerPriceReferences(merchantId, command);
         if (command.status() == 1) ensureNoCustomerPriceOverlap(merchantId, command, null);
-        jdbc.update("""
-                INSERT INTO customer_product_price
-                  (merchant_id, customer_id, product_id, sku_id, price,
-                   effective_from, effective_to, status, created_by, updated_by,
-                   created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
-                """, merchantId, command.customerId(), command.productId(), command.skuId(),
-                command.price(), command.effectiveFrom(), command.effectiveTo(),
-                command.status(), operatorId, operatorId);
-        return jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+        KeyHolder key = new GeneratedKeyHolder();
+        jdbc.update(connection -> {
+            PreparedStatement ps = connection.prepareStatement("""
+                    INSERT INTO customer_product_price
+                      (merchant_id, customer_id, product_id, sku_id, price,
+                       effective_from, effective_to, status, created_by, updated_by,
+                       created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+                    """, Statement.RETURN_GENERATED_KEYS);
+            ps.setLong(1, merchantId);
+            ps.setLong(2, command.customerId());
+            ps.setLong(3, command.productId());
+            if (command.skuId() == null) ps.setNull(4, java.sql.Types.BIGINT);
+            else ps.setLong(4, command.skuId());
+            ps.setBigDecimal(5, command.price());
+            ps.setObject(6, command.effectiveFrom());
+            ps.setObject(7, command.effectiveTo());
+            ps.setInt(8, command.status());
+            ps.setLong(9, operatorId);
+            ps.setLong(10, operatorId);
+            return ps;
+        }, key);
+        Number generatedId = key.getKey();
+        if (generatedId == null) throw new IllegalStateException("数据库未返回客户专属价格 ID");
+        return generatedId.longValue();
     }
 
     @Transactional
