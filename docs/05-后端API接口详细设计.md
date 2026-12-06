@@ -204,9 +204,11 @@
 - matched_sku（命中规格时返回）
 - sellable_status
 
-### 6.2 价格试算
+### 6.2 消费者端统一价格试算
 
 `POST /api/v1/pricing/quote`
+
+该接口供商品详情、购物车等消费者端场景调用。一次请求最多试算 50 个规格，单个规格购买数量为 1 至 999。直播活动上下文按商品行传入，可不传。
 
 请求示例：
 
@@ -214,35 +216,70 @@
 {
   "items": [
     {
-      "sku_id": 1001,
-      "quantity": 2
+      "skuId": 1001,
+      "quantity": 2,
+      "livestreamActivityId": 3001
+    },
+    {
+      "skuId": 1002,
+      "quantity": 1
     }
-  ],
-  "context": {
-    "customer_id": 2001,
-    "livestream_activity_id": 3001
-  }
+  ]
 }
 ```
 
-价格服务识别方案 E 的四种来源：
+安全约束：
+- 消费者端不得传入 `customerId` 或 `quotedAt`。客户身份和报价时间不能由客户端自行指定。
+- 报价时间由服务端统一取当前时间；直播活动必须处于启用状态且当前时间在活动有效期内才会命中。
+- 当前仓库尚未实现消费者微信身份认证，因此公开报价接口暂时按未识别客户计算 A/B/D；C 客户专属价不会根据客户端自行提交的客户编号匹配。微信身份认证接入后，服务端再通过已验证身份绑定 customer 记录并启用 C。
+- 商品规格和直播活动均按当前消费者商城配置的商家隔离校验；不能跨商家查询。
+- 报价结果仅用于展示和购物车预览，不锁定库存、不构成订单。创建订单时必须重新计算价格和库存。
+
+价格计算：
 - A：商品基础价。
 - B：SKU 独立基础价；未设置时继承商品基础价。
-- C：按客户身份命中的客户专属价。
-- D：在明确直播活动上下文且活动启用、当前时间处于有效期时命中的活动价；活动结束后自动回落。
-- C 与 D 同时命中：服务端比较客户专属价和直播活动价，最终取较低价；金额相同则同时记录两种来源。
+- C：仅在服务端取得已验证消费者身份后才可匹配客户专属价。
+- D：传入直播活动 ID 且活动启用、当前时间处于有效期时命中活动价；活动结束后自动回落。
+- C 与 D 同时命中时，服务端比较两者并取较低价；相同金额同时记录两种来源，不叠加两次优惠。
 
-返回建议：
-- quote_id
-- items（sku_id、quantity、unit_price、line_amount、matched_price_sources）
-- product_base_price / sku_base_price
-- customer_price（若命中）
-- livestream_price（若命中）
-- final_price
-- resolution_required / resolution_reason
-- quote_expires_at（如采用报价有效期）
+成功响应示例：
 
-若 C 与 D 同时命中，服务端比较两者金额并返回较低者作为 `final_price`；金额相同时价格来源同时标记为客户专属价和直播活动价。不得叠加两次优惠。只有所有有效价格来源均未配置时，才返回无法计算价格的状态。
+```json
+{
+  "code": "SUCCESS",
+  "message": "操作成功",
+  "data": {
+    "status": "READY",
+    "items": [
+      {
+        "productId": 10,
+        "productName": "测试商品",
+        "skuId": 1001,
+        "skuCode": "STYLE-BLACK-XL",
+        "quantity": 2,
+        "livestreamActivityId": 3001,
+        "productBasePrice": 100.00,
+        "skuBasePrice": 110.00,
+        "customerPrice": null,
+        "livestreamPrice": 85.00,
+        "unitPrice": 85.00,
+        "lineAmount": 170.00,
+        "priceSource": "LIVESTREAM_ACTIVITY",
+        "priceAvailable": true,
+        "unavailableReason": null
+      }
+    ],
+    "totalAmount": 170.00,
+    "quotedAt": "2026-12-06T21:00:00"
+  },
+  "timestamp": "2026-12-06T13:00:00Z"
+}
+```
+
+- `status=READY`：所有商品行均有可用价格，返回合计金额。
+- `status=PRICE_UNAVAILABLE`：至少一行未配置有效价格；该行的 `unitPrice/lineAmount` 为 null，整个 `totalAmount` 为 null，消费者端不得继续确认购买。
+- `priceSource`：`PRODUCT_BASE`、`SKU_BASE`、`CUSTOMER_SPECIAL`、`LIVESTREAM_ACTIVITY` 或 `CUSTOMER_AND_LIVESTREAM`。
+- 参数错误返回 `VALIDATION_ERROR` 或对应业务错误码；SKU 不存在、已下架或不属于当前商城时返回资源错误。
 
 ### 6.3 创建订单
 
