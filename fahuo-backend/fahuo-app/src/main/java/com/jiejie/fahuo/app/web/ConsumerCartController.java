@@ -48,6 +48,12 @@ public class ConsumerCartController {
                 request.livestreamActivityId()));
     }
 
+    @PostMapping("/buy-now")
+    public ApiResponse<CartView> buyNow(@Valid @RequestBody AddCartItemRequest request,
+                                        @AuthenticationPrincipal ConsumerPrincipal principal) {
+        return ApiResponse.success(carts.prepareBuyNow(principal,request.skuId(),request.quantity(),request.livestreamActivityId()));
+    }
+
     @PutMapping("/items/{itemId}/quantity")
     public ApiResponse<CartView> setQuantity(
             @PathVariable @Min(1) long itemId,

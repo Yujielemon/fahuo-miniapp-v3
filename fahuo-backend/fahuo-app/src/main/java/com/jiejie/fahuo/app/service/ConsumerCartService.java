@@ -114,6 +114,45 @@ public class ConsumerCartService {
         return loadCart(cartId, principal);
     }
 
+    /**
+     * Prepare one exact cart line for checkout in a single transaction. Existing
+     * quantities are never silently incremented or overwritten by buy-now.
+     * This is not a reservation; checkout still verifies the whole order.
+     */
+    @Transactional
+    public CartView prepareBuyNow(ConsumerPrincipal principal,long skuId,int quantity,Long activityId){
+        validateQuantity(quantity);
+        requireActiveCustomer(principal);
+        long m=principal.merchantId();
+        long productId=requireSellableProductId(m,skuId);
+        if(activityId!=null)validateActiveLivestreamItem(m,activityId,productId,skuId);
+        jdbc.update("INSERT IGNORE INTO consumer_cart(merchant_id,customer_id) VALUES(?,?)",m,principal.customerId());
+        long cartId=lockCart(principal);
+        List<ExistingItem> existing=jdbc.query("""
+            SELECT id,quantity FROM consumer_cart_item WHERE merchant_id=? AND cart_id=? AND sku_id=?
+            AND livestream_activity_id <=> ? FOR UPDATE
+            """,(r,n)->new ExistingItem(r.getLong(1),r.getInt(2)),m,cartId,skuId,activityId);
+        if(!existing.isEmpty()&&existing.get(0).quantity()!=quantity)
+            throw BusinessException.conflict("BUY_NOW_CART_QUANTITY_CONFLICT","购物车已有此规格且数量不同，请在购物车确认购买数量");
+        Long available=jdbc.queryForObject("""
+            SELECT COALESCE(MAX(i.on_hand_qty-i.reserved_qty),0) FROM inventory i
+            JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+            WHERE i.merchant_id=? AND i.sku_id=?
+            """,Long.class,m,skuId);
+        if(available==null||available<quantity)
+            throw BusinessException.conflict("BUY_NOW_STOCK_INSUFFICIENT","当前可售库存不足，请刷新商品");
+        if(existing.isEmpty())addItem(principal,skuId,quantity,activityId);
+        jdbc.update("""
+            UPDATE consumer_cart_item SET is_selected=CASE WHEN sku_id=? AND livestream_activity_id <=> ? THEN 1 ELSE 0 END,
+            updated_at=NOW(3) WHERE merchant_id=? AND cart_id=?
+            """,skuId,activityId,m,cartId);
+        touchCart(m,cartId);
+        CartView result=loadCart(cartId,principal);
+        if(result.selectedItemCount()!=1||result.selectedQuantity()!=quantity||!result.selectedPriceAvailable())
+            throw BusinessException.conflict("BUY_NOW_PRICE_UNAVAILABLE","当前商品无法结算，请重新核实价格及规格");
+        return result;
+    }
+
     @Transactional
     public CartView setQuantity(ConsumerPrincipal principal, long itemId, int quantity) {
         validateQuantity(quantity);

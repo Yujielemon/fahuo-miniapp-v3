@@ -160,17 +160,21 @@ public class ProductCatalogService {
         ), product.merchantId(), product.id());
 
         List<ProductSku> skus = jdbcTemplate.query("""
-                SELECT id, sku_code, color_name, size_name, specification_json, image_url
-                FROM product_sku
-                WHERE merchant_id = ? AND product_id = ? AND status = 1
-                ORDER BY sort_order ASC, id ASC
+                SELECT s.id, s.sku_code, s.color_name, s.size_name, s.specification_json, s.image_url,
+                    COALESCE((SELECT LEAST(999,MAX(i.on_hand_qty-i.reserved_qty))
+                        FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                        WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
+                FROM product_sku s
+                WHERE s.merchant_id = ? AND s.product_id = ? AND s.status = 1
+                ORDER BY s.sort_order ASC, s.id ASC
                 """, (rs, rowNum) -> new ProductSku(
                 rs.getLong("id"),
                 rs.getString("sku_code"),
                 rs.getString("color_name"),
                 rs.getString("size_name"),
                 rs.getString("specification_json"),
-                rs.getString("image_url")
+                rs.getString("image_url"),
+                rs.getInt("available_quantity")
         ), product.merchantId(), product.id());
 
         return new ProductDetail(
@@ -191,7 +195,10 @@ public class ProductCatalogService {
         String sql = """
                 SELECT s.id, s.product_id, p.product_name, p.style_code,
                        s.sku_code, s.color_name, s.size_name,
-                       s.specification_json, s.image_url
+                       s.specification_json, s.image_url,
+                       COALESCE((SELECT LEAST(999,MAX(i.on_hand_qty-i.reserved_qty))
+                         FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
                 FROM product_sku s
                 INNER JOIN product p ON p.id = s.product_id AND p.merchant_id = s.merchant_id
                 INNER JOIN sys_merchant m ON m.id = s.merchant_id AND m.status = 1
@@ -211,7 +218,8 @@ public class ProductCatalogService {
                 rs.getString("color_name"),
                 rs.getString("size_name"),
                 rs.getString("specification_json"),
-                rs.getString("image_url")
+                rs.getString("image_url"),
+                rs.getInt("available_quantity")
         ), skuId, merchantCode);
 
         if (rows.isEmpty()) {
@@ -274,7 +282,8 @@ public class ProductCatalogService {
             String colorName,
             String sizeName,
             String specificationJson,
-            String imageUrl
+            String imageUrl,
+            int availableQuantity
     ) {
     }
 
@@ -287,7 +296,8 @@ public class ProductCatalogService {
             String colorName,
             String sizeName,
             String specificationJson,
-            String imageUrl
+            String imageUrl,
+            int availableQuantity
     ) {
     }
 }
