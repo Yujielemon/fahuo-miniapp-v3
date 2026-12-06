@@ -12,6 +12,7 @@ function createOrder(data) {
   return request({
     url: '/consumer/orders',
     method: 'POST',
+    skipAuthRefresh: true,
     data
   })
 }
@@ -41,7 +42,11 @@ function aftersale(orderNo, method = 'GET', data, suffix = '') {
   return request({ url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/aftersale' + suffix, method, data })
 }
 
+function findOrderByRequest(key) {
+  return request({url:'/consumer/orders/by-request/'+encodeURIComponent(key),method:'GET',skipAuthRefresh:true})
+}
 module.exports = {
+  findOrderByRequest,
   aftersale,
   getOrderConfirmation,
   createOrder,

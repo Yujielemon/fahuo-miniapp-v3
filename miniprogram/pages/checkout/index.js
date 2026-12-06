@@ -1,122 +1,90 @@
-const { getOrderConfirmation, createOrder } = require('../../api/order')
-const { getAccessToken } = require('../../utils/request')
-
-const BLOCKING_MESSAGES = {
-  CART_EMPTY: '请先在购物车选择商品',
-  SKU_UNAVAILABLE: '存在已下架或停用的商品规格',
-  PRICE_UNAVAILABLE: '部分商品没有有效价格，请联系商家',
-  ORDER_STOCK_NOT_ENOUGH: '当前没有一个仓库能够满足全部商品库存',
-  ADDRESS_REQUIRED: '请先添加并选择收货地址',
-  SHIPPING_FEE_NOT_CONFIGURED: '商家尚未配置正式运费规则，暂不能提交订单'
-}
-
-function createIdempotencyKey() {
-  return 'mini-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 14)
-}
-
+const api=require('../../api/order')
+const {getAccessToken}=require('../../utils/request')
+const {payload}=require('../../utils/catalog')
+const {readPending,getOrCreatePending,clearPending,decorate}=require('../../utils/checkout-safety')
+const messages={CART_EMPTY:'购物车没有已选商品',SKU_UNAVAILABLE:'商品已下架或规格停用',PRICE_UNAVAILABLE:'部分商品没有有效价格',ORDER_STOCK_NOT_ENOUGH:'没有一个仓库能满足全部商品库存',ADDRESS_REQUIRED:'请选择收货地址',SHIPPING_FEE_NOT_CONFIGURED:'商家尚未配置运费'}
 Page({
-  data: {
-    loading: true,
-    submitting: false,
-    error: '',
-    confirmation: null,
-    selectedAddressId: null,
-    remark: '',
-    blockingMessages: []
-  },
-
-  onLoad(options) {
-    if (options && options.addressId) {
-      this.setData({ selectedAddressId: Number(options.addressId) })
-    }
-  },
-
-  onShow() {
-    this.loadConfirmation()
-  },
-
-  onPullDownRefresh() {
-    this.loadConfirmation().finally(() => wx.stopPullDownRefresh())
-  },
-
-  async loadConfirmation() {
-    if (!getAccessToken()) {
-      this.setData({ loading: false, error: '请先微信登录后确认订单' })
-      return
-    }
-    this.setData({ loading: true, error: '' })
-    try {
-      const response = await getOrderConfirmation(this.data.selectedAddressId)
-      if (!response || response.code !== 'SUCCESS' || !response.data) {
-        throw new Error((response && response.message) || '订单确认信息读取失败')
-      }
-      const confirmation = response.data
-      const selectedAddressId = confirmation.selectedAddress
-        ? confirmation.selectedAddress.id
-        : null
-      this.setData({
-        confirmation,
-        selectedAddressId,
-        blockingMessages: (confirmation.blockingReasons || [])
-          .map((code) => BLOCKING_MESSAGES[code] || code),
-        loading: false
-      })
-    } catch (error) {
-      this.setData({
-        loading: false,
-        error: error.message || '订单确认信息读取失败，请稍后重试'
-      })
-    }
-  },
-
-  selectAddress(event) {
-    const addressId = Number(event.currentTarget.dataset.id)
-    this._idempotencyKey = null
-    this.setData({ selectedAddressId: addressId, confirmation: null })
-    this.loadConfirmation()
-  },
-
-  manageAddresses() {
-    wx.navigateTo({ url: '/pages/address/index' })
-  },
-
-  inputRemark(event) {
-    this.setData({ remark: event.detail.value })
-  },
-
-  async submitOrder() {
-    const confirmation = this.data.confirmation
-    if (this.data.submitting) return
-    if (!confirmation || !confirmation.canCreateOrder) {
-      wx.showToast({ title: '请先处理订单确认页中的提示', icon: 'none' })
-      return
-    }
-    if (!this.data.selectedAddressId) {
-      wx.showToast({ title: '请选择收货地址', icon: 'none' })
-      return
-    }
-
-    if (!this._idempotencyKey) this._idempotencyKey = createIdempotencyKey()
-    this.setData({ submitting: true, error: '' })
-    try {
-      const response = await createOrder({
-        addressId: this.data.selectedAddressId,
-        idempotencyKey: this._idempotencyKey,
-        remark: this.data.remark
-      })
-      if (!response || response.code !== 'SUCCESS' || !response.data) {
-        throw new Error((response && response.message) || '创建订单失败')
-      }
-      this._idempotencyKey = null
-      wx.redirectTo({
-        url: '/pages/order-detail/index?orderNo=' + encodeURIComponent(response.data.orderNo)
-      })
-    } catch (error) {
-      this.setData({
-        submitting: false,
-        error: error.message || '创建订单失败，请稍后重试'
-      })
-      wx.showToast({ title: error.message || '创建订单失败', icon: 'none' })
-    }
+ data:{loading:true,submitting:false,recovering:false,error:'',notice:'',confirmation:null,selectedAddressId:null,remark:'',blockingMessages:[],pendingKey:'',pendingUnknown:false,retryReady:false,orderNo:''},
+ onLoad(o){if(o&&o.addressId)this.setData({selectedAddressId:Number(o.addressId)})},
+ onShow(){this._hidden=false;if(!this.data.submitting)this.loadConfirmation()},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1},
+ onUnload(){this.onHide()},
+ onPullDownRefresh(){this.loadConfirmation().finally(()=>wx.stopPullDownRefresh())},
+ async loadConfirmation(){
+  if(this.data.submitting||this.data.recovering)return
+  const seq=(this._seq||0)+1;this._seq=seq
+  const token=getAccessToken()
+  this.setData({loading:true,error:'',confirmation:null,retryReady:false,orderNo:'',pendingKey:'',pendingUnknown:false})
+  if(!token){this.setData({loading:false,error:'请先微信登录后确认订单'});return}
+  try{
+   let raw
+   try{raw=payload(await api.getOrderConfirmation(this.data.selectedAddressId))}
+   catch(e){
+    if(e.code!=='CUSTOMER_ADDRESS_NOT_FOUND')throw e
+    if(seq!==this._seq)return
+    this.setData({selectedAddressId:null,notice:'原收货地址已不存在，请重新选择并确认'})
+    raw=payload(await api.getOrderConfirmation(null))
+   }
+   if(seq!==this._seq)return
+   if(token!==getAccessToken())throw Error('登录状态已更新，请刷新后重新确认')
+   const c=decorate(raw)
+   if(this._owner&&this._owner!==c.checkoutOwner)this.setData({remark:'',notice:''})
+   this._owner=c.checkoutOwner;this._token=token
+   const pending=readPending(c.checkoutOwner)
+   this.setData({confirmation:c,selectedAddressId:c.selectedAddress?.id??null,blockingMessages:(c.blockingReasons||[]).map(x=>messages[x]||x),loading:false,pendingKey:pending||'',pendingUnknown:!!pending})
+   if(pending)await this.recover()
+  }catch(e){if(seq===this._seq)this.setData({loading:false,confirmation:null,error:e.message||'订单确认信息读取失败'})}
+ },
+ selectAddress(e){if(this.data.submitting||this.data.recovering||this.data.loading||this.data.orderNo)return;this.setData({selectedAddressId:Number(e.currentTarget.dataset.id)});this.loadConfirmation()},
+ manageAddresses(){if(!this.data.submitting&&!this.data.recovering&&!this.data.orderNo)wx.navigateTo({url:'/pages/address/index?select=1',events:{addressSelected:address=>{if(address&&address.id)this.setData({selectedAddressId:address.id})}}})},
+ inputRemark(e){if(!this.data.submitting&&!this.data.recovering)this.setData({remark:e.detail.value})},
+ imageError(e){const c=this.data.confirmation;if(c)this.setData({confirmation:{...c,items:c.items.map(x=>String(x.cartItemId)===String(e.currentTarget.dataset.id)?{...x,imageFailed:true}:x)}})},
+ goLogin(){wx.navigateTo({url:'/pages/account/index'})},
+ goCart(){if(!this.data.submitting&&!this.data.recovering)wx.navigateBack({delta:1})},
+ async recover(){
+  if(this.data.submitting||this.data.recovering||!this.data.pendingKey||!this._owner)return
+  const token=getAccessToken(),owner=this._owner,key=this.data.pendingKey,seq=this._seq
+  if(token!==this._token){this.setData({error:'登录状态已变化，请重新读取结算信息'});return}
+  this.setData({recovering:true,pendingUnknown:true,retryReady:false})
+  try{
+   const order=payload(await api.findOrderByRequest(key))
+   if(seq===this._seq&&token===getAccessToken())this.showOrder(order,owner,key)
+  }catch(e){if(seq===this._seq){
+    if(e.code==='ORDER_REQUEST_NOT_FOUND'&&e.statusCode===404)this.setData({retryReady:true,notice:'暂未查到原订单。如需继续，请核对当前内容后使用同一提交编号重试。'})
+    else this.setData({error:e.message||'订单查询失败，请稍后重试'})
+  }}finally{this.setData({recovering:false})}
+ },
+ showOrder(order,owner,key){
+  if(!order||typeof order.orderNo!=='string'||!order.orderNo)throw Error('订单返回信息无效')
+  this.setData({orderNo:order.orderNo,pendingUnknown:false,retryReady:false,error:'',notice:'已找到订单，不会再次提交'})
+  this._created={owner,key,orderNo:order.orderNo}
+  this.openOrder()
+ },
+ openOrder(){
+  const created=this._created;if(!created)return
+  wx.redirectTo({url:'/pages/order-detail/index?orderNo='+encodeURIComponent(created.orderNo),
+   success:()=>{try{clearPending(created.owner,created.key)}catch(_){}},
+   fail:()=>{this.setData({error:'订单已创建，请点击查看订单'})}})
+ },
+ async submitOrder(){
+  const c=this.data.confirmation
+  if(this.data.loading||this.data.submitting||this.data.recovering||this.data.orderNo||!c?.ready||(this.data.pendingUnknown&&!this.data.retryReady))return
+  const token=getAccessToken()
+  if(!token||token!==this._token){this.loadConfirmation();return}
+  let key
+  try{key=getOrCreatePending(c.checkoutOwner)}catch(e){this.setData({error:e.message||'无法保存提交编号，请重试'});return}
+  const command={addressId:c.selectedAddress.id,idempotencyKey:key,remark:this.data.remark,confirmationFingerprint:c.confirmationFingerprint}
+  this.setData({submitting:true,error:'',pendingKey:key,pendingUnknown:true,retryReady:false})
+  try{
+   const order=payload(await api.createOrder(command))
+   if(token!==getAccessToken()||this._hidden)return
+   this.showOrder(order,c.checkoutOwner,key)
+  }catch(e){
+   if(token!==getAccessToken()||this._hidden)return
+   this.setData({error:(e.message||'订单结果未确认')+'；请先查询原提交结果',confirmation:null,notice:'再次提交仍使用原编号，不会自动创建新编号'})
+  }finally{
+   this.setData({submitting:false})
+   if(!this._hidden&&token!==getAccessToken())this.loadConfirmation()
   }
+ }
 })

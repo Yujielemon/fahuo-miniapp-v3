@@ -1,48 +1,25 @@
 <view class="page">
-  <view wx:if="{{loading}}" class="state-card">正在读取收货地址…</view>
-  <view wx:if="{{error}}" class="error-text">{{error}}</view>
-
+ <view wx:if="{{loading}}" class="state-card">正在读取收货地址…</view>
+ <view wx:if="{{error}}" class="error-text">{{error}}<button size="mini" disabled="{{saving||loading}}" bindtap="loadAddresses">刷新</button></view>
+ <view wx:if="{{loginRequired}}" class="state-card"><view>请先微信登录</view><button class="add-button" bindtap="goLogin">微信登录</button></view>
+ <block wx:elif="{{!loading}}">
   <view wx:for="{{addresses}}" wx:key="id" class="address-card">
-    <view class="address-top">
-      <text class="recipient">{{item.recipientName}}</text>
-      <text class="phone">{{item.phone}}</text>
-      <text wx:if="{{item.isDefault}}" class="default-tag">默认</text>
-    </view>
-    <view class="address-detail">{{item.province}}{{item.city}}{{item.district}}{{item.detailAddress}}</view>
-    <view class="address-actions">
-      <view class="action" data-id="{{item.id}}" bindtap="editAddress">编辑</view>
-      <view wx:if="{{!item.isDefault}}" class="action" data-id="{{item.id}}" bindtap="makeDefault">设为默认</view>
-      <view class="action danger" data-id="{{item.id}}" bindtap="removeAddress">删除</view>
-    </view>
+   <view class="address-top"><text class="recipient">{{item.recipientName}}</text><text class="phone">{{item.phone}}</text><text wx:if="{{item.isDefault}}" class="default-tag">默认</text></view>
+   <view class="address-detail">{{item.province}}{{item.city}}{{item.district}}{{item.detailAddress}}</view>
+   <view class="address-actions"><button wx:if="{{selectMode}}" size="mini" class="choose-address" data-id="{{item.id}}" disabled="{{saving}}" bindtap="choose">选择此地址</button><button size="mini" class="action" data-id="{{item.id}}" disabled="{{saving}}" bindtap="editAddress">编辑</button><button wx:if="{{!item.isDefault}}" size="mini" class="action" data-id="{{item.id}}" disabled="{{saving}}" bindtap="makeDefault">设为默认</button><button size="mini" class="action danger" data-id="{{item.id}}" disabled="{{saving}}" bindtap="removeAddress">删除</button></view>
   </view>
-
-  <view wx:if="{{!loading && !addresses.length && !formVisible}}" class="state-card empty">
-    <view class="empty-title">还没有收货地址</view>
-    <view class="empty-desc">添加地址后即可继续提交订单。</view>
-  </view>
-
-  <view wx:if="{{!formVisible}}" class="add-button-wrap">
-    <button class="add-button ui-primary ui-action" bindtap="showCreateForm">＋ 新增收货地址</button>
-  </view>
-
+  <view wx:if="{{!addresses.length&&!formVisible}}" class="state-card"><view class="empty-title">还没有收货地址</view><view class="empty-desc">添加后即可继续下单</view></view>
+  <view wx:if="{{!formVisible}}" class="add-button-wrap"><button class="add-button" disabled="{{saving}}" bindtap="showCreateForm">＋ 手动新增地址</button><button class="import-button" disabled="{{saving}}" bindtap="importWechat">从微信导入地址</button></view>
   <view wx:if="{{formVisible}}" class="form-card">
-    <view class="form-title">{{editingId ? '编辑收货地址' : '新增收货地址'}}</view>
-    <input class="form-input" data-field="recipientName" value="{{form.recipientName}}" placeholder="收货人姓名" bindinput="inputField" />
-    <input class="form-input" data-field="phone" value="{{form.phone}}" type="number" placeholder="联系电话" bindinput="inputField" />
-    <view class="region-row">
-      <input class="form-input region-input" data-field="province" value="{{form.province}}" placeholder="省份" bindinput="inputField" />
-      <input class="form-input region-input" data-field="city" value="{{form.city}}" placeholder="城市" bindinput="inputField" />
-      <input class="form-input region-input" data-field="district" value="{{form.district}}" placeholder="区县" bindinput="inputField" />
-    </view>
-    <textarea class="form-textarea" data-field="detailAddress" value="{{form.detailAddress}}" placeholder="街道、门牌号等详细地址" bindinput="inputField" />
-    <input class="form-input" data-field="postalCode" value="{{form.postalCode}}" placeholder="邮政编码（选填）" bindinput="inputField" />
-    <view class="default-row">
-      <text>设为默认收货地址</text>
-      <switch checked="{{form.isDefault}}" color="#2868ad" bindchange="toggleDefault" />
-    </view>
-    <view class="form-actions">
-      <button class="cancel-button ui-quiet ui-action" disabled="{{saving}}" bindtap="cancelForm">取消</button>
-      <button class="save-button ui-primary ui-action" loading="{{saving}}" disabled="{{saving}}" bindtap="saveAddress">保存地址</button>
-    </view>
+   <view class="form-title">{{editingId?'编辑收货地址':'新增收货地址'}}</view>
+   <view class="field-label">收货人</view><input class="form-input" data-field="recipientName" maxlength="64" value="{{form.recipientName}}" disabled="{{saving}}" placeholder="姓名" bindinput="inputField"/>
+   <view class="field-label">联系电话</view><input class="form-input" data-field="phone" maxlength="24" value="{{form.phone}}" disabled="{{saving}}" type="text" placeholder="手机号或联系电话" bindinput="inputField"/>
+   <view class="field-label">所在地区</view><picker mode="region" disabled="{{saving}}" bindchange="pickRegion"><view class="region-picker">选择省 / 市 / 区县 ›</view></picker>
+   <view class="region-row"><input class="form-input region-input" data-field="province" maxlength="64" value="{{form.province}}" disabled="{{saving}}" placeholder="省份" bindinput="inputField"/><input class="form-input region-input" data-field="city" maxlength="64" value="{{form.city}}" disabled="{{saving}}" placeholder="城市" bindinput="inputField"/><input class="form-input region-input" data-field="district" maxlength="64" value="{{form.district}}" disabled="{{saving}}" placeholder="区县" bindinput="inputField"/></view>
+   <view class="field-label">详细地址</view><textarea class="form-textarea" data-field="detailAddress" maxlength="255" value="{{form.detailAddress}}" disabled="{{saving}}" placeholder="街道、门牌号等" bindinput="inputField"/>
+   <view class="field-label">邮政编码（选填）</view><input class="form-input" data-field="postalCode" maxlength="16" value="{{form.postalCode}}" disabled="{{saving}}" placeholder="邮编" bindinput="inputField"/>
+   <view class="default-row"><text>设为默认收货地址</text><switch checked="{{form.isDefault}}" disabled="{{saving}}" color="#17634E" bindchange="toggleDefault"/></view>
+   <view class="form-actions"><button class="cancel-button" disabled="{{saving}}" bindtap="cancelForm">取消</button><button class="save-button" loading="{{saving}}" disabled="{{saving}}" bindtap="saveAddress">{{selectMode?'保存并使用':'保存地址'}}</button></view>
   </view>
+ </block>
 </view>

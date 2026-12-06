@@ -44,3 +44,5 @@
 .bottom-total { min-width: 0; }
 .address-recipient, .address-text, .item-spec, .bottom-price { overflow-wrap: break-word; word-break: break-word; }
 .address-manage { min-height: 72rpx; }
+
+.notice-card{background:#EAF4EF;color:#17634E;padding:24rpx;border-radius:20rpx;margin-bottom:18rpx;font-size:26rpx;word-break:break-word}.refresh,.address-manage,.other-address{background:#EAF4EF;color:#17634E;font-size:26rpx;min-height:80rpx;line-height:1.5;padding:20rpx;margin:16rpx 0 0;white-space:normal;word-break:break-word}.other-address{color:#45544E;background:#F5F7F5;text-align:left}.subheading{font-size:24rpx;color:#5F6E67;margin-top:12rpx}.source{font-size:24rpx;color:#17634E;margin-top:8rpx}.amount-row{gap:16rpx;align-items:flex-start}.amount-row text:last-child{flex-shrink:0}.submit-button{width:280rpx;font-size:26rpx}.item-info{word-break:break-word}
