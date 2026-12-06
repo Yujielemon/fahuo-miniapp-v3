@@ -16,9 +16,8 @@ import java.util.List;
  * C: customer-specific price (SKU scope is more specific than product scope).
  * D: an explicitly supplied, active livestream activity price.
  *
- * The original A-D decision does not define the conflict policy when C and D
- * both match. In that case this service returns both candidates and deliberately
- * leaves finalPrice unresolved rather than silently inventing a precedence.
+ * When C and D both match, the confirmed Scheme E policy selects the lower
+ * price. Equal prices are attributed to both sources.
  */
 @Service
 public class SchemeEPricingService {
@@ -117,12 +116,16 @@ public class SchemeEPricingService {
         String resolutionReason = null;
 
         if (customerPrice != null && livePrice != null) {
-            if (customerPrice.price().compareTo(livePrice.price()) == 0) {
+            int comparison = customerPrice.price().compareTo(livePrice.price());
+            if (comparison < 0) {
+                finalPrice = customerPrice.price();
+                priceSource = "CUSTOMER_SPECIAL";
+            } else if (comparison > 0) {
+                finalPrice = livePrice.price();
+                priceSource = "LIVESTREAM_ACTIVITY";
+            } else {
                 finalPrice = customerPrice.price();
                 priceSource = "CUSTOMER_AND_LIVESTREAM";
-            } else {
-                resolutionRequired = true;
-                resolutionReason = "CUSTOMER_VS_LIVESTREAM_POLICY_REQUIRED";
             }
         } else if (customerPrice != null) {
             finalPrice = customerPrice.price();
