@@ -49,6 +49,24 @@ const router = createRouter({
           component: () => import('../views/price-center/index.vue'),
           meta: { title: '商品价格中心', permission: 'PRICE_READ' },
         },
+        {
+          path: 'customer-prices',
+          name: 'customer-prices',
+          component: () => import('../views/customer-prices/index.vue'),
+          meta: { title: '客户专属价格', permission: 'PRICE_READ' },
+        },
+        {
+          path: 'livestream-prices',
+          name: 'livestream-prices',
+          component: () => import('../views/livestream-prices/index.vue'),
+          meta: { title: '直播活动价格', permission: 'PRICE_READ' },
+        },
+        {
+          path: 'price-quote',
+          name: 'price-quote',
+          component: () => import('../views/price-quote/index.vue'),
+          meta: { title: '价格试算', permission: 'PRICE_QUOTE' },
+        },
       ],
     },
 
