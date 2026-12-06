@@ -31,6 +31,8 @@ public class AdminLogisticsController {
     @GetMapping("/prints") public ApiResponse<AdminLogisticsService.Page<AdminLogisticsService.PrintJob>> jobs(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String mode,@RequestParam(required=false) String status,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.jobs(p.merchantId(),mode,status,page,pageSize));}
     @PostMapping("/prints") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_PRINT')")
     public ApiResponse<AdminLogisticsService.PrintJob> enqueue(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminLogisticsService.PrintCommand c){return ApiResponse.success(s.enqueue(p.merchantId(),p.staffId(),c));}
+    @PostMapping("/prints/{id}/cancel") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_PRINT')")
+    public ApiResponse<AdminLogisticsService.PrintJob> cancelQueued(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Note c){return ApiResponse.success(s.cancelQueued(p.merchantId(),id,p.staffId(),c.note()));}
     @PostMapping("/prints/{id}/claim") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_PRINT') and hasAuthority('ORDER_ADDRESS_READ')")
     public ApiResponse<AdminLogisticsService.PrintJob> claim(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.claim(p.merchantId(),id,p.staffId(),"LOCAL"));}
     @GetMapping("/prints/{id}/pdf") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_PRINT') and hasAuthority('ORDER_ADDRESS_READ')")

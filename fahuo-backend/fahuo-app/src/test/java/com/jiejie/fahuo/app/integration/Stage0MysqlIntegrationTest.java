@@ -1489,11 +1489,19 @@ class Stage0MysqlIntegrationTest {
         assertEquals(job.id(),logistics.enqueue(merchantId,actor,print).id());
         assertThrows(BusinessException.class,()->logistics.claim(merchantId,job.id(),actor,"CLOUD"));
         assertThrows(BusinessException.class,()->logistics.pdf(merchantId,job.id(),actor,"LOCAL"));
+        assertThrows(BusinessException.class,()->shipping.ship(merchantId,normal.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789")));
         logistics.claim(merchantId,job.id(),actor,"LOCAL");
+        assertThrows(BusinessException.class,()->logistics.pdf(merchantId,job.id(),actor+1,"LOCAL"));
         assertArrayEquals(fixture,logistics.pdf(merchantId,job.id(),actor,"LOCAL"));
         assertThrows(BusinessException.class,()->logistics.claim(merchantId,job.id(),actor,"LOCAL"));
         assertThrows(BusinessException.class,()->logistics.voidExternal(merchantId,waybill.id(),actor,"作废"));
         assertEquals("SUBMITTED",logistics.finish(merchantId,job.id(),actor,"LOCAL",new com.jiejie.fahuo.app.service.AdminLogisticsService.Finish("SUBMITTED","已提交打印")).status());
+        var cloud=logistics.enqueue(merchantId,actor,new com.jiejie.fahuo.app.service.AdminLogisticsService.PrintCommand(waybill.id(),"CLOUD","print-test-key-0002","云打印测试"));
+        logistics.claim(merchantId,cloud.id(),actor,"CLOUD");
+        assertArrayEquals(fixture,logistics.pdf(merchantId,cloud.id(),actor,"CLOUD"));
+        assertEquals("UNKNOWN",logistics.finish(merchantId,cloud.id(),actor,"CLOUD",new com.jiejie.fahuo.app.service.AdminLogisticsService.Finish("UNKNOWN","需核实纸质输出")).status());
+        var queued=logistics.enqueue(merchantId,actor,new com.jiejie.fahuo.app.service.AdminLogisticsService.PrintCommand(waybill.id(),"CLOUD","print-test-key-0003","人工核实后重打测试"));
+        assertEquals("CANCELLED",logistics.cancelQueued(merchantId,queued.id(),actor,"不再重打").status());
         var result=shipping.batch(merchantId,actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.BatchItem(normal.orderNo(),"SF","SF123456789"),new com.jiejie.fahuo.app.service.AdminShippingService.BatchItem("missing","SF","SF987654321")));
         assertTrue(result.get(0).success());assertFalse(result.get(1).success());
         var shipped=shipping.ship(merchantId,normal.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789"));
@@ -1519,7 +1527,25 @@ class Stage0MysqlIntegrationTest {
         assertEquals("PACKED",shipping.detail(merchantId,next.orderNo()).order().taskStatus());
         assertEquals("UNFULFILLED",orders.getOrder(principal,next.orderNo()).fulfillmentStatus());
         assertNull(orders.getOrder(principal,next.orderNo()).shipment());
+        var wxBill=logistics.register(merchantId,actor,new com.jiejie.fahuo.app.service.AdminLogisticsService.Register(next.orderNo(),"WECHAT","wx-order-test","SF","SF987654321"));
         assertEquals("SHIPPED",shipping.ship(merchantId,next.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF987654321")).taskStatus());
+        var trackGateway=new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway(){
+            public boolean enabled(){return true;}
+            public java.util.List<Track> path(String no,String openid,String carrier,String tracking){
+                assertEquals("wx-order-test",no);assertEquals("payment-test-openid",openid);assertEquals("SF",carrier);assertEquals("SF987654321",tracking);
+                return java.util.List.of(new Track(1700000000L,100001,"已揽收"));
+            }
+        };
+        assertEquals("SUCCESS",logistics.sync(merchantId,wxBill.id(),actor,trackGateway,"payment-test").syncStatus());
+        assertEquals("已揽收",orders.getOrder(principal,next.orderNo()).shipment().tracks().get(0).description());
+        assertThrows(BusinessException.class,()->logistics.sync(merchantId,wxBill.id(),actor,trackGateway,"payment-test"));
+        jdbc.update("UPDATE logistics_waybill SET sync_at=DATE_SUB(NOW(3),INTERVAL 2 MINUTE) WHERE id=?",wxBill.id());
+        var failedGateway=new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway(){
+            public boolean enabled(){return true;}
+            public java.util.List<Track> path(String no,String openid,String carrier,String tracking){throw new IllegalStateException("test failure");}
+        };
+        assertEquals("FAILED",logistics.sync(merchantId,wxBill.id(),actor,failedGateway,"payment-test").syncStatus());
+        assertEquals(1,orders.getOrder(principal,next.orderNo()).shipment().tracks().size());
         assertEquals(6L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
     }
 

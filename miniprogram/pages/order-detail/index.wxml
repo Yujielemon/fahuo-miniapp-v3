@@ -18,7 +18,7 @@
       <view>商家确认发货：{{order.shipment.shippedAt}}</view>
       <button size="mini" bindtap="copyTracking">复制物流单号</button>
       <view wx:if="{{order.shipment.trackAt}}" class="payment-hint">物流轨迹更新时间：{{order.shipment.trackAt}}</view>
-      <view wx:for="{{order.shipment.tracks}}" wx:key="index" class="payment-hint">{{item.description}}</view>
+      <view wx:for="{{order.shipment.tracks}}" wx:key="key" class="payment-hint">{{item.displayTime}}　{{item.description}}</view>
       <view wx:if="{{!order.shipment.tracks.length}}" class="payment-hint">暂无已同步轨迹。发货登记不代表快递已揽收。</view>
     </view>
 

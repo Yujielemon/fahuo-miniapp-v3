@@ -56,6 +56,12 @@ Page({
       if (!response || response.code !== 'SUCCESS' || !response.data) {
         throw new Error((response && response.message) || '读取订单失败')
       }
+      const shipment = response.data.shipment
+      if (shipment && Array.isArray(shipment.tracks)) {
+        shipment.tracks = shipment.tracks.map((track, index) => ({
+          ...track, key: index, displayTime: new Date(track.time * 1000 + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ')
+        }))
+      }
       this.setData({
         order: response.data,
         statusLabel: STATUS_LABELS[response.data.orderStatus] || response.data.orderStatus,

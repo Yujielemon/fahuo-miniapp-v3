@@ -33,7 +33,7 @@ function sync(row:Waybill){void run(async()=>{const r=await post<Waybill>('/wayb
 function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMessageBox.prompt('填写打印或补打原因；请先核实旧打印结果。','申请'+(kind==='LOCAL'?'本地':'云端')+'打印',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写原因'});await post<Job>('/prints',{waybillId:row.id,mode:kind,requestKey:crypto.randomUUID(),reason:r.value});tab.value='prints';mode.value=kind;status.value='';page.value=1;ElMessage.success('任务已入队，尚未打印')})}
 function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/claim');ElMessage.success('领取成功，可下载面单')})}
 function download(row:Job){void run(async()=>{const r=await http.get<Blob>(base+'/prints/'+row.id+'/pdf',{responseType:'blob'});if(!String(r.headers['content-type']).includes('application/octet-stream'))throw new Error('面单下载失败');const u=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=u;a.download='waybill-'+row.id+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);ElMessage.info('请使用可信PDF阅读器选择本地打印机，打印后记录结果')})}
-function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}
+function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});if(result==='CANCELLED')await post<Job>('/prints/'+row.id+'/cancel',{note:r.value});else await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}
 onMounted(load)
 </script>
 <template>
@@ -64,7 +64,7 @@ onMounted(load)
           <el-button v-if="row.status==='QUEUED'&&auth.hasPermission('ORDER_ADDRESS_READ')" link :disabled="busy" @click="claim(row)">领取</el-button>
           <el-button v-if="row.status==='QUEUED'" link :disabled="busy" @click="finish(row,'CANCELLED')">取消</el-button>
           <template v-if="row.status==='CLAIMED'"><el-button v-if="auth.hasPermission('ORDER_ADDRESS_READ')" link :disabled="busy" @click="download(row)">下载面单</el-button><el-button link :disabled="busy" @click="finish(row,'SUBMITTED')">已提交打印</el-button><el-button link :disabled="busy" @click="finish(row,'UNKNOWN')">结果未知</el-button></template>
-        </template><span v-else-if="row.mode==='CLOUD'">由授权代理处理</span>
+        </template><template v-else-if="row.mode==='CLOUD'"><span>由授权代理处理</span><el-button v-if="row.status==='QUEUED'&&auth.hasPermission('LOGISTICS_PRINT')" link :disabled="busy" @click="finish(row,'CANCELLED')">取消</el-button></template>
       </template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total,prev,pager,next" @current-change="load"/>

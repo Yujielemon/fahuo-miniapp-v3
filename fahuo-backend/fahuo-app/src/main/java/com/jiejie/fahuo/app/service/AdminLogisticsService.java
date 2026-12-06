@@ -58,8 +58,8 @@ public class AdminLogisticsService {
                 bad("LOGISTICS_ACTIVE_EXISTS","已有有效运单，须核实外部取消后作废");
             }
             // Prevent a pre-shipment registration from claiming a tracking number already shipped elsewhere.
-            Long used=jdbc.queryForObject("SELECT COUNT(*) FROM shipping_task WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND id<>?",Long.class,m,c.carrierCode(),tracking,t.id());
-            if(used!=null&&used>0)bad("LOGISTICS_DUPLICATE","物流单号已使用");
+            var used=jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND id<>? FOR UPDATE",(r,n)->r.getLong(1),m,c.carrierCode(),tracking,t.id());
+            if(!used.isEmpty())bad("LOGISTICS_DUPLICATE","物流单号已使用");
             jdbc.update("INSERT INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,?,?,?,?,?)",m,t.id(),c.provider(),c.providerOrderNo(),c.carrierCode(),tracking,actor);
             long id=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
             log(m,actor,"REGISTER",id);
@@ -207,6 +207,10 @@ public class AdminLogisticsService {
         });
     }
     private record SyncInput(String providerNo,String openid,String carrier,String tracking){}
+    public PrintJob cancelQueued(long m,long id,long actor,String note){
+        PrintJob j=job(m,id,false);
+        return finish(m,id,actor,j.mode(),new Finish("CANCELLED",note));
+    }
     private PrintJob job(long m,long id,boolean lock){PrintJob j=jdbc.query(JOB+" WHERE merchant_id=? AND id=?"+(lock?" FOR UPDATE":""),r->r.next()?mapJob(r):null,m,id);if(j==null)missing();return j;}
     private void page(int p,int s){if(p<1||p>100000||s<1||s>100)bad("LOGISTICS_PAGE","分页参数无效");}
     private String note(String s){if(s==null||s.isBlank()||s.length()>255)bad("LOGISTICS_NOTE","请填写1至255字处理说明");return s.trim();}
