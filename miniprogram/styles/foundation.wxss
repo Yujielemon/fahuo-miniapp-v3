@@ -1,0 +1,13 @@
+/* Stage 7.1 shared native WXSS foundation. */
+page { min-height: 100%; background: #F5F7F5; color: #202B28; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 28rpx; line-height: 1.5; box-sizing: border-box; }
+view, text, button, input, textarea, image, swiper, picker, scroll-view { box-sizing: border-box; }
+button { font-family: inherit; font-weight: 600; }
+button::after { border: none; }
+button[disabled] { opacity: .55; }
+.ui-action { min-height: 88rpx; border-radius: 16rpx; }
+.ui-primary { color: #FFFFFF; background: #17634E; }
+.ui-secondary { color: #17634E; background: #FFFFFF; border: 2rpx solid #17634E; }
+.ui-quiet { color: #45544E; background: #EFF3F0; }
+.ui-field { min-height: 88rpx; border: 2rpx solid #DCE5DF; border-radius: 12rpx; color: #202B28; background: #FFFFFF; }
+.ui-money { font-weight: 700; font-variant-numeric: tabular-nums; color: #B83E2D; }
+.ui-wrap { overflow-wrap: break-word; word-break: break-word; }
