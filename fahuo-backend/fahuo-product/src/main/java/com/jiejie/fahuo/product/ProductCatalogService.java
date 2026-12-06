@@ -10,8 +10,8 @@ import java.util.List;
 /**
  * 消费者商品目录查询服务。
  *
- * 本阶段只提供已上架商品、启用规格及图片信息。
- * 成交价格和实时库存必须由后续价格中心、库存服务在报价/下单时统一计算。
+ * 本服务只提供已上架商品、启用规格及图片信息。
+ * 成交价格通过 ConsumerPriceQuoteService 统一试算；实时库存仍由库存服务在报价/下单时校验。
  */
 @Service
 public class ProductCatalogService {
