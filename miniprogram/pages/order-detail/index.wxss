@@ -1,0 +1,19 @@
+.page { min-height: 100vh; padding: 22rpx 24rpx 50rpx; }
+.state-card, .status-card, .section-card { margin-bottom: 18rpx; padding: 26rpx; border-radius: 16rpx; background: #fff; }
+.state-card { color: #8792a2; text-align: center; }
+.state-card.error { color: #b85b50; }
+.status-title { color: #2868ad; font-size: 32rpx; font-weight: 700; }
+.order-no, .deadline { margin-top: 12rpx; color: #8792a2; font-size: 21rpx; }
+.payment-hint { margin-top: 18rpx; color: #a45d54; font-size: 22rpx; line-height: 1.6; }
+.section-title { margin-bottom: 18rpx; color: #2d3b50; font-size: 27rpx; font-weight: 700; }
+.recipient { color: #34445a; font-size: 24rpx; font-weight: 700; }
+.address { margin-top: 10rpx; color: #65748a; font-size: 22rpx; line-height: 1.7; }
+.order-item { padding: 16rpx 0; border-top: 1rpx solid #edf0f4; }
+.item-name { color: #2d3b50; font-size: 24rpx; font-weight: 700; }
+.item-code, .item-spec { margin-top: 8rpx; color: #8792a2; font-size: 21rpx; }
+.item-bottom { display: flex; justify-content: space-between; margin-top: 12rpx; color: #65748a; font-size: 22rpx; }
+.line-amount { color: #d64a3a; font-weight: 700; }
+.amount-row { display: flex; justify-content: space-between; padding: 12rpx 0; color: #65748a; font-size: 23rpx; }
+.amount-row.payable { border-top: 1rpx solid #edf0f4; padding-top: 18rpx; color: #2d3b50; font-size: 26rpx; font-weight: 700; }
+.amount-row.payable text:last-child { color: #d64a3a; }
+.cart-button { margin-top: 22rpx; color: #fff; background: #2868ad; font-size: 26rpx; }
