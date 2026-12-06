@@ -958,7 +958,8 @@ class Stage0MysqlIntegrationTest {
 
         jdbc.update("""
                 UPDATE sales_order
-                SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
+                SET created_at=DATE_SUB(NOW(3), INTERVAL 16 MINUTE),
+                    payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
                 WHERE merchant_id=? AND id=?
                 """, merchantId, order.orderId());
         Integer firstExpiryBatch = transaction.execute(status -> orders.closeExpiredOrders());
