@@ -459,39 +459,54 @@
 
 必须同时按当前 ConsumerPrincipal 的 merchantId 和 customerId 查询，禁止跨客户访问。地址及商品均从订单快照读取，不依赖客户后续修改的地址簿或商品主数据。
 
-### 6.4 微信预支付
+### 6.4 微信预支付与状态查询（V12 已实现）
 
-`POST /api/v1/payments/wechat/prepay`
+**发起或恢复微信支付：**
 
-请求：order_no、幂等键。  
-返回：payment_no 及小程序调起微信支付所需的服务端生成参数。
+`POST /api/v1/consumer/orders/{orderNo}/payments/wechat`
 
-不得向客户端返回商户私钥、API 密钥或其他服务端敏感凭证。
+- 要求消费者 Bearer Token。
+- 请求不接收金额、OpenID、商户号、prepay_id 或渠道订单号。
+- 后端从 ConsumerPrincipal 确定客户，从订单表读取 payable_amount 和 payment_deadline_at，从 customer 表读取 wx_openid。
+- 通过微信支付 API v3 JSAPI 下单，生成服务端 out_trade_no（32位UUID），返回 `timeStamp`、`nonceStr`、`package`、`signType`、`paySign`。
+- 同一订单重复请求时复用当前有效 prepay 参数；未知请求结果先向微信查单/关单，再决定是否创建新的支付尝试。
+- 订单必须处于 PENDING_PAYMENT / UNPAID，且未超过15分钟付款截止时间；金额必须大于0。
 
-### 6.5 微信支付回调
+**查询支付状态：**
 
-`POST /api/v1/webhooks/wechat/payments`
+`GET /api/v1/consumer/orders/{orderNo}/payment-status`
 
-处理要求：
+- 要求消费者 Bearer Token，并按当前 merchantId/customerId 校验订单归属。
+- 服务端优先读取本地支付状态；存在有效支付尝试时可主动向微信查单并同步成功结果。
+- 小程序 `wx.requestPayment` 的 success/fail 回调均不能直接改变订单支付状态，最终以服务端查单或微信支付异步通知为准。
 
-1. 验证微信支付通知签名及证书/密钥配置。
-2. 校验商户号、订单号、支付金额及币种。
-3. 检查支付单和订单当前状态。
-4. 以幂等方式记录渠道交易号。
-5. 更新支付及订单状态。
-6. 对重复通知返回符合微信协议要求的成功响应。
-7. 记录失败原因并支持安全重试。
+### 6.5 微信支付异步通知（V12 已实现）
 
-该回调地址属于服务端 webhook，不是消费者端调用接口。
+`POST /api/v1/payments/wechat/notify`
+
+该地址是公网 HTTPS 服务端 webhook，不要求消费者登录。服务端使用微信支付官方 Java SDK 处理原始请求体和通知头，完成平台证书验签及 AES-256-GCM 通知资源解密。
+
+入账前必须校验：
+1. 交易状态为 SUCCESS。
+2. 商户号、AppID 与服务端配置一致。
+3. out_trade_no 能关联本地支付尝试。
+4. 通知金额与支付尝试金额完全一致，币种为 CNY。
+5. 付款 OpenID 与该订单所属客户绑定的 wx_openid 一致。
+6. 支付成功时间与订单15分钟付款期限相符。
+
+正常成功时，在一个数据库事务内将预占库存转为实物库存扣减，写入 DEDUCT 库存流水，订单更新为 PAID / PAID。重复通知通过支付交易号及支付状态幂等处理。
+
+如果微信已收款但订单已关闭、支付成功时间超期或库存预占状态异常，订单进入 PAYMENT_REVIEW 并记录原因，不伪造库存扣减；后续需人工核实及退款处理。
 
 ## 7. 订单超时与库存接口协作
 
 - 订单创建时设置 payment_deadline_at = created_at + 15 分钟；当前服务端通过定时任务每30秒扫描一次到期订单。
 - 超时任务扫描待付款且已到期订单。
 - 关闭操作必须进行状态条件判断，防止已付款订单被关闭。
-- 关闭成功后释放库存预占并记录库存流水；订单状态更新、预占数量回退和 RELEASE 流水写入处于同一事务。
-- 支付成功回调与关闭任务竞争时必须有明确的原子状态迁移方案。
-- 当前实现使用数据库条件更新、`FOR UPDATE SKIP LOCKED` 与 Spring 定时任务；支付接入后必须让支付成功与超时关闭竞争同一订单行锁，并校验支付截止时间。
+- 有微信支付尝试时，超时任务先查微信支付状态；NOTPAY 时调用微信关单，确认远端已不能支付后才关闭本地订单并释放预占库存。
+- 微信状态为 SUCCESS 时先完成支付结算；USERPAYING、ACCEPT 或网络结果不确定时暂不释放库存。
+- 没有微信支付尝试的订单可以直接按本地15分钟超时规则关闭。
+- 支付回调、主动查单和超时任务按订单行锁与支付记录锁顺序处理；正常支付成功时库存预占转为实物扣减。
 
 ## 8. 建议错误码
 
@@ -512,6 +527,8 @@
 | CUSTOMER_ADDRESS_NOT_FOUND | 收货地址不存在或不属于当前消费者 |
 | PAYMENT_AMOUNT_MISMATCH | 支付金额不匹配 |
 | PAYMENT_CALLBACK_INVALID | 支付回调验证失败 |
+| PAYMENT_REVIEW | 微信已收款，但订单状态/库存需要人工核实 |
+| WECHAT_PAY_NOT_CONFIGURED | 微信支付商户参数尚未配置 |
 | IDEMPOTENCY_CONFLICT | 幂等键冲突 |
 | VALIDATION_ERROR | 参数校验失败 |
 | INTERNAL_ERROR | 服务端内部错误 |
