@@ -1,0 +1,78 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="state-card">正在读取购物车…</view>
+
+  <view wx:elif="{{loginRequired}}" class="state-card">
+    <view class="state-title">登录后查看购物车</view>
+    <view class="state-desc">购物车与微信客户身份绑定，登录后可在不同设备间同步。</view>
+    <button class="primary-button" bindtap="goLogin">微信登录</button>
+  </view>
+
+  <view wx:elif="{{error && !cart}}" class="state-card">
+    <view class="state-title">购物车暂时无法打开</view>
+    <view class="state-desc">{{error}}</view>
+    <button class="primary-button" bindtap="loadCart">重新加载</button>
+  </view>
+
+  <block wx:elif="{{cart}}">
+    <view wx:if="{{cart.itemCount}}" class="toolbar">
+      <view class="select-all" bindtap="toggleAllSelection">
+        <view class="{{allSelected ? 'check checked' : 'check'}}">{{allSelected ? '✓' : ''}}</view>
+        <text>全选（{{cart.itemCount}}种商品）</text>
+      </view>
+      <view class="clear-action" bindtap="confirmClearCart">清空</view>
+    </view>
+
+    <view wx:if="{{!cart.itemCount}}" class="state-card empty-card">
+      <view class="empty-icon">🛒</view>
+      <view class="state-title">购物车还是空的</view>
+      <view class="state-desc">去商品列表挑选喜欢的商品吧。</view>
+      <button class="primary-button" bindtap="goSearch">去选商品</button>
+    </view>
+
+    <block wx:else>
+      <view wx:for="{{cart.items}}" wx:key="itemId" class="cart-item">
+        <view class="item-select" data-id="{{item.itemId}}" data-selected="{{!item.selected}}" bindtap="toggleItemSelection">
+          <view class="{{item.selected ? 'check checked' : 'check'}}">{{item.selected ? '✓' : ''}}</view>
+        </view>
+
+        <image wx:if="{{item.imageUrl}}" class="item-image" src="{{item.imageUrl}}" mode="aspectFill" />
+        <view wx:else class="item-image image-placeholder">商品</view>
+
+        <view class="item-main">
+          <view class="item-name">{{item.productName}}</view>
+          <view class="item-code">{{item.styleCode}} · {{item.skuCode}}</view>
+          <view wx:if="{{item.colorName || item.sizeName}}" class="item-spec">
+            {{item.colorName}} {{item.sizeName}}
+          </view>
+
+          <view wx:if="{{item.priceAvailable}}" class="item-price-row">
+            <text class="item-price">¥{{item.unitPrice}}</text>
+            <text class="item-subtotal">小计 ¥{{item.lineAmount}}</text>
+          </view>
+          <view wx:else class="item-unavailable">价格暂不可用：{{item.unavailableReason}}</view>
+
+          <view class="item-bottom">
+            <view class="quantity-control">
+              <button data-id="{{item.itemId}}" data-delta="-1" disabled="{{mutating || item.quantity <= 1}}" bindtap="changeQuantity">−</button>
+              <text>{{item.quantity}}</text>
+              <button data-id="{{item.itemId}}" data-delta="1" disabled="{{mutating || item.quantity >= 999}}" bindtap="changeQuantity">＋</button>
+            </view>
+            <view class="remove-action" data-id="{{item.itemId}}" bindtap="removeItem">删除</view>
+          </view>
+        </view>
+      </view>
+
+      <view wx:if="{{error}}" class="inline-error">{{error}}</view>
+      <view class="cart-note">购物车价格为服务器实时试算结果，不代表库存锁定。提交订单时将再次核价并校验库存。</view>
+
+      <view class="bottom-bar">
+        <view class="total-area">
+          <view class="total-label">已选 {{cart.selectedItemCount}} 种 · {{cart.selectedQuantity}} 件</view>
+          <view wx:if="{{cart.selectedPriceAvailable}}" class="total-price">合计：¥{{cart.selectedAmount}}</view>
+          <view wx:else class="total-unavailable">部分商品价格暂不可用</view>
+        </view>
+        <button class="checkout-button" loading="{{mutating}}" disabled="{{mutating || !cart.selectedItemCount || !cart.selectedPriceAvailable}}" bindtap="checkout">确认购买</button>
+      </view>
+    </block>
+  </block>
+</view>
