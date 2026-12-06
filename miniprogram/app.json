@@ -3,7 +3,8 @@
     "pages/index/index",
     "pages/search/index",
     "pages/product/index",
-    "pages/account/index"
+    "pages/account/index",
+    "pages/cart/index"
   ],
   "window": {
     "navigationBarTitleText": "发货小程序",
