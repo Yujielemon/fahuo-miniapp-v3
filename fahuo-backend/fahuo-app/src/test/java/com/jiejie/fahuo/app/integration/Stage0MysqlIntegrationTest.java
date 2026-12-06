@@ -2,6 +2,7 @@ package com.jiejie.fahuo.app.integration;
 
 import com.jiejie.fahuo.app.bootstrap.AuthBootstrapRunner;
 import com.jiejie.fahuo.app.service.WechatConsumerAuthService;
+import com.jiejie.fahuo.app.service.ConsumerCartService;
 import com.jiejie.fahuo.app.wechat.WechatCodeSessionClient;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
@@ -51,7 +52,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(9, jdbc.queryForObject(
+        assertEquals(10, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
@@ -690,6 +691,124 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM customer_refresh_token
                 WHERE customer_id=? AND token_hash=?
                 """, Integer.class, customerId, refreshed.refreshToken()));
+    }
+
+    @Test
+    void consumerCartPersistsItemsMergesBySkuAndActivityAndRequotesSchemeEPrices() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('cart-test','购物车测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='cart-test'", Long.class);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'cart-test-openid', '购物车测试客户', 1)
+                """, merchantId);
+        Long customerId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='cart-test-openid'",
+                Long.class, merchantId);
+        ConsumerPrincipal principal = new ConsumerPrincipal(customerId, merchantId, "购物车测试客户");
+
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'CART-STYLE', '购物车测试商品', 1, 0, 100.00)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='CART-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku
+                    (merchant_id,product_id,sku_code,color_name,size_name,status,base_price)
+                VALUES(?, ?, 'CART-SKU', '黑色', 'XL', 1, 110.00)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='CART-SKU'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO customer_product_price
+                    (merchant_id,customer_id,product_id,sku_id,price,status)
+                VALUES (?, ?, ?, ?, 79.00, 1)
+                """, merchantId, customerId, productId, skuId);
+
+        jdbc.update("""
+                INSERT INTO livestream_price_activity
+                    (merchant_id,activity_code,activity_name,starts_at,ends_at,status)
+                VALUES (?, 'CART-LIVE', '购物车直播活动',
+                        DATE_SUB(NOW(3), INTERVAL 1 HOUR),
+                        DATE_ADD(NOW(3), INTERVAL 1 HOUR), 1)
+                """, merchantId);
+        Long activityId = jdbc.queryForObject(
+                "SELECT id FROM livestream_price_activity WHERE merchant_id=? AND activity_code='CART-LIVE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO livestream_price_activity_item
+                    (merchant_id,activity_id,product_id,sku_id,activity_price)
+                VALUES (?, ?, ?, ?, 65.00)
+                """, merchantId, activityId, productId, skuId);
+
+        ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
+                jdbc, new SchemeEPricingService(jdbc), "cart-test");
+        ConsumerCartService carts = new ConsumerCartService(jdbc, quotes, "cart-test");
+
+        var firstAdd = carts.addItem(principal, skuId, 2, null);
+        assertEquals(1, firstAdd.itemCount());
+        assertEquals(2, firstAdd.totalQuantity());
+        assertEquals(new BigDecimal("79.00"), firstAdd.items().get(0).unitPrice());
+        assertEquals(new BigDecimal("158.00"), firstAdd.selectedAmount());
+
+        var mergedAdd = carts.addItem(principal, skuId, 1, null);
+        assertEquals(1, mergedAdd.itemCount());
+        assertEquals(3, mergedAdd.items().get(0).quantity());
+        assertEquals(new BigDecimal("237.00"), mergedAdd.selectedAmount());
+
+        // The same SKU under a different live activity context is a separate cart line.
+        var liveAdd = carts.addItem(principal, skuId, 1, activityId);
+        assertEquals(2, liveAdd.itemCount());
+        assertEquals(4, liveAdd.totalQuantity());
+        var liveLine = liveAdd.items().stream()
+                .filter(item -> activityId.equals(item.livestreamActivityId()))
+                .findFirst().orElseThrow();
+        assertEquals(new BigDecimal("65.00"), liveLine.unitPrice());
+        assertEquals("LIVESTREAM_ACTIVITY", liveLine.priceSource());
+        assertEquals(new BigDecimal("302.00"), liveAdd.selectedAmount());
+
+        long normalItemId = liveAdd.items().stream()
+                .filter(item -> item.livestreamActivityId() == null)
+                .findFirst().orElseThrow().itemId();
+        var quantityUpdated = carts.setQuantity(principal, normalItemId, 5);
+        assertEquals(6, quantityUpdated.selectedQuantity());
+        assertEquals(new BigDecimal("460.00"), quantityUpdated.selectedAmount());
+
+        var oneDeselected = carts.setItemSelected(principal, normalItemId, false);
+        assertEquals(1, oneDeselected.selectedItemCount());
+        assertEquals(new BigDecimal("65.00"), oneDeselected.selectedAmount());
+
+        var allDeselected = carts.setAllSelected(principal, false);
+        assertEquals(0, allDeselected.selectedItemCount());
+        assertEquals(new BigDecimal("0.00"), allDeselected.selectedAmount());
+
+        var allSelected = carts.setAllSelected(principal, true);
+        assertEquals(2, allSelected.selectedItemCount());
+        assertEquals(new BigDecimal("460.00"), allSelected.selectedAmount());
+
+        assertThrows(BusinessException.class,
+                () -> carts.addItem(principal, skuId, 1000, null));
+        assertThrows(BusinessException.class,
+                () -> carts.addItem(principal, skuId, 999, null));
+        assertEquals(5, carts.getCart(principal).items().stream()
+                .filter(item -> item.itemId() == normalItemId)
+                .findFirst().orElseThrow().quantity());
+
+        var afterRemove = carts.removeItem(principal, liveLine.itemId());
+        assertEquals(1, afterRemove.itemCount());
+        assertEquals(new BigDecimal("395.00"), afterRemove.selectedAmount());
+
+        var cleared = carts.clear(principal);
+        assertEquals(0, cleared.itemCount());
+        assertEquals(0, cleared.totalQuantity());
+        assertEquals(new BigDecimal("0.00"), cleared.selectedAmount());
     }
 
     @Test
