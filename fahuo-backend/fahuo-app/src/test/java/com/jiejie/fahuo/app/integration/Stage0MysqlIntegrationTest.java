@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(22, jdbc.queryForObject(
+        assertEquals(23, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1615,6 +1615,65 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0,svc.saveWarehouse(m,empty.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("C","空仓",null,0,false,2)).status());
         assertEquals(0L,svc.stocks(m+1,null,null,false,1,20).total());
         assertThrows(BusinessException.class,()->svc.review(m+1,transfer.id(),reviewer,true,"越权"));
+    }
+
+    @Test
+    void purchaseReceiptAndReturnAreApprovedExactlyOnce(){
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('purchase-test','采购测试')");
+        long m=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='purchase-test'",Long.class);
+        for(String name:java.util.List.of("purchase-submit","purchase-review"))jdbc.update("""
+            INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+            VALUES(?,?,'test-only-hash',?,1,0,NOW(3))
+            """,m,name,name);
+        long actor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='purchase-submit'",Long.class,m);
+        long reviewer=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='purchase-review'",Long.class,m);
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price) VALUES(?,'P-STYLE','采购商品',1,0,50.00)",m);
+        long product=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='P-STYLE'",Long.class,m);
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,status) VALUES(?,?,'P-SKU',1)",m,product);
+        long sku=jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='P-SKU'",Long.class,m);
+        var tm=new DataSourceTransactionManager(jdbc.getDataSource());
+        var logs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
+        var wh=new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,tm,logs);
+        var purchase=new com.jiejie.fahuo.app.service.AdminPurchaseService(jdbc,tm,wh,logs);
+        var warehouse=wh.saveWarehouse(m,null,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("PO","采购仓",null,1,true,0));
+        var supplier=purchase.saveSupplier(m,null,actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.SupplierCommand("SUP","测试供货商","联系人","13800138000",null,null,1));
+        assertEquals("****8000",supplier.maskedPhone());
+        assertEquals("13800138000",purchase.contact(m,supplier.id(),actor).phone());
+        var command=new com.jiejie.fahuo.app.service.AdminPurchaseService.Create("purchase-key-0001",supplier.id(),warehouse.id(),null,java.util.List.of(new com.jiejie.fahuo.app.service.AdminPurchaseService.Line(sku,10L,new BigDecimal("20.00"))));
+        var order=purchase.create(m,actor,command);
+        assertEquals(order.id(),purchase.create(m,actor,command).id());
+        assertEquals(new BigDecimal("200.00"),order.orderedAmount());
+        assertThrows(BusinessException.class,()->purchase.reviewOrder(m,order.id(),actor,true,"自审"));
+        assertThrows(BusinessException.class,()->wh.saveWarehouse(m,warehouse.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("PO","采购仓",null,0,false,0)));
+        purchase.reviewOrder(m,order.id(),reviewer,true,"确认采购");
+        var item=purchase.detail(m,order.id()).items().get(0);
+        var receipt=purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("receipt-key-00001",item.id(),"RECEIVE",6L,"验收6件"));
+        var over=purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("receipt-key-00002",item.id(),"RECEIVE",5L,"另批到货"));
+        assertEquals(0L,wh.stocks(m,null,null,false,1,20).total());
+        assertThrows(BusinessException.class,()->purchase.reviewMove(m,order.id(),receipt.id(),actor,true,"自审"));
+        purchase.reviewMove(m,order.id(),receipt.id(),reviewer,true,"验收通过");
+        purchase.reviewMove(m,order.id(),receipt.id(),reviewer,true,"验收通过");
+        assertEquals(6L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
+        assertThrows(BusinessException.class,()->purchase.reviewMove(m,order.id(),over.id(),reviewer,true,"超量"));
+        assertThrows(BusinessException.class,()->purchase.close(m,order.id(),reviewer,"仍有待复核单"));
+        purchase.reviewMove(m,order.id(),over.id(),reviewer,false,"超量");
+        jdbc.update("UPDATE inventory SET reserved_qty=5 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",m,warehouse.id(),sku);
+        var returned=purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("return-key-000001",item.id(),"RETURN",2L,"退货"));
+        assertThrows(BusinessException.class,()->purchase.reviewMove(m,order.id(),returned.id(),reviewer,true,"预占保护"));
+        assertEquals(6L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
+        jdbc.update("UPDATE inventory SET reserved_qty=3 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",m,warehouse.id(),sku);
+        purchase.reviewMove(m,order.id(),returned.id(),reviewer,true,"核实退货");
+        assertEquals(4L,wh.stocks(m,warehouse.id(),sku,false,1,20).items().get(0).onHand());
+        var closed=purchase.close(m,order.id(),reviewer,"不再收余量");
+        assertEquals(new BigDecimal("120.00"),closed.receivedAmount());
+        assertEquals(new BigDecimal("40.00"),closed.returnedAmount());
+        assertEquals(new BigDecimal("80.00"),closed.netReceivedAmount());
+        assertEquals(2L,wh.flows(m,null,sku,1,20).total());
+        assertEquals(1L,purchase.history(m,supplier.id(),sku,1,20).total());
+        assertThrows(BusinessException.class,()->purchase.detail(m+1,order.id()));
+        assertThrows(BusinessException.class,()->purchase.submitMove(m,order.id(),actor,new com.jiejie.fahuo.app.service.AdminPurchaseService.MoveCommand("receipt-key-00003",item.id(),"RECEIVE",1L,"关闭后收货")));
     }
 
 }

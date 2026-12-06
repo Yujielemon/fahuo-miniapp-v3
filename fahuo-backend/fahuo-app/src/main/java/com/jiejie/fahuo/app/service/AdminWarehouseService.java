@@ -49,8 +49,12 @@ public class AdminWarehouseService {
                     SELECT COUNT(*) FROM inventory_operation WHERE merchant_id=? AND status='PENDING'
                     AND (warehouse_id=? OR target_warehouse_id=?)
                     """,Long.class,m,id,id);
-                if(!stock.isEmpty()||!Objects.equals(active,0L)||!Objects.equals(pending,0L))
-                    throw BusinessException.conflict("WAREHOUSE_IN_USE","存在库存、未结订单或待复核库存单，不能停用仓库");
+                Long purchasing=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM purchase_order o WHERE o.merchant_id=? AND o.warehouse_id=?
+                    AND (o.status IN ('PENDING','APPROVED') OR EXISTS(SELECT 1 FROM purchase_movement p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='PENDING'))
+                    """,Long.class,m,id);
+                if(!stock.isEmpty()||!Objects.equals(active,0L)||!Objects.equals(pending,0L)||!Objects.equals(purchasing,0L))
+                    throw BusinessException.conflict("WAREHOUSE_IN_USE","存在库存、未结订单、采购单或待复核库存单，不能停用仓库");
             }
             if(c.isDefault())jdbc.update("UPDATE warehouse SET is_default=0 WHERE merchant_id=? AND is_default=1",m);
             long key;
@@ -184,6 +188,16 @@ public class AdminWarehouseService {
         return id==null?0L:id;
     }
     private void change(long m,long warehouse,long sku,long delta,String type,long operation){
+        change(m,warehouse,sku,delta,type,"INVENTORY_OPERATION",operation,"经独立复核的库存操作");
+    }
+    // Purchase calls this only in the same transaction as the locked movement approval.
+    public void applyPurchaseMovement(long m,long warehouse,long sku,long delta,long movement){
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()||delta==0)
+            throw new IllegalStateException("采购库存变动必须在审批事务内执行");
+        lockWarehouse(m,warehouse,true);requireSku(m,sku);
+        change(m,warehouse,sku,delta,delta>0?"PURCHASE_IN":"PURCHASE_RETURN","PURCHASE_MOVEMENT",movement,"经复核的采购收退货");
+    }
+    private void change(long m,long warehouse,long sku,long delta,String type,String reference,long operation,String remark){
         Balance b=balance(m,warehouse,sku);
         if(b==null){
             if(delta<=0)throw BusinessException.conflict("INVENTORY_INSUFFICIENT","没有可用库存");
@@ -196,8 +210,8 @@ public class AdminWarehouseService {
         jdbc.update("UPDATE inventory SET on_hand_qty=?,updated_at=NOW(3) WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",next,m,warehouse,sku);
         jdbc.update("""
             INSERT INTO inventory_txn(merchant_id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark)
-            VALUES(?,?,?,?,?,0,'INVENTORY_OPERATION',?,'经独立复核的库存操作')
-            """,m,warehouse,sku,type,delta,operation);
+            VALUES(?,?,?,?,?,0,?,?,?)
+            """,m,warehouse,sku,type,delta,reference,operation,remark);
     }
     private static final String OP_SELECT="""
         SELECT id,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,status,submitter_id,reviewer_id,review_note,
