@@ -39,9 +39,9 @@ public class AdminAnalyticsService {
         dates(from,to);return tx.execute(s->{
             Object[] a={m,from.atStartOfDay(),to.plusDays(1).atStartOfDay()};
             List<Day> daily=days(m,from,to);
-            long created=0,paidCreated=0,normalPaid=0,transactions=0,shipped=0;
+            long created=0,paidCreated=0,normalPaid=0,transactions=0,shipped=0,refundedOrders=0;
             BigDecimal receipts=BigDecimal.ZERO,orderPaid=BigDecimal.ZERO,refunds=BigDecimal.ZERO,received=BigDecimal.ZERO,returned=BigDecimal.ZERO;
-            for(Day d:daily){created+=d.created();paidCreated+=d.paidCreated();normalPaid+=d.normalPaid();transactions+=d.successTransactions();shipped+=d.shipped();receipts=receipts.add(d.receipts());orderPaid=orderPaid.add(d.orderPaid());refunds=refunds.add(d.cohortRefunds());received=received.add(d.purchaseReceived());returned=returned.add(d.purchaseReturned());}
+            for(Day d:daily){created+=d.created();paidCreated+=d.paidCreated();normalPaid+=d.normalPaid();refundedOrders+=d.refundedOrders();transactions+=d.successTransactions();shipped+=d.shipped();receipts=receipts.add(d.receipts());orderPaid=orderPaid.add(d.orderPaid());refunds=refunds.add(d.cohortRefunds());received=received.add(d.purchaseReceived());returned=returned.add(d.purchaseReturned());}
             CustomerStats customers=jdbc.query("""
                 SELECT COUNT(*),COALESCE(SUM(CASE WHEN n>=2 THEN 1 ELSE 0 END),0) FROM
                 (SELECT o.customer_id,COUNT(*) n FROM sales_order o WHERE
@@ -67,7 +67,7 @@ public class AdminAnalyticsService {
                 """+NORMAL+")",a);
             long pendingRefunds=count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL')",m);
             long paymentReview=count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW'",m);
-            return new Dashboard(from,to,now(),daily,created,paidCreated,normalPaid,transactions,receipts,orderPaid,refunds,shipped,shipping,customers,stock,inactiveStock,waiting,blocked,pendingRefunds,paymentReview,received,returned);
+            return new Dashboard(from,to,now(),daily,created,paidCreated,normalPaid,transactions,receipts,orderPaid,refunds,refundedOrders,shipped,shipping,customers,stock,inactiveStock,waiting,blocked,pendingRefunds,paymentReview,received,returned);
         });
     }
     private List<Day> days(long m,LocalDate from,LocalDate to){
@@ -78,8 +78,8 @@ public class AdminAnalyticsService {
             SELECT DATE(created_at) day,COUNT(*),COALESCE(SUM(CASE WHEN payment_status='PAID' THEN 1 ELSE 0 END),0)
             FROM sales_order WHERE merchant_id=? AND created_at>=? AND created_at<? GROUP BY DATE(created_at)
             """,(org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.created=r.getLong(2);d.paidCreated=r.getLong(3);},a);
-        jdbc.query("SELECT DATE(o.paid_at),COUNT(*),SUM(o.paid_amount),SUM("+REFUND+") FROM sales_order o WHERE "+WINDOW+" GROUP BY DATE(o.paid_at)",
-            (org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.normalPaid=r.getLong(2);d.orderPaid=r.getBigDecimal(3);d.refunds=r.getBigDecimal(4);},a);
+        jdbc.query("SELECT DATE(o.paid_at),COUNT(*),SUM(o.paid_amount),SUM("+REFUND+"),SUM(CASE WHEN "+REFUND+">0 THEN 1 ELSE 0 END) FROM sales_order o WHERE "+WINDOW+" GROUP BY DATE(o.paid_at)",
+            (org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.normalPaid=r.getLong(2);d.orderPaid=r.getBigDecimal(3);d.refunds=r.getBigDecimal(4);d.refundedOrders=r.getLong(5);},a);
         jdbc.query("SELECT DATE(success_time),COUNT(*),SUM(amount) FROM payment_transaction WHERE merchant_id=? AND status='SUCCESS' AND success_time>=? AND success_time<? GROUP BY DATE(success_time)",
             (org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.transactions=r.getLong(2);d.receipts=r.getBigDecimal(3);},a);
         jdbc.query("SELECT DATE(shipped_at),COUNT(*) FROM shipping_task WHERE merchant_id=? AND status='SHIPPED' AND shipped_at>=? AND shipped_at<? GROUP BY DATE(shipped_at)",
@@ -90,7 +90,7 @@ public class AdminAnalyticsService {
             FROM purchase_movement p JOIN purchase_item i ON i.merchant_id=p.merchant_id AND i.order_id=p.order_id AND i.id=p.item_id
             WHERE p.merchant_id=? AND p.status='APPROVED' AND p.reviewed_at>=? AND p.reviewed_at<? GROUP BY DATE(p.reviewed_at)
             """,(org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.received=r.getBigDecimal(2);d.returned=r.getBigDecimal(3);},a);
-        return rows.entrySet().stream().map(e->{var d=e.getValue();return new Day(e.getKey(),d.created,d.paidCreated,d.normalPaid,d.transactions,d.receipts,d.orderPaid,d.refunds,d.shipped,d.received,d.returned);}).toList();
+        return rows.entrySet().stream().map(e->{var d=e.getValue();return new Day(e.getKey(),d.created,d.paidCreated,d.normalPaid,d.transactions,d.receipts,d.orderPaid,d.refunds,d.refundedOrders,d.shipped,d.received,d.returned);}).toList();
     }
     public Rankings rankings(long m,LocalDate from,LocalDate to){
         dates(from,to);return tx.execute(s->{
@@ -127,9 +127,9 @@ public class AdminAnalyticsService {
                 put(z,"xl/workbook.xml","<workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"经营日报\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>");
                 put(z,"xl/_rels/workbook.xml.rels","<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/></Relationships>");
                 StringBuilder x=new StringBuilder("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData><row r=\"1\">");
-                for(String h:List.of("日期（北京时间）","创建订单数","创建订单截至当前已付款数","正常付款订单数","成功支付交易笔数","成功支付交易额","正常付款订单实付","该付款群组累计退款","确认发货单数","采购验收金额","采购退货金额"))cell(x,h);
+                for(String h:List.of("日期（北京时间）","创建订单数","创建订单截至当前已付款数","正常付款订单数","成功支付交易笔数","成功支付交易额","正常付款订单实付","该付款群组累计退款","该付款群组已成功退款订单数","确认发货单数","采购验收金额","采购退货金额"))cell(x,h);
                 x.append("</row>");int n=2;
-                for(Day d:rows){x.append("<row r=\"").append(n++).append("\">");cell(x,d.date().toString());for(Number v:List.of(d.created(),d.paidCreated(),d.normalPaid(),d.successTransactions(),d.receipts(),d.orderPaid(),d.cohortRefunds(),d.shipped(),d.purchaseReceived(),d.purchaseReturned()))x.append("<c><v>").append(v instanceof BigDecimal b?b.toPlainString():v.toString()).append("</v></c>");x.append("</row>");}
+                for(Day d:rows){x.append("<row r=\"").append(n++).append("\">");cell(x,d.date().toString());for(Number v:List.of(d.created(),d.paidCreated(),d.normalPaid(),d.successTransactions(),d.receipts(),d.orderPaid(),d.cohortRefunds(),d.refundedOrders(),d.shipped(),d.purchaseReceived(),d.purchaseReturned()))x.append("<c><v>").append(v instanceof BigDecimal b?b.toPlainString():v.toString()).append("</v></c>");x.append("</row>");}
                 put(z,"xl/worksheets/sheet1.xml",x.append("</sheetData></worksheet>").toString());
             }
             return bytes.toByteArray();
@@ -138,12 +138,12 @@ public class AdminAnalyticsService {
     private static void cell(StringBuilder x,String s){x.append("<c t=\"inlineStr\"><is><t>").append(s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")).append("</t></is></c>");}
     private static void put(ZipOutputStream z,String name,String data)throws IOException{z.putNextEntry(new ZipEntry(name));z.write(data.getBytes(StandardCharsets.UTF_8));z.closeEntry();}
     private long count(String sql,Object... a){return Objects.requireNonNull(jdbc.queryForObject(sql,Long.class,a));}
-    private static class MutableDay{long created,paidCreated,normalPaid,transactions,shipped;BigDecimal receipts=BigDecimal.ZERO,orderPaid=BigDecimal.ZERO,refunds=BigDecimal.ZERO,received=BigDecimal.ZERO,returned=BigDecimal.ZERO;}
-    public record Day(LocalDate date,long created,long paidCreated,long normalPaid,long successTransactions,BigDecimal receipts,BigDecimal orderPaid,BigDecimal cohortRefunds,long shipped,BigDecimal purchaseReceived,BigDecimal purchaseReturned){}
+    private static class MutableDay{long created,paidCreated,normalPaid,transactions,shipped,refundedOrders;BigDecimal receipts=BigDecimal.ZERO,orderPaid=BigDecimal.ZERO,refunds=BigDecimal.ZERO,received=BigDecimal.ZERO,returned=BigDecimal.ZERO;}
+    public record Day(LocalDate date,long created,long paidCreated,long normalPaid,long successTransactions,BigDecimal receipts,BigDecimal orderPaid,BigDecimal cohortRefunds,long refundedOrders,long shipped,BigDecimal purchaseReceived,BigDecimal purchaseReturned){}
     public record CustomerStats(long buyers,long repeatBuyers){}
     public record ShippingStats(long measuredOrders,BigDecimal averageHours){}
     public record InventoryStats(long rows,long onHand,long reserved,long lowStock,long unknownCost){}
-    public record Dashboard(LocalDate from,LocalDate to,LocalDateTime asOf,List<Day> daily,long created,long paidCreated,long normalPaid,long successTransactions,BigDecimal receipts,BigDecimal orderPaid,BigDecimal cohortRefunds,long shipped,ShippingStats shipping,CustomerStats customers,InventoryStats inventory,long noSalesStock,long waitingShipment,long blockedShipment,long pendingRefunds,long paymentReview,BigDecimal purchaseReceived,BigDecimal purchaseReturned){}
+    public record Dashboard(LocalDate from,LocalDate to,LocalDateTime asOf,List<Day> daily,long created,long paidCreated,long normalPaid,long successTransactions,BigDecimal receipts,BigDecimal orderPaid,BigDecimal cohortRefunds,long refundedOrders,long shipped,ShippingStats shipping,CustomerStats customers,InventoryStats inventory,long noSalesStock,long waitingShipment,long blockedShipment,long pendingRefunds,long paymentReview,BigDecimal purchaseReceived,BigDecimal purchaseReturned){}
     public record Rank(long id,String label,long quantity,BigDecimal amount,long orders){}
     public record Source(String source,long quantity,BigDecimal amount,long orders){}
     public record CustomerRank(long customerId,long orders,BigDecimal paid,BigDecimal refunded){}

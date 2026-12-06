@@ -1691,6 +1691,11 @@ class Stage0MysqlIntegrationTest {
         assertTrue(dash.normalPaid()>0);
         assertTrue(dash.receipts().compareTo(dash.orderPaid())>=0);
         assertTrue(dash.cohortRefunds().signum()>0);
+        assertTrue(dash.refundedOrders()>0);
+        assertTrue(dash.refundedOrders()<=dash.normalPaid());
+        assertEquals(dash.refundedOrders(),dash.daily().stream().mapToLong(d->d.refundedOrders()).sum());
+        assertEquals(dash.created(),dash.daily().stream().mapToLong(d->d.created()).sum());
+        assertEquals(0,dash.orderPaid().compareTo(dash.daily().stream().map(d->d.orderPaid()).reduce(BigDecimal.ZERO,BigDecimal::add)));
         var rankings=analytics.rankings(merchantId,reportDate.minusDays(1),reportDate);
         assertFalse(rankings.products().isEmpty());
         assertFalse(rankings.skus().isEmpty());
@@ -1700,6 +1705,21 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->analytics.dashboard(merchantId,reportDate.minusDays(400),reportDate));
         byte[] xlsx=analytics.export(merchantId,actor,reportDate.minusDays(1),reportDate);
         assertEquals('P',(char)xlsx[0]);assertEquals('K',(char)xlsx[1]);
+        var workbookParts=new java.util.HashMap<String,String>();
+        try(var zip=new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(xlsx))){
+            java.util.zip.ZipEntry entry;
+            while((entry=zip.getNextEntry())!=null)workbookParts.put(entry.getName(),new String(zip.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8));
+        }catch(java.io.IOException e){throw new AssertionError(e);}
+        assertEquals(5,workbookParts.size());
+        assertTrue(workbookParts.containsKey("[Content_Types].xml"));
+        String sheet=workbookParts.get("xl/worksheets/sheet1.xml");
+        assertNotNull(sheet);
+        assertTrue(sheet.contains("该付款群组已成功退款订单数"));
+        assertTrue(sheet.contains(reportDate.toString()));
+        assertFalse(sheet.contains("<f>"));
+        assertFalse(sheet.contains("payment-test-openid"));
+        assertFalse(sheet.contains("13800138000"));
+        assertEquals(3,sheet.split("<row r=", -1).length-1);
         
     }
 
