@@ -12,7 +12,7 @@
     <button class="search-button" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button>
   </view>
 
-  <view class="helper">支持款式编号和规格编号搜索</view>
+  <view class="helper">支持款式编号和规格编号精确搜索</view>
 
   <view wx:if="{{error}}" class="state error">{{error}}</view>
   <view wx:elif="{{searched && products.length === 0 && !loading}}" class="state">没有找到匹配商品，请检查编号后重试。</view>
@@ -25,7 +25,7 @@
       <view class="product-name">{{item.productName || item.name}}</view>
       <view class="product-code">款式编号：{{item.styleCode || '-'}}</view>
       <view wx:if="{{item.matchedSku}}" class="product-code">命中规格：{{item.matchedSku.skuCode || '-'}}</view>
-      <view class="product-status">{{item.sellableStatus === 'SELLABLE' ? '可购买状态以详情页为准' : '请查看商品详情'}}</view>
+      <view class="product-status">{{item.hasAvailableSku ? '有可选规格' : '暂无可选规格'}}</view>
     </view>
   </view>
 </view>
