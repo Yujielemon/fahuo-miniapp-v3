@@ -10,6 +10,7 @@ import org.springframework.util.StringUtils;
 
 import java.sql.PreparedStatement;
 import java.sql.Statement;
+import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -72,7 +73,7 @@ public class ProductManagementService {
 
         String sql = """
                 SELECT p.id, p.product_name, p.style_code, p.category_id,
-                       c.category_name, p.status, p.sort_order, p.cover_image_url,
+                       c.category_name, p.status, p.sort_order, p.cover_image_url, p.base_price,
                        (SELECT COUNT(*) FROM product_sku s
                         WHERE s.merchant_id=p.merchant_id AND s.product_id=p.id) AS sku_count,
                        (SELECT COUNT(*) FROM product_sku s
@@ -95,6 +96,7 @@ public class ProductManagementService {
                 rs.getInt("status"),
                 rs.getInt("sort_order"),
                 rs.getString("cover_image_url"),
+                rs.getBigDecimal("base_price"),
                 rs.getInt("sku_count"),
                 rs.getInt("active_sku_count"),
                 rs.getTimestamp("updated_at").toLocalDateTime()
@@ -106,7 +108,7 @@ public class ProductManagementService {
     public ProductDetail getProduct(long merchantId, long productId) {
         List<ProductDetailBase> rows = jdbc.query("""
                 SELECT p.id, p.category_id, c.category_name, p.product_name, p.style_code,
-                       p.subtitle, p.description, p.detail_content, p.cover_image_url,
+                       p.subtitle, p.description, p.detail_content, p.cover_image_url, p.base_price,
                        p.status, p.sort_order, p.updated_at
                 FROM product p
                 LEFT JOIN product_category c
@@ -122,6 +124,7 @@ public class ProductManagementService {
                 rs.getString("description"),
                 rs.getString("detail_content"),
                 rs.getString("cover_image_url"),
+                rs.getBigDecimal("base_price"),
                 rs.getInt("status"),
                 rs.getInt("sort_order"),
                 rs.getTimestamp("updated_at").toLocalDateTime()
@@ -134,7 +137,7 @@ public class ProductManagementService {
         ProductDetailBase product = rows.get(0);
         List<ProductSkuView> skus = jdbc.query("""
                 SELECT id, sku_code, color_name, size_name, specification_json,
-                       image_url, status, sort_order
+                       image_url, base_price, status, sort_order
                 FROM product_sku
                 WHERE merchant_id=? AND product_id=?
                 ORDER BY sort_order DESC, id ASC
@@ -145,6 +148,7 @@ public class ProductManagementService {
                 rs.getString("size_name"),
                 rs.getString("specification_json"),
                 rs.getString("image_url"),
+                rs.getBigDecimal("base_price"),
                 rs.getInt("status"),
                 rs.getInt("sort_order")
         ), merchantId, productId);
@@ -165,7 +169,7 @@ public class ProductManagementService {
         return new ProductDetail(
                 product.id(), product.categoryId(), product.categoryName(),
                 product.productName(), product.styleCode(), product.subtitle(),
-                product.description(), product.detailContent(), product.coverImageUrl(),
+                product.description(), product.detailContent(), product.coverImageUrl(), product.basePrice(),
                 product.status(), product.sortOrder(), product.updatedAt(), skus, images
         );
     }
@@ -553,24 +557,25 @@ public class ProductManagementService {
     private record ProductDetailBase(
             long id, Long categoryId, String categoryName, String productName, String styleCode,
             String subtitle, String description, String detailContent, String coverImageUrl,
-            int status, int sortOrder, LocalDateTime updatedAt
+            BigDecimal basePrice, int status, int sortOrder, LocalDateTime updatedAt
     ) {}
 
     public record ProductPage(List<ProductListItem> items, long total, int page, int pageSize) {}
     public record ProductListItem(
             long id, String productName, String styleCode, Long categoryId, String categoryName,
-            int status, int sortOrder, String coverImageUrl, int skuCount, int activeSkuCount,
+            int status, int sortOrder, String coverImageUrl, BigDecimal basePrice,
+            int skuCount, int activeSkuCount,
             LocalDateTime updatedAt
     ) {}
     public record ProductDetail(
             long id, Long categoryId, String categoryName, String productName, String styleCode,
             String subtitle, String description, String detailContent, String coverImageUrl,
-            int status, int sortOrder, LocalDateTime updatedAt,
+            BigDecimal basePrice, int status, int sortOrder, LocalDateTime updatedAt,
             List<ProductSkuView> skus, List<ProductImageView> images
     ) {}
     public record ProductSkuView(
             long id, String skuCode, String colorName, String sizeName, String specificationJson,
-            String imageUrl, int status, int sortOrder
+            String imageUrl, BigDecimal basePrice, int status, int sortOrder
     ) {}
     public record ProductImageView(long id, String imageUrl, String imageType, Long skuId, int sortOrder) {}
     public record CategoryView(long id, Long parentId, String categoryName, int sortOrder, int status) {}
