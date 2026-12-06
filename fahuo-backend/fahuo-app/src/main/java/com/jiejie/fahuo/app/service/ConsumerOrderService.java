@@ -316,55 +316,76 @@ public class ConsumerOrderService {
 
         int closedCount = 0;
         for (ExpiredOrder order : expired) {
-            int changed = jdbc.update("""
-                    UPDATE sales_order
-                    SET order_status='CLOSED', closed_at=NOW(3), updated_at=NOW(3)
-                    WHERE id=? AND merchant_id=?
-                      AND order_status='PENDING_PAYMENT'
-                      AND payment_deadline_at<=NOW(3)
-                    """, order.orderId(), order.merchantId());
-            if (changed != 1) continue;
-
-            List<ReservationAggregate> reservations = jdbc.query("""
-                    SELECT warehouse_id, sku_id, SUM(quantity) AS reserved_quantity
-                    FROM sales_order_item_reservation
-                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                    GROUP BY warehouse_id, sku_id
-                    ORDER BY warehouse_id, sku_id
-                    """, (rs, rowNum) -> new ReservationAggregate(
-                    rs.getLong("warehouse_id"), rs.getLong("sku_id"),
-                    rs.getLong("reserved_quantity")), order.merchantId(), order.orderId());
-
-            for (ReservationAggregate reservation : reservations) {
-                int released = jdbc.update("""
-                        UPDATE inventory
-                        SET reserved_qty=reserved_qty-?, updated_at=NOW(3)
-                        WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
-                          AND reserved_qty>=?
-                        """, reservation.quantity(), order.merchantId(),
-                        reservation.warehouseId(), reservation.skuId(), reservation.quantity());
-                if (released != 1) {
-                    throw new IllegalStateException(
-                            "订单超时释放库存失败，订单ID=" + order.orderId()
-                                    + "，SKU=" + reservation.skuId());
-                }
-                jdbc.update("""
-                        INSERT INTO inventory_txn
-                            (merchant_id, warehouse_id, sku_id, txn_type,
-                             on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                        VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, '未付款订单超时释放库存')
-                        """, order.merchantId(), reservation.warehouseId(),
-                        reservation.skuId(), -reservation.quantity(), order.orderId());
-            }
-
-            jdbc.update("""
-                    UPDATE sales_order_item_reservation
-                    SET status='RELEASED', updated_at=NOW(3)
-                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                    """, order.merchantId(), order.orderId());
-            closedCount++;
+            if (closeExpiredOrderInternal(order)) closedCount++;
         }
         return closedCount;
+    }
+
+    /**
+     * Closes one expired order after the payment layer has confirmed that the
+     * corresponding remote payment can no longer succeed.
+     */
+    @Transactional
+    public boolean closeExpiredOrder(long orderId) {
+        List<ExpiredOrder> rows = jdbc.query("""
+                SELECT id, merchant_id
+                FROM sales_order
+                WHERE id=? AND order_status='PENDING_PAYMENT'
+                  AND payment_deadline_at<=NOW(3)
+                FOR UPDATE
+                """, (rs, rowNum) -> new ExpiredOrder(
+                rs.getLong("id"), rs.getLong("merchant_id")), orderId);
+        return !rows.isEmpty() && closeExpiredOrderInternal(rows.get(0));
+    }
+
+    private boolean closeExpiredOrderInternal(ExpiredOrder order) {
+        int changed = jdbc.update("""
+                UPDATE sales_order
+                SET order_status='CLOSED', closed_at=NOW(3), updated_at=NOW(3)
+                WHERE id=? AND merchant_id=?
+                  AND order_status='PENDING_PAYMENT'
+                  AND payment_deadline_at<=NOW(3)
+                """, order.orderId(), order.merchantId());
+        if (changed != 1) return false;
+
+        List<ReservationAggregate> reservations = jdbc.query("""
+                SELECT warehouse_id, sku_id, SUM(quantity) AS reserved_quantity
+                FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                GROUP BY warehouse_id, sku_id
+                ORDER BY warehouse_id, sku_id
+                """, (rs, rowNum) -> new ReservationAggregate(
+                rs.getLong("warehouse_id"), rs.getLong("sku_id"),
+                rs.getLong("reserved_quantity")), order.merchantId(), order.orderId());
+
+        for (ReservationAggregate reservation : reservations) {
+            int released = jdbc.update("""
+                    UPDATE inventory
+                    SET reserved_qty=reserved_qty-?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                      AND reserved_qty>=?
+                    """, reservation.quantity(), order.merchantId(),
+                    reservation.warehouseId(), reservation.skuId(), reservation.quantity());
+            if (released != 1) {
+                throw new IllegalStateException(
+                        "订单超时释放库存失败，订单ID=" + order.orderId()
+                                + "，SKU=" + reservation.skuId());
+            }
+            jdbc.update("""
+                    INSERT INTO inventory_txn
+                        (merchant_id, warehouse_id, sku_id, txn_type,
+                         on_hand_delta, reserved_delta, reference_type, reference_id, remark)
+                    VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, '未付款订单超时释放库存')
+                    """, order.merchantId(), reservation.warehouseId(),
+                    reservation.skuId(), -reservation.quantity(), order.orderId());
+        }
+
+        jdbc.update("""
+                UPDATE sales_order_item_reservation
+                SET status='RELEASED', updated_at=NOW(3)
+                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                """, order.merchantId(), order.orderId());
+        return true;
     }
 
     private List<CartLine> findSelectedCartLines(ConsumerPrincipal principal, boolean lock) {
