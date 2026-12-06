@@ -80,6 +80,12 @@ const router = createRouter({
           meta: { title: '发货管理', permission: 'SHIPPING_READ' },
         },
         {
+          path: 'purchase',
+          name: 'purchase',
+          component: () => import('../views/purchase/index.vue'),
+          meta: { title: '采购及供应商', permission: 'PURCHASE_READ' },
+        },
+        {
           path: 'warehouse',
           name: 'warehouse',
           component: () => import('../views/warehouse/index.vue'),
