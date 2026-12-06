@@ -61,7 +61,7 @@ public class PriceRuleService {
                        condition_json, action_json, priority, stacking_policy,
                        effective_from, effective_to, version, status, created_at, updated_at
                 FROM price_rule
-                """ + where + """
+                """ + where + " " + """
                 ORDER BY updated_at DESC, id DESC
                 LIMIT ? OFFSET ?
                 """, (rs, rowNum) -> mapRule(rs), pageArgs.toArray());
