@@ -89,6 +89,37 @@ public class ProductCatalogService {
         }, keyword, keyword, merchantCode, keyword);
     }
 
+    /** Keyset pagination over the merchant's public assortment, not a sales ranking. */
+    public CatalogPage catalog(Integer afterSort, Long afterId, int size) {
+        if(size<1||size>20||(afterSort==null)!=(afterId==null)||(afterId!=null&&afterId<1))
+            throw BusinessException.badRequest("PRODUCT_CATALOG_CURSOR_INVALID","商品列表分页参数无效");
+        String cursor=afterId==null?"":" AND (p.sort_order < ? OR (p.sort_order = ? AND p.id < ?))";
+        String sql="""
+            SELECT p.id,p.product_name,p.style_code,p.cover_image_url,p.sort_order,
+                s.id AS sku_id,s.sku_code,s.color_name,s.size_name,s.image_url,
+                (SELECT COUNT(*) FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.status=1) AS sku_count
+            FROM product p JOIN sys_merchant m ON m.id=p.merchant_id AND m.status=1
+            LEFT JOIN product_sku s ON s.id=(
+                SELECT a.id FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.status=1
+                ORDER BY a.sort_order ASC,a.id ASC LIMIT 1
+            ) AND s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.status=1
+            WHERE m.merchant_code=? AND p.status=1 AND p.deleted=0
+            """+cursor+" ORDER BY p.sort_order DESC,p.id DESC LIMIT ?";
+        Object[] args=afterId==null?new Object[]{merchantCode,size+1}:new Object[]{merchantCode,afterSort,afterSort,afterId,size+1};
+        List<CatalogItem> rows=jdbcTemplate.query(sql,(rs,n)->{
+            long sku=rs.getLong("sku_id");
+            CatalogSku representative=rs.wasNull()?null:new CatalogSku(sku,rs.getString("sku_code"),rs.getString("color_name"),rs.getString("size_name"),rs.getString("image_url"));
+            return new CatalogItem(rs.getLong("id"),rs.getString("product_name"),rs.getString("style_code"),rs.getString("cover_image_url"),rs.getInt("sort_order"),representative,rs.getLong("sku_count"));
+        },args);
+        boolean more=rows.size()>size;
+        List<CatalogItem> items=List.copyOf(rows.subList(0,Math.min(size,rows.size())));
+        CatalogItem last=items.isEmpty()?null:items.get(items.size()-1);
+        return new CatalogPage(items,more,more?last.sortOrder():null,more?last.id():null);
+    }
+    public record CatalogSku(long id,String skuCode,String colorName,String sizeName,String imageUrl){}
+    public record CatalogItem(long id,String productName,String styleCode,String coverImage,int sortOrder,CatalogSku representativeSku,long skuCount){}
+    public record CatalogPage(List<CatalogItem> items,boolean hasMore,Integer nextSort,Long nextId){}
+
     public ProductDetail getProduct(long productId) {
         String productSql = """
                 SELECT p.id, p.merchant_id, p.product_name, p.style_code,
