@@ -1,0 +1,814 @@
+package com.jiejie.fahuo.app.service;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jiejie.fahuo.app.service.ConsumerAddressService.AddressView;
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
+import com.jiejie.fahuo.common.exception.BusinessException;
+import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
+import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteItemCommand;
+import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteLine;
+import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteResult;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+public class ConsumerOrderService {
+    private static final int MAX_ORDER_LINES = 50;
+    private static final int MAX_LINE_QUANTITY = 999;
+    private static final int PAYMENT_TIMEOUT_MINUTES = 15;
+    private static final BigDecimal ZERO = new BigDecimal("0.00");
+    private static final DateTimeFormatter ORDER_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    private final JdbcTemplate jdbc;
+    private final ConsumerPriceQuoteService quotes;
+    private final ConsumerAddressService addresses;
+    private final ObjectMapper objectMapper;
+    private final String merchantCode;
+
+    public ConsumerOrderService(
+            JdbcTemplate jdbc,
+            ConsumerPriceQuoteService quotes,
+            ConsumerAddressService addresses,
+            ObjectMapper objectMapper,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
+    ) {
+        this.jdbc = jdbc;
+        this.quotes = quotes;
+        this.addresses = addresses;
+        this.objectMapper = objectMapper;
+        this.merchantCode = merchantCode;
+    }
+
+    @Transactional(readOnly = true)
+    public ConfirmationView getConfirmation(ConsumerPrincipal principal, Long addressId) {
+        requireActiveCustomer(principal, false);
+        List<CartLine> lines = findSelectedCartLines(principal, false);
+        List<AddressView> addressList = addresses.list(principal);
+        AddressView selectedAddress = selectAddress(addressList, addressId);
+
+        Map<String, QuoteLine> quoteByScope = quoteLines(principal, lines);
+        boolean allPricesAvailable = !lines.isEmpty();
+        BigDecimal itemAmount = ZERO;
+        int totalQuantity = 0;
+        for (CartLine line : lines) {
+            totalQuantity += line.quantity();
+            QuoteLine quote = line.sellable()
+                    ? quoteByScope.get(scopeKey(line.skuId(), line.livestreamActivityId()))
+                    : null;
+            if (quote == null || !quote.priceAvailable()) {
+                allPricesAvailable = false;
+            } else {
+                itemAmount = itemAmount.add(quote.lineAmount());
+            }
+        }
+        if (!allPricesAvailable) itemAmount = null;
+
+        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, false);
+        BigDecimal shippingFee = findShippingFee(principal.merchantId(), false);
+        boolean shippingConfigured = shippingFee != null;
+        BigDecimal payableAmount = allPricesAvailable && shippingConfigured
+                ? itemAmount.add(shippingFee) : null;
+
+        List<String> blockingReasons = new ArrayList<>();
+        if (lines.isEmpty()) blockingReasons.add("CART_EMPTY");
+        if (lines.stream().anyMatch(line -> !line.sellable())) blockingReasons.add("SKU_UNAVAILABLE");
+        if (!allPricesAvailable) blockingReasons.add("PRICE_UNAVAILABLE");
+        if (!stock.singleWarehouseFulfillable()) blockingReasons.add("ORDER_STOCK_NOT_ENOUGH");
+        if (selectedAddress == null) blockingReasons.add("ADDRESS_REQUIRED");
+        if (!shippingConfigured) blockingReasons.add("SHIPPING_FEE_NOT_CONFIGURED");
+
+        List<ConfirmationItem> items = lines.stream().map(line -> {
+            QuoteLine quote = line.sellable()
+                    ? quoteByScope.get(scopeKey(line.skuId(), line.livestreamActivityId()))
+                    : null;
+            StockItem stockItem = stock.items().getOrDefault(
+                    line.skuId(), new StockItem(0, 0, false));
+            boolean priceAvailable = quote != null && quote.priceAvailable();
+            return new ConfirmationItem(
+                    line.cartItemId(), line.productId(), line.skuId(),
+                    line.productName(), line.styleCode(), line.skuCode(),
+                    line.colorName(), line.sizeName(), line.imageUrl(),
+                    line.quantity(), line.livestreamActivityId(),
+                    priceAvailable ? quote.unitPrice() : null,
+                    priceAvailable ? quote.lineAmount() : null,
+                    quote == null ? null : quote.priceSource(),
+                    priceAvailable,
+                    line.sellable(),
+                    stockItem.totalAvailable(),
+                    stockItem.maxSingleWarehouseAvailable(),
+                    stockItem.stockAvailable(),
+                    line.sellable()
+                            ? (priceAvailable ? null : "PRICE_UNAVAILABLE")
+                            : "SKU_UNAVAILABLE"
+            );
+        }).toList();
+
+        return new ConfirmationView(
+                List.copyOf(items),
+                List.copyOf(addressList),
+                selectedAddress,
+                items.size(),
+                totalQuantity,
+                itemAmount,
+                shippingFee,
+                payableAmount,
+                allPricesAvailable,
+                stock.singleWarehouseFulfillable(),
+                shippingConfigured,
+                !blockingReasons.isEmpty() ? false : true,
+                stock.warehouseId(),
+                stock.warehouseName(),
+                List.copyOf(blockingReasons)
+        );
+    }
+
+    /**
+     * Creates one pending-payment order from the currently selected cart rows.
+     * All amounts are server-derived. A customer-row lock serializes checkout
+     * submissions and makes same-key retries return the original order.
+     */
+    @Transactional
+    public OrderView createOrder(
+            ConsumerPrincipal principal,
+            long addressId,
+            String idempotencyKey,
+            String remark
+    ) {
+        requireActiveCustomer(principal, true);
+        validateIdempotencyKey(idempotencyKey);
+
+        List<Long> previousOrders = jdbc.queryForList("""
+                SELECT id FROM sales_order
+                WHERE merchant_id=? AND customer_id=? AND idempotency_key=?
+                LIMIT 1
+                """, Long.class, principal.merchantId(), principal.customerId(), idempotencyKey);
+        if (!previousOrders.isEmpty()) {
+            return loadOrder(principal, previousOrders.get(0));
+        }
+
+        lockCart(principal);
+        List<CartLine> lines = findSelectedCartLines(principal, true);
+        if (lines.isEmpty()) {
+            throw BusinessException.badRequest("ORDER_CART_EMPTY", "购物车中没有已选商品");
+        }
+        if (lines.size() > MAX_ORDER_LINES) {
+            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED", "一次订单最多购买50种商品规格");
+        }
+        if (lines.stream().anyMatch(line -> !line.sellable())) {
+            throw BusinessException.conflict("SKU_UNAVAILABLE", "所选商品中存在已下架或停用规格，请返回购物车检查");
+        }
+
+        AddressView address = findAndLockAddress(principal, addressId);
+        Map<String, QuoteLine> quoteByScope = quoteLines(principal, lines);
+        BigDecimal itemAmount = ZERO;
+        for (CartLine line : lines) {
+            QuoteLine quote = quoteByScope.get(scopeKey(line.skuId(), line.livestreamActivityId()));
+            if (quote == null || !quote.priceAvailable() || quote.unitPrice() == null) {
+                throw BusinessException.conflict("PRICE_UNAVAILABLE", "部分商品尚未配置有效价格，暂时不能创建订单");
+            }
+            itemAmount = itemAmount.add(quote.lineAmount());
+        }
+
+        BigDecimal shippingFee = findShippingFee(principal.merchantId(), true);
+        if (shippingFee == null) {
+            throw BusinessException.conflict(
+                    "SHIPPING_FEE_NOT_CONFIGURED",
+                    "商家尚未配置正式运费规则，暂不能创建待付款订单");
+        }
+
+        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, true);
+        if (!stock.singleWarehouseFulfillable() || stock.warehouseId() == null) {
+            throw BusinessException.conflict(
+                    "ORDER_STOCK_NOT_ENOUGH",
+                    "当前没有单一仓库能够满足本订单全部商品库存；本阶段暂不自动跨仓拆单");
+        }
+
+        Map<Long, Long> requiredBySku = aggregateQuantity(lines);
+        for (Map.Entry<Long, Long> entry : requiredBySku.entrySet()) {
+            int changed = jdbc.update("""
+                    UPDATE inventory
+                    SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                      AND on_hand_qty-reserved_qty>=?
+                    """, entry.getValue(), principal.merchantId(),
+                    stock.warehouseId(), entry.getKey(), entry.getValue());
+            if (changed != 1) {
+                throw BusinessException.conflict(
+                        "ORDER_STOCK_NOT_ENOUGH", "商品库存刚刚发生变化，请刷新订单确认页");
+            }
+        }
+
+        LocalDateTime createdAt = jdbc.queryForObject(
+                "SELECT NOW(3)", (rs, rowNum) -> rs.getTimestamp(1).toLocalDateTime());
+        LocalDateTime paymentDeadlineAt = createdAt.plusMinutes(PAYMENT_TIMEOUT_MINUTES);
+        String orderNo = generateOrderNo(createdAt);
+        String addressSnapshot = writeJson(addressSnapshot(address));
+        BigDecimal payableAmount = itemAmount.add(shippingFee);
+        String safeRemark = remark == null || remark.isBlank() ? null : remark.trim();
+
+        jdbc.update("""
+                INSERT INTO sales_order
+                    (merchant_id, order_no, customer_id, address_id, warehouse_id,
+                     idempotency_key, order_status, payment_status, fulfillment_status,
+                     currency, item_amount, discount_amount, shipping_fee, payable_amount,
+                     paid_amount, recipient_name_snapshot, recipient_phone_snapshot,
+                     address_snapshot, remark, created_at, payment_deadline_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', 'UNFULFILLED',
+                        'CNY', ?, 0.00, ?, ?, 0.00, ?, ?, ?, ?, ?, ?)
+                """,
+                principal.merchantId(), orderNo, principal.customerId(), addressId,
+                stock.warehouseId(), idempotencyKey,
+                itemAmount, shippingFee, payableAmount,
+                address.recipientName(), address.phone(), addressSnapshot,
+                safeRemark, Timestamp.valueOf(createdAt), Timestamp.valueOf(paymentDeadlineAt));
+        Long orderId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+
+        Map<Long, Long> orderItemIdsByCartItem = new HashMap<>();
+        for (CartLine line : lines) {
+            QuoteLine quote = quoteByScope.get(scopeKey(line.skuId(), line.livestreamActivityId()));
+            String specificationSnapshot = writeJson(specificationSnapshot(line));
+            String priceSnapshot = writeJson(priceSnapshot(principal, quote));
+            jdbc.update("""
+                    INSERT INTO sales_order_item
+                        (merchant_id, order_id, product_id, sku_id,
+                         product_name_snapshot, style_code_snapshot, sku_code_snapshot,
+                         specification_snapshot, unit_price, quantity, line_amount,
+                         price_source_snapshot, price_quote_snapshot)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    principal.merchantId(), orderId, line.productId(), line.skuId(),
+                    line.productName(), line.styleCode(), line.skuCode(),
+                    specificationSnapshot, quote.unitPrice(), line.quantity(),
+                    quote.lineAmount(), quote.priceSource(), priceSnapshot);
+            Long orderItemId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            orderItemIdsByCartItem.put(line.cartItemId(), orderItemId);
+            jdbc.update("""
+                    INSERT INTO sales_order_item_reservation
+                        (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
+                    VALUES (?, ?, ?, ?, ?, ?, 'RESERVED')
+                    """, principal.merchantId(), orderId, orderItemId,
+                    stock.warehouseId(), line.skuId(), line.quantity());
+        }
+
+        for (Map.Entry<Long, Long> entry : requiredBySku.entrySet()) {
+            jdbc.update("""
+                    INSERT INTO inventory_txn
+                        (merchant_id, warehouse_id, sku_id, txn_type,
+                         on_hand_delta, reserved_delta, reference_type, reference_id, remark)
+                    VALUES (?, ?, ?, 'RESERVE', 0, ?, 'SALES_ORDER', ?, '消费者下单库存预占')
+                    """, principal.merchantId(), stock.warehouseId(), entry.getKey(),
+                    entry.getValue(), orderId);
+        }
+
+        List<Long> cartItemIds = lines.stream().map(CartLine::cartItemId).toList();
+        String placeholders = String.join(",", java.util.Collections.nCopies(cartItemIds.size(), "?"));
+        List<Object> deleteArgs = new ArrayList<>();
+        deleteArgs.add(principal.merchantId());
+        deleteArgs.addAll(cartItemIds);
+        jdbc.update("""
+                DELETE FROM consumer_cart_item
+                WHERE merchant_id=? AND id IN (""" + placeholders + ")", deleteArgs.toArray());
+
+        return loadOrder(principal, orderId);
+    }
+
+    @Transactional(readOnly = true)
+    public OrderView getOrder(ConsumerPrincipal principal, String orderNo) {
+        requireActiveCustomer(principal, false);
+        List<Long> ids = jdbc.queryForList("""
+                SELECT id FROM sales_order
+                WHERE merchant_id=? AND customer_id=? AND order_no=?
+                """, Long.class, principal.merchantId(), principal.customerId(), orderNo);
+        if (ids.isEmpty()) {
+            throw BusinessException.notFound("ORDER_NOT_FOUND", "订单不存在");
+        }
+        return loadOrder(principal, ids.get(0));
+    }
+
+    /**
+     * Called by the scheduled expiry job. Order status and reservation release
+     * happen in the same database transaction and are safe to run repeatedly.
+     */
+    @Transactional
+    public int closeExpiredOrders() {
+        List<ExpiredOrder> expired = jdbc.query("""
+                SELECT id, merchant_id
+                FROM sales_order
+                WHERE order_status='PENDING_PAYMENT'
+                  AND payment_deadline_at<=NOW(3)
+                ORDER BY payment_deadline_at, id
+                LIMIT 100
+                FOR UPDATE SKIP LOCKED
+                """, (rs, rowNum) -> new ExpiredOrder(
+                rs.getLong("id"), rs.getLong("merchant_id")));
+
+        int closedCount = 0;
+        for (ExpiredOrder order : expired) {
+            int changed = jdbc.update("""
+                    UPDATE sales_order
+                    SET order_status='CLOSED', closed_at=NOW(3), updated_at=NOW(3)
+                    WHERE id=? AND merchant_id=?
+                      AND order_status='PENDING_PAYMENT'
+                      AND payment_deadline_at<=NOW(3)
+                    """, order.orderId(), order.merchantId());
+            if (changed != 1) continue;
+
+            List<ReservationAggregate> reservations = jdbc.query("""
+                    SELECT warehouse_id, sku_id, SUM(quantity) AS reserved_quantity
+                    FROM sales_order_item_reservation
+                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                    GROUP BY warehouse_id, sku_id
+                    ORDER BY warehouse_id, sku_id
+                    """, (rs, rowNum) -> new ReservationAggregate(
+                    rs.getLong("warehouse_id"), rs.getLong("sku_id"),
+                    rs.getLong("reserved_quantity")), order.merchantId(), order.orderId());
+
+            for (ReservationAggregate reservation : reservations) {
+                int released = jdbc.update("""
+                        UPDATE inventory
+                        SET reserved_qty=reserved_qty-?, updated_at=NOW(3)
+                        WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                          AND reserved_qty>=?
+                        """, reservation.quantity(), order.merchantId(),
+                        reservation.warehouseId(), reservation.skuId(), reservation.quantity());
+                if (released != 1) {
+                    throw new IllegalStateException(
+                            "订单超时释放库存失败，订单ID=" + order.orderId()
+                                    + "，SKU=" + reservation.skuId());
+                }
+                jdbc.update("""
+                        INSERT INTO inventory_txn
+                            (merchant_id, warehouse_id, sku_id, txn_type,
+                             on_hand_delta, reserved_delta, reference_type, reference_id, remark)
+                        VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, '未付款订单超时释放库存')
+                        """, order.merchantId(), reservation.warehouseId(),
+                        reservation.skuId(), -reservation.quantity(), order.orderId());
+            }
+
+            jdbc.update("""
+                    UPDATE sales_order_item_reservation
+                    SET status='RELEASED', updated_at=NOW(3)
+                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                    """, order.merchantId(), order.orderId());
+            closedCount++;
+        }
+        return closedCount;
+    }
+
+    private List<CartLine> findSelectedCartLines(ConsumerPrincipal principal, boolean lock) {
+        List<Long> cartIds = jdbc.queryForList("""
+                SELECT id FROM consumer_cart
+                WHERE merchant_id=? AND customer_id=?
+                LIMIT 1
+                """ + (lock ? " FOR UPDATE" : ""),
+                Long.class, principal.merchantId(), principal.customerId());
+        if (cartIds.isEmpty()) return List.of();
+        return jdbc.query("""
+                SELECT ci.id AS cart_item_id, ci.sku_id, ci.quantity, ci.livestream_activity_id,
+                       p.id AS product_id, p.product_name, p.style_code,
+                       p.status AS product_status, p.deleted AS product_deleted,
+                       s.sku_code, s.color_name, s.size_name, s.specification_json,
+                       s.status AS sku_status,
+                       COALESCE(NULLIF(s.image_url, ''), p.cover_image_url) AS image_url
+                FROM consumer_cart_item ci
+                JOIN product_sku s
+                  ON s.merchant_id=ci.merchant_id AND s.id=ci.sku_id
+                JOIN product p
+                  ON p.merchant_id=s.merchant_id AND p.id=s.product_id
+                WHERE ci.merchant_id=? AND ci.cart_id=? AND ci.is_selected=1
+                ORDER BY ci.id
+                """ + (lock ? " FOR UPDATE" : ""),
+                (rs, rowNum) -> {
+                    long activityValue = rs.getLong("livestream_activity_id");
+                    Long activityId = rs.wasNull() ? null : activityValue;
+                    return new CartLine(
+                            rs.getLong("cart_item_id"),
+                            rs.getLong("product_id"),
+                            rs.getLong("sku_id"),
+                            rs.getString("product_name"),
+                            rs.getString("style_code"),
+                            rs.getString("sku_code"),
+                            rs.getString("color_name"),
+                            rs.getString("size_name"),
+                            rs.getString("specification_json"),
+                            rs.getString("image_url"),
+                            rs.getInt("quantity"),
+                            activityId,
+                            rs.getInt("product_status") == 1
+                                    && rs.getInt("product_deleted") == 0
+                                    && rs.getInt("sku_status") == 1
+                    );
+                }, principal.merchantId(), cartIds.get(0));
+    }
+
+    private Map<String, QuoteLine> quoteLines(
+            ConsumerPrincipal principal, List<CartLine> lines) {
+        List<QuoteItemCommand> commands = lines.stream()
+                .filter(CartLine::sellable)
+                .map(line -> new QuoteItemCommand(
+                        line.skuId(), line.quantity(), line.livestreamActivityId()))
+                .toList();
+        if (commands.isEmpty()) return Map.of();
+        QuoteResult result = quotes.quote(
+                commands, principal.customerId(), principal.merchantId());
+        Map<String, QuoteLine> resultMap = new HashMap<>();
+        for (QuoteLine line : result.items()) {
+            resultMap.put(scopeKey(line.skuId(), line.livestreamActivityId()), line);
+        }
+        return resultMap;
+    }
+
+    private StockSnapshot stockSnapshot(
+            long merchantId, List<CartLine> lines, boolean lock) {
+        Map<Long, Long> required = aggregateQuantity(lines);
+        if (required.isEmpty()) {
+            return new StockSnapshot(null, null, false, Map.of());
+        }
+        List<Long> skuIds = required.keySet().stream().sorted().toList();
+        String placeholders = String.join(",", java.util.Collections.nCopies(skuIds.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(merchantId);
+        args.addAll(skuIds);
+        String sql = """
+                SELECT w.id AS warehouse_id, w.warehouse_name, w.is_default, w.sort_order,
+                       i.sku_id, i.on_hand_qty, i.reserved_qty
+                FROM warehouse w
+                JOIN inventory i
+                  ON i.merchant_id=w.merchant_id AND i.warehouse_id=w.id
+                WHERE w.merchant_id=? AND w.status=1 AND i.sku_id IN (""" + placeholders + """
+                )
+                ORDER BY w.is_default DESC, w.sort_order ASC, w.id ASC, i.sku_id
+                """ + (lock ? " FOR UPDATE" : "");
+
+        List<WarehouseStockRow> rows = jdbc.query(sql, (rs, rowNum) -> {
+            long onHand = rs.getLong("on_hand_qty");
+            long reserved = rs.getLong("reserved_qty");
+            return new WarehouseStockRow(
+                    rs.getLong("warehouse_id"), rs.getString("warehouse_name"),
+                    rs.getLong("sku_id"), Math.max(0L, onHand - reserved));
+        }, args.toArray());
+
+        Map<Long, Map<Long, Long>> byWarehouse = new LinkedHashMap<>();
+        Map<Long, String> warehouseNames = new HashMap<>();
+        for (WarehouseStockRow row : rows) {
+            byWarehouse.computeIfAbsent(row.warehouseId(), ignored -> new HashMap<>())
+                    .put(row.skuId(), row.available());
+            warehouseNames.put(row.warehouseId(), row.warehouseName());
+        }
+
+        Long selectedWarehouseId = null;
+        String selectedWarehouseName = null;
+        for (Long warehouseId : byWarehouse.keySet()) {
+            Map<Long, Long> available = byWarehouse.get(warehouseId);
+            boolean fulfillsAll = required.entrySet().stream().allMatch(entry ->
+                    available.getOrDefault(entry.getKey(), 0L) >= entry.getValue());
+            if (fulfillsAll) {
+                selectedWarehouseId = warehouseId;
+                selectedWarehouseName = warehouseNames.get(warehouseId);
+                break;
+            }
+        }
+
+        Map<Long, StockItem> stockItems = new HashMap<>();
+        for (Long skuId : skuIds) {
+            long totalAvailable = 0;
+            long maxSingleWarehouseAvailable = 0;
+            for (Map<Long, Long> warehouseStock : byWarehouse.values()) {
+                long available = warehouseStock.getOrDefault(skuId, 0L);
+                totalAvailable += available;
+                maxSingleWarehouseAvailable = Math.max(maxSingleWarehouseAvailable, available);
+            }
+            stockItems.put(skuId, new StockItem(
+                    totalAvailable,
+                    maxSingleWarehouseAvailable,
+                    maxSingleWarehouseAvailable >= required.get(skuId)));
+        }
+
+        return new StockSnapshot(
+                selectedWarehouseId, selectedWarehouseName,
+                selectedWarehouseId != null, Map.copyOf(stockItems));
+    }
+
+    private Map<Long, Long> aggregateQuantity(List<CartLine> lines) {
+        Map<Long, Long> result = new LinkedHashMap<>();
+        for (CartLine line : lines) {
+            result.merge(line.skuId(), (long) line.quantity(), Long::sum);
+        }
+        return result;
+    }
+
+    private AddressView selectAddress(List<AddressView> addresses, Long addressId) {
+        if (addressId != null) {
+            return addresses.stream().filter(address -> address.id() == addressId)
+                    .findFirst()
+                    .orElseThrow(() -> BusinessException.notFound(
+                            "CUSTOMER_ADDRESS_NOT_FOUND", "所选收货地址不存在"));
+        }
+        return addresses.stream().filter(AddressView::isDefault).findFirst().orElse(null);
+    }
+
+    private AddressView findAndLockAddress(ConsumerPrincipal principal, long addressId) {
+        List<AddressView> rows = jdbc.query("""
+                SELECT id, recipient_name, phone, province, city, district,
+                       detail_address, postal_code, is_default, created_at, updated_at
+                FROM customer_address
+                WHERE merchant_id=? AND customer_id=? AND id=?
+                FOR UPDATE
+                """, (rs, rowNum) -> new AddressView(
+                rs.getLong("id"), rs.getString("recipient_name"), rs.getString("phone"),
+                rs.getString("province"), rs.getString("city"), rs.getString("district"),
+                rs.getString("detail_address"), rs.getString("postal_code"),
+                rs.getBoolean("is_default"),
+                rs.getTimestamp("created_at").toLocalDateTime(),
+                rs.getTimestamp("updated_at").toLocalDateTime()
+        ), principal.merchantId(), principal.customerId(), addressId);
+        if (rows.isEmpty()) {
+            throw BusinessException.notFound("CUSTOMER_ADDRESS_NOT_FOUND", "所选收货地址不存在");
+        }
+        return rows.get(0);
+    }
+
+    private BigDecimal findShippingFee(long merchantId, boolean lock) {
+        List<BigDecimal> fees = jdbc.query("""
+                SELECT flat_shipping_fee
+                FROM merchant_shipping_config
+                WHERE merchant_id=? AND status=1 AND flat_shipping_fee IS NOT NULL
+                """ + (lock ? " FOR UPDATE" : ""),
+                (rs, rowNum) -> rs.getBigDecimal("flat_shipping_fee"), merchantId);
+        return fees.isEmpty() ? null : fees.get(0);
+    }
+
+    private void lockCart(ConsumerPrincipal principal) {
+        List<Long> ids = jdbc.queryForList("""
+                SELECT id FROM consumer_cart
+                WHERE merchant_id=? AND customer_id=?
+                LIMIT 1
+                FOR UPDATE
+                """, Long.class, principal.merchantId(), principal.customerId());
+        if (ids.isEmpty()) {
+            throw BusinessException.badRequest("ORDER_CART_EMPTY", "购物车不存在或没有已选商品");
+        }
+    }
+
+    private void requireActiveCustomer(ConsumerPrincipal principal, boolean lock) {
+        if (principal == null || principal.customerId() < 1 || principal.merchantId() < 1) {
+            throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录后创建订单");
+        }
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*)
+                FROM customer c
+                JOIN sys_merchant m ON m.id=c.merchant_id
+                WHERE c.merchant_id=? AND c.id=? AND c.status=1
+                  AND m.status=1 AND m.merchant_code=?
+                """, Integer.class, principal.merchantId(), principal.customerId(), merchantCode);
+        if (count == null || count != 1) {
+            throw BusinessException.forbidden("CUSTOMER_ACCOUNT_UNAVAILABLE", "当前客户账户不可用");
+        }
+        if (lock) {
+            jdbc.queryForObject("""
+                    SELECT id FROM customer
+                    WHERE merchant_id=? AND id=? AND status=1
+                    FOR UPDATE
+                    """, Long.class, principal.merchantId(), principal.customerId());
+        }
+    }
+
+    private void validateIdempotencyKey(String key) {
+        if (key == null || !key.matches("[A-Za-z0-9._:-]{8,64}")) {
+            throw BusinessException.badRequest(
+                    "IDEMPOTENCY_KEY_INVALID", "请提供8至64位有效幂等键");
+        }
+    }
+
+    private String generateOrderNo(LocalDateTime createdAt) {
+        return "FH" + createdAt.format(ORDER_TIME)
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase();
+    }
+
+    private String scopeKey(long skuId, Long activityId) {
+        return skuId + ":" + (activityId == null ? "0" : activityId);
+    }
+
+    private Map<String, Object> addressSnapshot(AddressView address) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("recipientName", address.recipientName());
+        snapshot.put("phone", address.phone());
+        snapshot.put("province", address.province());
+        snapshot.put("city", address.city());
+        snapshot.put("district", address.district());
+        snapshot.put("detailAddress", address.detailAddress());
+        snapshot.put("postalCode", address.postalCode());
+        return snapshot;
+    }
+
+    private Map<String, Object> specificationSnapshot(CartLine line) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("colorName", line.colorName());
+        snapshot.put("sizeName", line.sizeName());
+        try {
+            JsonNode specification = line.specificationJson() == null
+                    ? objectMapper.createObjectNode()
+                    : objectMapper.readTree(line.specificationJson());
+            snapshot.put("specification", specification);
+        } catch (JsonProcessingException exception) {
+            snapshot.put("specification", line.specificationJson());
+        }
+        return snapshot;
+    }
+
+    private Map<String, Object> priceSnapshot(ConsumerPrincipal principal, QuoteLine quote) {
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("customerId", principal.customerId());
+        snapshot.put("livestreamActivityId", quote.livestreamActivityId());
+        snapshot.put("productBasePrice", quote.productBasePrice());
+        snapshot.put("skuBasePrice", quote.skuBasePrice());
+        snapshot.put("customerPrice", quote.customerPrice());
+        snapshot.put("livestreamPrice", quote.livestreamPrice());
+        snapshot.put("unitPrice", quote.unitPrice());
+        snapshot.put("lineAmount", quote.lineAmount());
+        snapshot.put("priceSource", quote.priceSource());
+        snapshot.put("quotedAt", quote.quotedAt());
+        return snapshot;
+    }
+
+    private String writeJson(Object value) {
+        try {
+            return objectMapper.writeValueAsString(value);
+        } catch (JsonProcessingException exception) {
+            throw new IllegalStateException("订单快照序列化失败", exception);
+        }
+    }
+
+    private OrderView loadOrder(ConsumerPrincipal principal, long orderId) {
+        List<OrderRow> orders = jdbc.query("""
+                SELECT o.id, o.order_no, o.order_status, o.payment_status,
+                       o.fulfillment_status, o.currency, o.item_amount, o.discount_amount,
+                       o.shipping_fee, o.payable_amount, o.paid_amount, o.warehouse_id,
+                       w.warehouse_name, o.recipient_name_snapshot, o.recipient_phone_snapshot,
+                       CAST(o.address_snapshot AS CHAR) AS address_snapshot,
+                       o.remark, o.created_at, o.payment_deadline_at, o.paid_at, o.closed_at
+                FROM sales_order o
+                JOIN warehouse w ON w.merchant_id=o.merchant_id AND w.id=o.warehouse_id
+                WHERE o.merchant_id=? AND o.customer_id=? AND o.id=?
+                """, (rs, rowNum) -> new OrderRow(
+                rs.getLong("id"), rs.getString("order_no"), rs.getString("order_status"),
+                rs.getString("payment_status"), rs.getString("fulfillment_status"),
+                rs.getString("currency"), rs.getBigDecimal("item_amount"),
+                rs.getBigDecimal("discount_amount"), rs.getBigDecimal("shipping_fee"),
+                rs.getBigDecimal("payable_amount"), rs.getBigDecimal("paid_amount"),
+                rs.getLong("warehouse_id"), rs.getString("warehouse_name"),
+                rs.getString("recipient_name_snapshot"), rs.getString("recipient_phone_snapshot"),
+                rs.getString("address_snapshot"), rs.getString("remark"),
+                rs.getTimestamp("created_at").toLocalDateTime(),
+                rs.getTimestamp("payment_deadline_at").toLocalDateTime(),
+                rs.getTimestamp("paid_at") == null ? null : rs.getTimestamp("paid_at").toLocalDateTime(),
+                rs.getTimestamp("closed_at") == null ? null : rs.getTimestamp("closed_at").toLocalDateTime()
+        ), principal.merchantId(), principal.customerId(), orderId);
+        if (orders.isEmpty()) {
+            throw BusinessException.notFound("ORDER_NOT_FOUND", "订单不存在");
+        }
+        OrderRow order = orders.get(0);
+        List<OrderItemView> items = jdbc.query("""
+                SELECT id, product_name_snapshot, style_code_snapshot, sku_code_snapshot,
+                       CAST(specification_snapshot AS CHAR) AS specification_snapshot,
+                       unit_price, quantity, line_amount, price_source_snapshot
+                FROM sales_order_item
+                WHERE merchant_id=? AND order_id=?
+                ORDER BY id
+                """, (rs, rowNum) -> new OrderItemView(
+                rs.getLong("id"), rs.getString("product_name_snapshot"),
+                rs.getString("style_code_snapshot"), rs.getString("sku_code_snapshot"),
+                readJsonMap(rs.getString("specification_snapshot")),
+                rs.getBigDecimal("unit_price"), rs.getInt("quantity"),
+                rs.getBigDecimal("line_amount"), rs.getString("price_source_snapshot")
+        ), principal.merchantId(), orderId);
+
+        return new OrderView(
+                order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
+                order.fulfillmentStatus(), order.currency(), order.itemAmount(),
+                order.discountAmount(), order.shippingFee(), order.payableAmount(),
+                order.paidAmount(), order.warehouseId(), order.warehouseName(),
+                order.recipientName(), order.recipientPhone(),
+                readJsonMap(order.addressSnapshot()), order.remark(),
+                order.createdAt(), order.paymentDeadlineAt(), order.paidAt(),
+                order.closedAt(), List.copyOf(items));
+    }
+
+    private Map<String, Object> readJsonMap(String json) {
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (JsonProcessingException exception) {
+            return Map.of();
+        }
+    }
+
+    private record CartLine(
+            long cartItemId,
+            long productId,
+            long skuId,
+            String productName,
+            String styleCode,
+            String skuCode,
+            String colorName,
+            String sizeName,
+            String specificationJson,
+            String imageUrl,
+            int quantity,
+            Long livestreamActivityId,
+            boolean sellable
+    ) {}
+
+    private record WarehouseStockRow(
+            long warehouseId, String warehouseName, long skuId, long available) {}
+
+    private record StockItem(
+            long totalAvailable, long maxSingleWarehouseAvailable, boolean stockAvailable) {}
+
+    private record StockSnapshot(
+            Long warehouseId, String warehouseName, boolean singleWarehouseFulfillable,
+            Map<Long, StockItem> items) {}
+
+    private record ExpiredOrder(long orderId, long merchantId) {}
+
+    private record ReservationAggregate(long warehouseId, long skuId, long quantity) {}
+
+    private record OrderRow(
+            long id, String orderNo, String orderStatus, String paymentStatus,
+            String fulfillmentStatus, String currency, BigDecimal itemAmount,
+            BigDecimal discountAmount, BigDecimal shippingFee, BigDecimal payableAmount,
+            BigDecimal paidAmount, long warehouseId, String warehouseName,
+            String recipientName, String recipientPhone, String addressSnapshot,
+            String remark, LocalDateTime createdAt, LocalDateTime paymentDeadlineAt,
+            LocalDateTime paidAt, LocalDateTime closedAt) {}
+
+    public record ConfirmationItem(
+            long cartItemId, long productId, long skuId,
+            String productName, String styleCode, String skuCode,
+            String colorName, String sizeName, String imageUrl,
+            int quantity, Long livestreamActivityId,
+            BigDecimal unitPrice, BigDecimal lineAmount, String priceSource,
+            boolean priceAvailable, boolean sellable,
+            long totalAvailableQuantity, long maxSingleWarehouseAvailableQuantity,
+            boolean stockAvailable, String unavailableReason) {}
+
+    public record ConfirmationView(
+            List<ConfirmationItem> items,
+            List<AddressView> addresses,
+            AddressView selectedAddress,
+            int itemCount,
+            int totalQuantity,
+            BigDecimal itemAmount,
+            BigDecimal shippingFee,
+            BigDecimal payableAmount,
+            boolean priceAvailable,
+            boolean stockAvailable,
+            boolean shippingFeeConfigured,
+            boolean canCreateOrder,
+            Long warehouseId,
+            String warehouseName,
+            List<String> blockingReasons) {
+        public ConfirmationView {
+            items = List.copyOf(items);
+            addresses = List.copyOf(addresses);
+            blockingReasons = List.copyOf(blockingReasons);
+        }
+    }
+
+    public record OrderItemView(
+            long itemId, String productName, String styleCode, String skuCode,
+            Map<String, Object> specificationSnapshot,
+            BigDecimal unitPrice, int quantity, BigDecimal lineAmount, String priceSource) {}
+
+    public record OrderView(
+            long orderId, String orderNo, String orderStatus, String paymentStatus,
+            String fulfillmentStatus, String currency, BigDecimal itemAmount,
+            BigDecimal discountAmount, BigDecimal shippingFee, BigDecimal payableAmount,
+            BigDecimal paidAmount, long warehouseId, String warehouseName,
+            String recipientName, String recipientPhone, Map<String, Object> addressSnapshot,
+            String remark, LocalDateTime createdAt, LocalDateTime paymentDeadlineAt,
+            LocalDateTime paidAt, LocalDateTime closedAt, List<OrderItemView> items) {
+        public OrderView {
+            addressSnapshot = Map.copyOf(addressSnapshot);
+            items = List.copyOf(items);
+        }
+    }
+}
