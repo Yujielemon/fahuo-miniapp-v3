@@ -1,0 +1,329 @@
+# 发货小程序 V3.0｜后端 API 接口详细设计
+
+- 文档编号：FAHUO-API-001
+- 版本：V1.0（接口目录及契约草案）
+- 日期：2026-12-05
+- 状态：接口边界草案；最终字段、鉴权方案及错误码待技术栈确认
+
+> 本文档建立前后端统一接口目录和关键契约。具体字段、枚举、分页格式、鉴权令牌和签名实现需在技术栈确认后冻结。所有价格、库存、订单和支付关键判断均由后端完成。
+
+## 1. 接口设计原则
+
+- 统一前缀：`/api/v1`（建议）。
+- 使用 HTTPS。
+- JSON 作为主要请求/响应格式。
+- 资源命名保持一致，避免同一业务在不同模块使用不同术语。
+- 消费者接口和管理端接口分组。
+- 管理员权限由服务端校验。
+- 对创建订单、支付、退款、库存调整和发货等写操作实施幂等或防重复机制。
+- 时间使用带时区的标准格式，内部存储统一 UTC 或明确统一时区策略。
+- 金额使用十进制定点数或最小货币单位整数，不使用二进制浮点数。
+- 错误响应统一包含业务错误码、消息及请求追踪标识。
+
+## 2. 建议通用响应结构
+
+成功：
+
+```json
+{
+  "success": true,
+  "code": "OK",
+  "message": "success",
+  "data": {},
+  "request_id": "trace-id"
+}
+```
+
+失败：
+
+```json
+{
+  "success": false,
+  "code": "ORDER_STOCK_NOT_ENOUGH",
+  "message": "商品库存不足",
+  "data": null,
+  "request_id": "trace-id"
+}
+```
+
+分页响应建议包含 items、page、page_size、total。
+
+## 3. 身份认证与权限边界
+
+### 3.1 消费者
+
+- 微信登录凭证由小程序提交后端。
+- 后端通过微信服务端能力换取并验证用户身份。
+- 后端签发自身会话凭证。
+- 用户只能访问自己的购物车、地址和订单。
+- openid、unionid 等身份标识按必要性和平台规则存储。
+
+### 3.2 商家管理员
+
+- 管理端登录后取得管理会话。
+- 每个管理接口执行服务端权限检查。
+- 角色、菜单权限和数据范围统一控制。
+- 财务、退款、库存调整、价格变更等敏感操作单独授权并记录日志。
+
+### 3.3 第三方回调
+
+- 微信支付回调必须验签并校验商户、订单号、金额和支付状态。
+- 物流及其他第三方回调需验证来源、签名或使用受控查询机制。
+- 回调必须幂等，并记录必要的通知处理结果。
+
+## 4. 消费者端接口目录
+
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| POST | /auth/wechat/login | 微信登录 | 公开入口，服务端校验凭证 |
+| GET | /me | 获取当前用户资料 | 消费者 |
+| GET | /products/search?q= | 按款式/规格编号搜索 | 可公开查询或登录后查询，待定 |
+| GET | /products/{productId} | 商品详情 | 消费者 |
+| GET | /skus/{skuId} | 规格详情及可售状态 | 消费者 |
+| POST | /pricing/quote | 商品价格试算 | 消费者 |
+| GET | /cart | 获取购物车 | 消费者 |
+| POST | /cart/items | 添加购物车项目 | 消费者 |
+| PATCH | /cart/items/{itemId} | 修改数量 | 消费者 |
+| DELETE | /cart/items/{itemId} | 删除项目 | 消费者 |
+| GET | /addresses | 地址列表 | 消费者 |
+| POST | /addresses | 新增地址 | 消费者 |
+| PATCH | /addresses/{addressId} | 修改地址 | 消费者 |
+| DELETE | /addresses/{addressId} | 删除地址 | 消费者 |
+| POST | /orders | 创建订单 | 消费者 |
+| GET | /orders | 订单列表 | 消费者 |
+| GET | /orders/{orderNo} | 订单详情 | 订单所有人 |
+| POST | /orders/{orderNo}/cancel | 申请取消（规则待确认） | 订单所有人 |
+| POST | /payments/wechat/prepay | 创建微信支付参数 | 订单所有人 |
+| GET | /payments/{paymentNo} | 查询支付状态 | 订单所有人 |
+| GET | /orders/{orderNo}/logistics | 查询物流 | 订单所有人 |
+
+## 5. 管理后台接口目录
+
+### 5.1 登录、权限及首页
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /admin/auth/login | 管理员登录 |
+| POST | /admin/auth/logout | 管理员退出 |
+| GET | /admin/me | 当前管理员及权限 |
+| GET | /admin/menus | 当前管理员可见菜单 |
+| GET | /admin/dashboard/summary | 首页指标摘要 |
+
+### 5.2 商品与价格
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | /admin/products | 商品列表 |
+| POST | /admin/products | 新增商品 |
+| GET | /admin/products/{id} | 商品详情 |
+| PATCH | /admin/products/{id} | 修改商品 |
+| POST | /admin/products/{id}/publish | 上架 |
+| POST | /admin/products/{id}/unpublish | 下架 |
+| POST | /admin/products/{id}/skus | 新增规格 |
+| PATCH | /admin/skus/{id} | 修改规格 |
+| GET | /admin/price-rules | 价格规则列表 |
+| POST | /admin/price-rules | 新增价格规则 |
+| GET | /admin/price-rules/{id} | 规则详情 |
+| PATCH | /admin/price-rules/{id} | 修改规则 |
+| POST | /admin/price-rules/{id}/enable | 启用规则 |
+| POST | /admin/price-rules/{id}/disable | 停用规则 |
+| POST | /admin/pricing/quote | 后台价格试算 |
+
+### 5.3 客户与订单
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | /admin/customers | 客户列表 |
+| GET | /admin/customers/{id} | 客户详情 |
+| PATCH | /admin/customers/{id} | 客户资料维护 |
+| GET | /admin/orders | 订单列表 |
+| GET | /admin/orders/{orderNo} | 订单详情 |
+| POST | /admin/orders/{orderNo}/notes | 添加内部备注 |
+| GET | /admin/orders/{orderNo}/timeline | 订单操作时间线 |
+
+### 5.4 仓库、库存及发货
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | /admin/warehouses | 仓库列表 |
+| POST | /admin/warehouses | 新增仓库 |
+| PATCH | /admin/warehouses/{id} | 修改仓库 |
+| GET | /admin/inventory | 库存查询 |
+| POST | /admin/inventory/adjustments | 库存调整 |
+| GET | /admin/inventory/transactions | 库存流水 |
+| POST | /admin/shipments | 创建发货/包裹 |
+| GET | /admin/shipments | 发货记录 |
+| GET | /admin/shipments/{id} | 发货详情 |
+| POST | /admin/shipments/{id}/label | 申请/生成面单 |
+| POST | /admin/shipments/{id}/dispatch | 确认发货 |
+| GET | /admin/shipments/{id}/logistics | 物流轨迹 |
+
+### 5.5 财务、采购及系统
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | /admin/finance/payments | 收款记录 |
+| GET | /admin/finance/refunds | 退款记录 |
+| POST | /admin/finance/reconciliations | 发起对账 |
+| GET | /admin/finance/reconciliations/{id} | 对账结果 |
+| GET | /admin/suppliers | 供应商列表 |
+| POST | /admin/suppliers | 新增供应商 |
+| GET | /admin/purchase-orders | 采购订单列表 |
+| POST | /admin/purchase-orders | 创建采购订单 |
+| GET | /admin/analytics/sales | 销售统计 |
+| GET | /admin/analytics/products | 商品统计 |
+| GET | /admin/analytics/inventory | 库存统计 |
+| GET | /admin/users | 管理员列表 |
+| GET | /admin/roles | 角色列表 |
+| GET | /admin/operation-logs | 操作日志 |
+
+上述目录是接口边界建议；具体采购审批、退款操作及分析指标需要业务规则确认后补齐。
+
+## 6. 关键接口契约示例
+
+### 6.1 商品搜索
+
+`GET /api/v1/products/search?q=款式或规格编号`
+
+建议返回：
+
+- product_id
+- product_name
+- style_code
+- cover_image
+- matched_by（style_code / sku_code）
+- matched_sku（命中规格时返回）
+- sellable_status
+
+### 6.2 价格试算
+
+`POST /api/v1/pricing/quote`
+
+请求示例：
+
+```json
+{
+  "items": [
+    {
+      "sku_id": "sku-id",
+      "quantity": 2
+    }
+  ],
+  "context": {}
+}
+```
+
+返回建议：
+
+- quote_id
+- items（sku_id、quantity、unit_price、line_amount、matched_rules）
+- item_amount
+- discount_amount（规则确认后启用）
+- shipping_fee（运费规则确认后启用）
+- payable_amount
+- quote_expires_at（如采用报价有效期）
+
+### 6.3 创建订单
+
+`POST /api/v1/orders`
+
+请求示例：
+
+```json
+{
+  "address_id": "address-id",
+  "items": [
+    {
+      "sku_id": "sku-id",
+      "quantity": 2
+    }
+  ],
+  "remark": ""
+}
+```
+
+服务端必须重新读取价格和库存，不信任客户端传入的价格。返回建议包含 order_no、order_status、payment_deadline_at、payable_amount。
+
+创建订单、库存预占和订单明细快照必须保持一致。客户端应传递幂等键或等效请求标识。
+
+### 6.4 微信预支付
+
+`POST /api/v1/payments/wechat/prepay`
+
+请求：order_no、幂等键。  
+返回：payment_no 及小程序调起微信支付所需的服务端生成参数。
+
+不得向客户端返回商户私钥、API 密钥或其他服务端敏感凭证。
+
+### 6.5 微信支付回调
+
+`POST /api/v1/webhooks/wechat/payments`
+
+处理要求：
+
+1. 验证微信支付通知签名及证书/密钥配置。
+2. 校验商户号、订单号、支付金额及币种。
+3. 检查支付单和订单当前状态。
+4. 以幂等方式记录渠道交易号。
+5. 更新支付及订单状态。
+6. 对重复通知返回符合微信协议要求的成功响应。
+7. 记录失败原因并支持安全重试。
+
+该回调地址属于服务端 webhook，不是消费者端调用接口。
+
+## 7. 订单超时与库存接口协作
+
+- 订单创建时设置 payment_deadline_at = created_at + 15 分钟。
+- 超时任务扫描待付款且已到期订单。
+- 关闭操作必须进行状态条件判断，防止已付款订单被关闭。
+- 关闭成功后释放库存预占并记录库存流水。
+- 支付成功回调与关闭任务竞争时必须有明确的原子状态迁移方案。
+- 具体实现可使用数据库任务表、队列或定时任务，最终由技术架构决定。
+
+## 8. 建议错误码
+
+| 错误码 | 含义 |
+|---|---|
+| AUTH_UNAUTHORIZED | 未登录或凭证无效 |
+| AUTH_FORBIDDEN | 无权限 |
+| RESOURCE_NOT_FOUND | 资源不存在 |
+| PRODUCT_UNAVAILABLE | 商品不可售 |
+| SKU_UNAVAILABLE | 规格不可售 |
+| PRICE_RULE_CONFLICT | 价格规则冲突 |
+| PRICE_CHANGED | 价格发生变化，需要重新确认 |
+| ORDER_EXPIRED | 订单已超时 |
+| ORDER_STATUS_INVALID | 订单状态不允许此操作 |
+| ORDER_STOCK_NOT_ENOUGH | 库存不足 |
+| PAYMENT_AMOUNT_MISMATCH | 支付金额不匹配 |
+| PAYMENT_CALLBACK_INVALID | 支付回调验证失败 |
+| IDEMPOTENCY_CONFLICT | 幂等键冲突 |
+| VALIDATION_ERROR | 参数校验失败 |
+| INTERNAL_ERROR | 服务端内部错误 |
+
+## 9. 安全与审计
+
+- 管理接口必须执行服务端角色/权限检查。
+- 用户资源必须校验归属，避免越权访问。
+- 支付、退款、库存调整和价格修改必须记录审计日志。
+- 回调验签失败不得更新业务状态。
+- 日志不得记录密钥、完整支付凭证或不必要的个人敏感信息。
+- 对登录、搜索、下单、支付等接口设置适当频率限制。
+- 上传文件需检查类型、大小及访问权限。
+
+## 10. 待冻结事项
+
+1. 后端框架、API 版本及统一响应结构。
+2. 微信登录和管理端认证方案。
+3. 管理端 RBAC 及数据权限矩阵。
+4. 商品规格和价格规则完整字段。
+5. 方案 E 的全部价格规则和优先级。
+6. 运费、优惠和订单金额计算字段。
+7. 订单状态及取消/退款 API。
+8. 库存预占、扣减和释放的事务时点。
+9. 多仓库分配和拆单 API。
+10. 物流、电子面单及本地打印接口。
+11. 采购入库、退货和财务对账完整接口。
+12. 全量请求/响应 JSON Schema 和错误码字典。
+
+---
+本文件为 API 目录及核心契约草案；正式联调前必须生成完整字段级接口规范，并与数据库最终版同步。
