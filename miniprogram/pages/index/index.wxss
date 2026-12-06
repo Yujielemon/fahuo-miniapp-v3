@@ -43,3 +43,6 @@
 .account-entry-title { color: #304258; font-size: 26rpx; font-weight: 700; }
 .account-entry-desc { margin-top: 8rpx; color: #8792a2; font-size: 21rpx; }
 .account-entry-arrow { color: #9aa5b3; font-size: 42rpx; }
+
+.cart-entry { margin-top: 28rpx; }
+.cart-entry-icon { color: #2868ad; background: #eaf2fc; }
