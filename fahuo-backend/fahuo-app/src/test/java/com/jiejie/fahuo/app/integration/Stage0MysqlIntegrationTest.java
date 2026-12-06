@@ -897,6 +897,26 @@ class Stage0MysqlIntegrationTest {
         assertEquals(6,exact.totalQuantity());
         assertEquals(new BigDecimal("395.00"),exact.selectedAmount());
         assertEquals(6,buyTx.execute(s->carts.prepareBuyNow(principal,skuId,5,null)).totalQuantity());
+        assertTrue(carts.getCart(principal).selectedStockAvailable());
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,color_name,size_name,status,base_price) VALUES(?,?,'CART-ALT','白色','M',1,120.00)",merchantId,productId);
+        long alt=jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='CART-ALT'",Long.class,merchantId);
+        jdbc.update("INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty) VALUES(?,?,?,6,0)",merchantId,wb,alt);
+        assertThrows(BusinessException.class,()->buyTx.execute(s->carts.replaceSku(principal,normalItemId,skuId,4,null,alt,false)));
+        var changed=buyTx.execute(s->carts.replaceSku(principal,normalItemId,skuId,5,null,alt,false));
+        assertEquals(alt,changed.items().stream().filter(x->x.itemId()==normalItemId).findFirst().orElseThrow().skuId());
+        assertEquals(5,changed.selectedQuantity());
+        assertEquals(new BigDecimal("600.00"),changed.selectedAmount());
+        assertTrue(changed.selectedStockAvailable());
+        var both=buyTx.execute(s->carts.setAllSelected(principal,true));
+        assertTrue(both.selectedStockAvailable()); // both lines fit warehouse B
+        jdbc.update("UPDATE inventory SET reserved_qty=on_hand_qty WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",merchantId,wb,skuId);
+        assertFalse(carts.getCart(principal).selectedStockAvailable()); // each line individually available, no common warehouse
+        jdbc.update("UPDATE inventory SET reserved_qty=1 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",merchantId,wb,skuId);
+        assertThrows(BusinessException.class,()->buyTx.execute(s->carts.replaceSku(principal,liveLine.itemId(),skuId,1,activityId,alt,true)));
+        assertThrows(BusinessException.class,()->buyTx.execute(s->carts.removeItems(principal,java.util.List.of(normalItemId,99999999L))));
+        assertEquals(2,carts.getCart(principal).itemCount());
+        buyTx.execute(s->carts.replaceSku(principal,normalItemId,alt,5,null,skuId,false));
+        buyTx.execute(s->carts.setItemSelected(principal,liveLine.itemId(),false));
         jdbc.update("UPDATE inventory SET reserved_qty=on_hand_qty WHERE merchant_id=? AND warehouse_id IN (?,?)",merchantId,wa,wb);
         assertEquals(0,catalog.getSku(skuId).availableQuantity());
         assertThrows(BusinessException.class,()->buyTx.execute(s->carts.prepareBuyNow(principal,skuId,1,activityId)));

@@ -117,3 +117,48 @@ test('buy now calls the atomic endpoint once and navigates only for exact select
  assert.equal(nav,'/pages/checkout/index')
  storage.delete('fahuo_consumer_access_token')
 })
+
+test('cart decorates actual prices and refuses invalid or cross-warehouse checkout',()=>{
+ const {decorateCart}=require(root+'/utils/cart-safety')
+ const row={itemId:1,skuId:3,quantity:2,selected:true,sellable:true,priceAvailable:true,availableQuantity:5,unitPrice:10,lineAmount:20,priceSource:'SKU_BASE'}
+ const cart={items:[row],itemCount:1,selectedItemCount:1,selectedStockAvailable:true,selectedPriceAvailable:true,selectedAmount:20,pricingStatus:'READY'}
+ const first=decorateCart(cart,null);assert.equal(first.canCheckout,true)
+ const changed=decorateCart({...cart,items:[{...row,unitPrice:15,lineAmount:30,priceSource:'PRODUCT_BASE',activityUnavailable:true}]},first)
+ assert.equal(changed.items[0].priceChanged,true);assert.equal(changed.items[0].oldPrice,'10.00')
+ assert.equal(decorateCart({...cart,selectedStockAvailable:false},first).canCheckout,false)
+ assert.equal(decorateCart({...cart,items:[{...row,availableQuantity:0}]},first).canCheckout,false)
+ assert.equal(decorateCart({...cart,items:[{...row,sellable:false}]},first).canCheckout,false)
+})
+test('failed keyed add retries the identical request identifier',async()=>{
+ storage.set('fahuo_consumer_access_token','cart-test-token')
+ const api=require(root+'/api/product'),price=require(root+'/api/pricing'),cart=require(root+'/api/cart')
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:5}))
+ price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:8,lineAmount:8}]}))
+ const keys=[]
+ cart.addCartItem=(id,qty,activity,key)=>{keys.push(key);return keys.length===1?Promise.reject(Error('network timeout')):Promise.resolve(ok({items:[]}))}
+ const prev=wx.showModal;wx.showModal=()=>{}
+ try{
+  const p=page('/pages/product/index.js');p.data.product={id:1};p.data.skus=[{id:3,colorName:'红',sizeName:'S',availableQuantity:5}]
+  await p.selectSku({currentTarget:{dataset:{id:3}}})
+  await p.addToCart();await new Promise(r=>setImmediate(r))
+  await p.addToCart();await new Promise(r=>setImmediate(r))
+  assert.equal(keys.length,2);assert.equal(keys[0],keys[1]);assert.match(keys[0],/^[A-Za-z0-9_-]{16,64}$/)
+  assert.equal(p._pendingAdd,null)
+ }finally{wx.showModal=prev;storage.delete('fahuo_consumer_access_token')}
+})
+test('cart stale response and mutation failure cannot leave checkout enabled',async()=>{
+ storage.set('fahuo_consumer_access_token','cart-test-token')
+ const api=require(root+'/api/cart')
+ const a=deferred(),b=deferred();let n=0
+ api.getCart=()=>++n===1?a.promise:b.promise
+ api.updateCartItemSelection=()=>Promise.reject(Error('network timeout'))
+ const p=page('/pages/cart/index.js')
+ const old=p.loadCart(),fresh=p.loadCart()
+ const row={itemId:2,skuId:3,quantity:1,selected:true,sellable:true,priceAvailable:true,availableQuantity:2,unitPrice:8,lineAmount:8,priceSource:'SKU_BASE'}
+ const cart={items:[row],itemCount:1,selectedItemCount:1,selectedStockAvailable:true,selectedPriceAvailable:true,selectedAmount:8,pricingStatus:'READY'}
+ b.resolve(ok(cart));await fresh;a.resolve(ok({...cart,items:[],itemCount:0}));await old
+ assert.equal(p.data.cart.items[0].itemId,2)
+ await p.toggleItem({currentTarget:{dataset:{id:2}}})
+ assert.equal(p.data.cart,null);assert.match(p.data.error,/核实/)
+ storage.delete('fahuo_consumer_access_token')
+})

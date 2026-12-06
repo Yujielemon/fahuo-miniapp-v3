@@ -121,8 +121,7 @@ Page({
   }
   const quantity=this.data.quantity,activity=this.data.livestreamActivityId||null
   const token=getAccessToken(),scope=JSON.stringify([String(sku.id),quantity,activity])
-  if(this._pendingAdd&&this._pendingAdd.token!==token)this._pendingAdd=null
-  if(this._pendingAdd&&(buyNow||this._pendingAdd.scope!==scope)){
+  if(this._pendingAdd&&(this._pendingAdd.token!==token||buyNow||this._pendingAdd.scope!==scope)){
    wx.showModal({title:'请先核实上一笔加购',content:'上一次加购结果尚未确认，请进入购物车核实后再进行新操作。',confirmText:'去购物车',success:r=>{if(r.confirm){this._pendingAdd=null;this.goCart()}}});return
   }
   if(!buyNow&&!this._pendingAdd)this._pendingAdd={token,scope,key:requestKey()}

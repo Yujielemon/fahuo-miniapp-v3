@@ -14,6 +14,7 @@ function addCartItem(skuId, quantity, livestreamActivityId, requestKey) {
   return request({
     url: '/consumer/cart/items',
     method: 'POST',
+    skipAuthRefresh: !!requestKey,
     data
   })
 }
