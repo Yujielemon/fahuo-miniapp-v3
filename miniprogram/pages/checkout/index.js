@@ -71,6 +71,7 @@ Page({
 
   selectAddress(event) {
     const addressId = Number(event.currentTarget.dataset.id)
+    this._idempotencyKey = null
     this.setData({ selectedAddressId: addressId, confirmation: null })
     this.loadConfirmation()
   },
