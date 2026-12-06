@@ -42,7 +42,7 @@ public class SchemeEPriceManagementService {
                 JOIN customer c ON c.merchant_id=cp.merchant_id AND c.id=cp.customer_id
                 JOIN product p ON p.merchant_id=cp.merchant_id AND p.id=cp.product_id
                 LEFT JOIN product_sku s ON s.merchant_id=cp.merchant_id AND s.id=cp.sku_id
-                """ + where + """
+                """ + where + " " + """
                 ORDER BY cp.updated_at DESC, cp.id DESC
                 LIMIT ?
                 """, (rs, rowNum) -> new CustomerPriceView(
@@ -134,7 +134,7 @@ public class SchemeEPriceManagementService {
                         WHERE i.merchant_id=a.merchant_id AND i.activity_id=a.id) AS item_count
                 FROM livestream_price_activity a
                 WHERE a.merchant_id=?
-                """ + filter + """
+                """ + filter + " " + """
                 ORDER BY a.starts_at DESC, a.id DESC
                 LIMIT 200
                 """, (rs, rowNum) -> new LivestreamActivitySummary(
