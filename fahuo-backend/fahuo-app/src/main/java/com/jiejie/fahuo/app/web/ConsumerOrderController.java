@@ -42,7 +42,12 @@ public class ConsumerOrderController {
             @Valid @RequestBody CreateOrderRequest request,
             @AuthenticationPrincipal ConsumerPrincipal principal) {
         return ApiResponse.success(orders.createOrder(
-                principal, request.addressId(), request.idempotencyKey(), request.remark()));
+                principal, request.addressId(), request.idempotencyKey(), request.remark(),request.confirmationFingerprint()));
+    }
+
+    @GetMapping("/by-request/{key}")
+    public ApiResponse<OrderView> byRequest(@PathVariable @Pattern(regexp="^[A-Za-z0-9._:-]{8,64}$") String key,@AuthenticationPrincipal ConsumerPrincipal p){
+        return ApiResponse.success(orders.findByRequest(p,key));
     }
 
     @GetMapping("/{orderNo}")
@@ -55,6 +60,7 @@ public class ConsumerOrderController {
     public record CreateOrderRequest(
             @Min(1) long addressId,
             @NotBlank @Pattern(regexp = "^[A-Za-z0-9._:-]{8,64}$") String idempotencyKey,
-            @Size(max = 500) String remark
+            @Size(max = 500) String remark,
+            @NotBlank @Pattern(regexp="^[0-9a-f]{64}$") String confirmationFingerprint
     ) {}
 }

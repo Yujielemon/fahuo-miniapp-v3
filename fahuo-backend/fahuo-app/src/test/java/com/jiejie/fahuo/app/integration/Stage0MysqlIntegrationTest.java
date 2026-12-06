@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(30, jdbc.queryForObject(
+        assertEquals(31, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1036,8 +1036,23 @@ class Stage0MysqlIntegrationTest {
         assertEquals(new BigDecimal("100.00"), confirmation.payableAmount());
         assertEquals(warehouseId, confirmation.warehouseId());
 
+        String fingerprint=confirmation.confirmationFingerprint();
+        assertNotNull(fingerprint);
+        assertEquals(fingerprint,orders.getConfirmation(principal,address.id()).confirmationFingerprint());
+        jdbc.update("UPDATE consumer_cart_item SET quantity=3 WHERE cart_id=?",cartId);
+        var staleCart=assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","请尽快发货",fingerprint)));
+        assertEquals("ORDER_CONFIRMATION_CHANGED",staleCart.getCode());
+        jdbc.update("UPDATE consumer_cart_item SET quantity=2 WHERE cart_id=?",cartId);
+        jdbc.update("UPDATE merchant_shipping_config SET flat_shipping_fee=8.00 WHERE merchant_id=?",merchantId);
+        assertEquals("ORDER_CONFIRMATION_CHANGED",assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","请尽快发货",fingerprint))).getCode());
+        jdbc.update("UPDATE merchant_shipping_config SET flat_shipping_fee=0.00 WHERE merchant_id=?",merchantId);
+        jdbc.update("UPDATE customer_address SET detail_address='临时地址' WHERE id=?",address.id());
+        assertEquals("ORDER_CONFIRMATION_CHANGED",assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","请尽快发货",fingerprint))).getCode());
+        jdbc.update("UPDATE customer_address SET detail_address='文一西路100号' WHERE id=?",address.id());
+        assertEquals(0L,jdbc.queryForObject("SELECT reserved_qty FROM inventory WHERE warehouse_id=? AND sku_id=?",Long.class,warehouseId,skuId));
+        assertEquals(0L,jdbc.queryForObject("SELECT COUNT(*) FROM sales_order WHERE merchant_id=?",Long.class,merchantId));
         var order = transaction.execute(status ->
-                orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货"));
+                orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货",fingerprint));
         assertEquals("PENDING_PAYMENT", order.orderStatus());
         assertEquals("UNPAID", order.paymentStatus());
         assertEquals(new BigDecimal("100.00"), order.itemAmount());
@@ -1065,7 +1080,9 @@ class Stage0MysqlIntegrationTest {
 
         // Same customer + same idempotency key returns the original order without a second reservation.
         var retry = transaction.execute(status ->
-                orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货"));
+                orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货",fingerprint));
+        assertEquals(order.orderNo(),orders.findByRequest(principal,"order-test-key-001").orderNo());
+        assertEquals("ORDER_REQUEST_CONFLICT",assertThrows(BusinessException.class,()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-test-key-001","其他备注",fingerprint))).getCode());
         assertEquals(order.orderId(), retry.orderId());
         assertEquals(order.orderNo(), retry.orderNo());
         assertEquals(2L, jdbc.queryForObject(

@@ -113,7 +113,8 @@ public class ConsumerOrderService {
                     stockItem.stockAvailable(),
                     line.sellable()
                             ? (priceAvailable ? null : "PRICE_UNAVAILABLE")
-                            : "SKU_UNAVAILABLE"
+                            : "SKU_UNAVAILABLE",
+                    specificationSnapshot(line)
             );
         }).toList();
 
@@ -132,7 +133,9 @@ public class ConsumerOrderService {
                 !blockingReasons.isEmpty() ? false : true,
                 stock.warehouseId(),
                 stock.warehouseName(),
-                List.copyOf(blockingReasons)
+                List.copyOf(blockingReasons),
+                blockingReasons.isEmpty()?fingerprint(principal,lines,quoteByScope,selectedAddress,shippingFee):null,
+                principal.merchantId()+":"+principal.customerId()
         );
     }
 
@@ -148,16 +151,28 @@ public class ConsumerOrderService {
             String idempotencyKey,
             String remark
     ) {
+        // Legacy internal callers only; the HTTP endpoint always requires a fingerprint.
+        return createOrder(principal,addressId,idempotencyKey,remark,null);
+    }
+
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public OrderView createOrder(ConsumerPrincipal principal,long addressId,String idempotencyKey,String remark,String expectedFingerprint){
         requireActiveCustomer(principal, true);
         validateIdempotencyKey(idempotencyKey);
 
-        List<Long> previousOrders = jdbc.queryForList("""
-                SELECT id FROM sales_order
-                WHERE merchant_id=? AND customer_id=? AND idempotency_key=?
-                LIMIT 1
-                """, Long.class, principal.merchantId(), principal.customerId(), idempotencyKey);
-        if (!previousOrders.isEmpty()) {
-            return loadOrder(principal, previousOrders.get(0));
+        if(expectedFingerprint!=null&&!expectedFingerprint.matches("[0-9a-f]{64}"))
+            throw BusinessException.badRequest("ORDER_CONFIRMATION_REQUIRED","请重新确认订单");
+        String safeRemark=remark==null||remark.isBlank()?null:remark.trim();
+        if(safeRemark!=null&&safeRemark.length()>500)throw BusinessException.badRequest("ORDER_REMARK_INVALID","备注最多500字符");
+        var previousOrders=jdbc.query("""
+                SELECT id,confirmation_fingerprint,remark FROM sales_order
+                WHERE merchant_id=? AND customer_id=? AND idempotency_key=? LIMIT 1 FOR UPDATE
+                """,(r,n)->new ExistingOrder(r.getLong(1),r.getString(2),r.getString(3)),principal.merchantId(),principal.customerId(),idempotencyKey);
+        if(!previousOrders.isEmpty()){
+            var prior=previousOrders.get(0);
+            if(!java.util.Objects.equals(prior.fingerprint(),expectedFingerprint)||!java.util.Objects.equals(prior.remark(),safeRemark))
+                throw BusinessException.conflict("ORDER_REQUEST_CONFLICT","此提交编号已对应其他确认内容，请查询原订单");
+            return loadOrder(principal,prior.id());
         }
 
         lockCart(principal);
@@ -190,6 +205,9 @@ public class ConsumerOrderService {
                     "商家尚未配置正式运费规则，暂不能创建待付款订单");
         }
 
+        String actualFingerprint=fingerprint(principal,lines,quoteByScope,address,shippingFee);
+        if(expectedFingerprint!=null&&!actualFingerprint.equals(expectedFingerprint))
+            throw BusinessException.conflict("ORDER_CONFIRMATION_CHANGED","商品、价格、运费或收货地址已变化，请重新确认");
         StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, true);
         if (!stock.singleWarehouseFulfillable() || stock.warehouseId() == null) {
             throw BusinessException.conflict(
@@ -218,20 +236,18 @@ public class ConsumerOrderService {
         String orderNo = generateOrderNo(createdAt);
         String addressSnapshot = writeJson(addressSnapshot(address));
         BigDecimal payableAmount = itemAmount.add(shippingFee);
-        String safeRemark = remark == null || remark.isBlank() ? null : remark.trim();
-
         jdbc.update("""
                 INSERT INTO sales_order
                     (merchant_id, order_no, customer_id, address_id, warehouse_id,
-                     idempotency_key, order_status, payment_status, fulfillment_status,
+                     idempotency_key, confirmation_fingerprint, order_status, payment_status, fulfillment_status,
                      currency, item_amount, discount_amount, shipping_fee, payable_amount,
                      paid_amount, recipient_name_snapshot, recipient_phone_snapshot,
                      address_snapshot, remark, created_at, payment_deadline_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', 'UNFULFILLED',
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', 'UNFULFILLED',
                         'CNY', ?, 0.00, ?, ?, 0.00, ?, ?, ?, ?, ?, ?)
                 """,
                 principal.merchantId(), orderNo, principal.customerId(), addressId,
-                stock.warehouseId(), idempotencyKey,
+                stock.warehouseId(), idempotencyKey,expectedFingerprint,
                 itemAmount, shippingFee, payableAmount,
                 address.recipientName(), address.phone(), addressSnapshot,
                 safeRemark, Timestamp.valueOf(createdAt), Timestamp.valueOf(paymentDeadlineAt));
@@ -282,6 +298,29 @@ public class ConsumerOrderService {
                 WHERE merchant_id=? AND id IN (""" + placeholders + ")", deleteArgs.toArray());
 
         return loadOrder(principal, orderId);
+    }
+
+    private record ExistingOrder(long id,String fingerprint,String remark){}
+    // Stable digest of exactly the data used to create an order. Not an authorization token.
+    private String fingerprint(ConsumerPrincipal p,List<CartLine> lines,Map<String,QuoteLine> prices,AddressView address,BigDecimal shipping){
+        var rows=new ArrayList<Object>();
+        for(CartLine line:lines){
+            QuoteLine q=prices.get(scopeKey(line.skuId(),line.livestreamActivityId()));
+            rows.add(java.util.Arrays.asList(line.cartItemId(),line.productId(),line.skuId(),line.productName(),
+                line.styleCode(),line.skuCode(),line.quantity(),line.livestreamActivityId(),specificationSnapshot(line),
+                q.unitPrice().stripTrailingZeros().toPlainString(),q.lineAmount().stripTrailingZeros().toPlainString(),q.priceSource()));
+        }
+        String canonical=writeJson(java.util.Arrays.asList("checkout-v1",p.merchantId(),p.customerId(),address.id(),addressSnapshot(address),rows,shipping.stripTrailingZeros().toPlainString()));
+        try{return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
+        catch(java.security.NoSuchAlgorithmException e){throw new IllegalStateException(e);}
+    }
+
+    @Transactional(readOnly=true)
+    public OrderView findByRequest(ConsumerPrincipal p,String key){
+        requireActiveCustomer(p,false);validateIdempotencyKey(key);
+        List<Long> ids=jdbc.queryForList("SELECT id FROM sales_order WHERE merchant_id=? AND customer_id=? AND idempotency_key=?",Long.class,p.merchantId(),p.customerId(),key);
+        if(ids.isEmpty())throw BusinessException.notFound("ORDER_REQUEST_NOT_FOUND","尚未查到该提交编号对应订单");
+        return loadOrder(p,ids.get(0));
     }
 
     @Transactional(readOnly = true)
@@ -798,7 +837,7 @@ public class ConsumerOrderService {
             BigDecimal unitPrice, BigDecimal lineAmount, String priceSource,
             boolean priceAvailable, boolean sellable,
             long totalAvailableQuantity, long maxSingleWarehouseAvailableQuantity,
-            boolean stockAvailable, String unavailableReason) {}
+            boolean stockAvailable, String unavailableReason,Map<String,Object> specificationSnapshot) {}
 
     public record ConfirmationView(
             List<ConfirmationItem> items,
@@ -815,7 +854,7 @@ public class ConsumerOrderService {
             boolean canCreateOrder,
             Long warehouseId,
             String warehouseName,
-            List<String> blockingReasons) {
+            List<String> blockingReasons,String confirmationFingerprint,String checkoutOwner) {
         public ConfirmationView {
             items = List.copyOf(items);
             addresses = List.copyOf(addresses);
