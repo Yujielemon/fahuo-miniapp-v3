@@ -79,6 +79,8 @@ fahuo:
     admin-username: ${FAHUO_BOOTSTRAP_ADMIN_USERNAME:}
     admin-password: ${FAHUO_BOOTSTRAP_ADMIN_PASSWORD:}
     admin-display-name: ${FAHUO_BOOTSTRAP_ADMIN_DISPLAY_NAME:系统管理员}
+  order:
+    expiry-scan-ms: ${FAHUO_ORDER_EXPIRY_SCAN_MS:30000}
 
 logging:
   level:
