@@ -64,6 +64,9 @@ fahuo:
     public-base-url: ${FAHUO_PUBLIC_FILE_BASE_URL:}
   consumer:
     merchant-code: ${FAHUO_CONSUMER_MERCHANT_CODE:fahuo}
+    wechat:
+      app-id: ${WECHAT_MINIAPP_APP_ID:}
+      app-secret: ${WECHAT_MINIAPP_APP_SECRET:}
   jwt:
     secret-base64: ${FAHUO_JWT_SECRET_BASE64}
     issuer: ${FAHUO_JWT_ISSUER:fahuo-backend}
