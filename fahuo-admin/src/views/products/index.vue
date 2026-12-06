@@ -209,8 +209,6 @@ async function saveProduct(): Promise<void> {
       productId,
       imageUrls.map((imageUrl, index) => ({
         imageUrl,
-        imageType: 'DETAIL',
-        skuId: null,
         sortOrder: index,
       }))
     )

@@ -303,31 +303,23 @@ public class ProductManagementService {
         }
 
         for (ImageCommand image : images) {
-            String type = image.imageType() == null ? "DETAIL" : image.imageType().trim().toUpperCase();
-            if (!"DETAIL".equals(type) && !"SKU".equals(type)) {
-                throw BusinessException.badRequest("PRODUCT_IMAGE_TYPE_INVALID", "图片类型仅支持 DETAIL 或 SKU");
-            }
-            if ("SKU".equals(type)) {
-                if (image.skuId() == null || !skuBelongsToProduct(merchantId, productId, image.skuId())) {
-                    throw BusinessException.badRequest("PRODUCT_IMAGE_SKU_INVALID", "规格图片必须关联当前商品的有效规格");
-                }
-            } else if (image.skuId() != null) {
-                throw BusinessException.badRequest("PRODUCT_IMAGE_SKU_INVALID", "详情图片不能关联规格");
-            }
             if (!StringUtils.hasText(image.imageUrl()) || image.imageUrl().trim().length() > 512) {
                 throw BusinessException.badRequest("PRODUCT_IMAGE_URL_INVALID", "图片地址不能为空且不能超过512个字符");
             }
         }
 
-        jdbc.update("DELETE FROM product_image WHERE merchant_id=? AND product_id=?", merchantId, productId);
+        // 本接口只维护详情图片，不触碰 product_image 中其他类型的图片记录。
+        jdbc.update("""
+                DELETE FROM product_image
+                WHERE merchant_id=? AND product_id=? AND image_type='DETAIL'
+                """, merchantId, productId);
         for (ImageCommand image : images) {
-            String type = image.imageType() == null ? "DETAIL" : image.imageType().trim().toUpperCase();
             jdbc.update("""
                     INSERT INTO product_image
                       (merchant_id, product_id, sku_id, image_url, image_type, sort_order, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, NOW(3))
-                    """, merchantId, productId, image.skuId(), image.imageUrl().trim(),
-                    type, image.sortOrder() == null ? 0 : image.sortOrder());
+                    VALUES (?, ?, NULL, ?, 'DETAIL', ?, NOW(3))
+                    """, merchantId, productId, image.imageUrl().trim(),
+                    image.sortOrder() == null ? 0 : image.sortOrder());
         }
     }
 
@@ -575,7 +567,7 @@ public class ProductManagementService {
             String skuCode, String colorName, String sizeName, String specificationJson,
             String imageUrl, Integer status, Integer sortOrder
     ) {}
-    public record ImageCommand(String imageUrl, String imageType, Long skuId, Integer sortOrder) {}
+    public record ImageCommand(String imageUrl, Integer sortOrder) {}
     public record CategorySaveCommand(
             String categoryName, Long parentId, Integer sortOrder, Integer status
     ) {}

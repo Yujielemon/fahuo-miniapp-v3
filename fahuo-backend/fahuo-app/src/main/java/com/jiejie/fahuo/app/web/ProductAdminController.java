@@ -16,7 +16,6 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -152,7 +151,7 @@ public class ProductAdminController {
             HttpServletRequest servletRequest
     ) {
         List<ImageCommand> commands = request.images().stream()
-                .map(item -> new ImageCommand(item.imageUrl(), item.imageType(), item.skuId(), item.sortOrder()))
+                .map(item -> new ImageCommand(item.imageUrl(), item.sortOrder()))
                 .toList();
         products.replaceImages(principal.merchantId(), id, commands);
         record(principal, servletRequest, "UPDATE_IMAGES", "PRODUCT", id, "更新商品图片");
@@ -267,8 +266,6 @@ public class ProductAdminController {
 
     public record ImageRequest(
             @NotBlank @Size(max = 512) String imageUrl,
-            @Pattern(regexp = "DETAIL|SKU") String imageType,
-            Long skuId,
             @Min(0) Integer sortOrder
     ) {}
 }

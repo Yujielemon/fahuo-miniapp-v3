@@ -168,8 +168,6 @@ export const productApi = {
     productId: number,
     images: Array<{
       imageUrl: string
-      imageType: 'DETAIL' | 'SKU'
-      skuId: number | null
       sortOrder: number
     }>
   ): Promise<void> {
