@@ -1,0 +1,191 @@
+package com.jiejie.fahuo.app.service;
+import com.jiejie.fahuo.common.exception.BusinessException;
+import com.jiejie.fahuo.system.service.OperationLogService;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import java.time.LocalDateTime;
+import java.util.*;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+
+@Service
+public class AdminLogisticsService {
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final AdminOrderService orders;
+    private final OperationLogService logs;
+    public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;
+    }
+    private static final String WAY="""
+        SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
+          l.sync_status,l.track_at,l.created_at,t.status AS task_status
+        FROM logistics_waybill l JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+        JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+        """;
+    private static final String JOB="""
+        SELECT id,waybill_id,mode,status,label_sha256,reason,created_by,claimed_by,claim_at,result_note,finished_at,created_at
+        FROM logistics_print_job
+        """;
+    public Page<Waybill> waybills(long m,String no,int page,int size){
+        page(page,size);List<Object> a=new ArrayList<>();a.add(m);String where=" WHERE l.merchant_id=?";
+        if(no!=null&&!no.isBlank()){if(no.length()>32)bad("LOGISTICS_QUERY","订单号无效");where+=" AND o.order_no=?";a.add(no.trim());}
+        long total=jdbc.queryForObject("SELECT COUNT(*) FROM logistics_waybill l JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id"+where,Long.class,a.toArray());
+        a.add(size);a.add((long)(page-1)*size);
+        return new Page<>(jdbc.query(WAY+where+" ORDER BY l.id DESC LIMIT ? OFFSET ?",(r,n)->mapWay(r),a.toArray()),total);
+    }
+    public Waybill register(long m,long actor,Register c){
+        if(c==null||c.orderNo()==null||c.orderNo().isBlank()||c.orderNo().length()>32||c.provider()==null
+            ||!Set.of("WECHAT","EXTERNAL").contains(c.provider())||c.providerOrderNo()==null||!c.providerOrderNo().matches("[A-Za-z0-9._:-]{1,128}")
+            ||c.carrierCode()==null||!AdminShippingService.CARRIERS.containsKey(c.carrierCode())||c.trackingNo()==null||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))
+            bad("LOGISTICS_REGISTER","外部运单登记参数无效");
+        String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
+        try{return tx.execute(s->{
+            Long oid=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,c.orderNo());
+            if(oid==null)missing();
+            Task t=jdbc.query("SELECT id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",
+                r->r.next()?new Task(r.getLong(1),r.getString(2),r.getString(3),r.getString(4)):null,m,oid);
+            if(t==null||!Set.of("PACKED","SHIPPED").contains(t.status()))bad("LOGISTICS_TASK","仅已打包或已发货订单可登记运单");
+            if("PACKED".equals(t.status()))orders.requireFulfillable(m,c.orderNo());
+            if("SHIPPED".equals(t.status())&&(!Objects.equals(t.carrier(),c.carrierCode())||!Objects.equals(t.tracking(),tracking)))bad("LOGISTICS_TRACKING_MISMATCH","必须匹配已发货单号");
+            Waybill existing=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.task_id=? AND l.status='ACTIVE' FOR UPDATE",r->r.next()?mapWay(r):null,m,t.id());
+            if(existing!=null){
+                if(existing.provider().equals(c.provider())&&existing.providerOrderNo().equals(c.providerOrderNo())&&existing.carrierCode().equals(c.carrierCode())&&existing.trackingNo().equals(tracking))return existing;
+                bad("LOGISTICS_ACTIVE_EXISTS","已有有效运单，须核实外部取消后作废");
+            }
+            // Prevent a pre-shipment registration from claiming a tracking number already shipped elsewhere.
+            Long used=jdbc.queryForObject("SELECT COUNT(*) FROM shipping_task WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND id<>?",Long.class,m,c.carrierCode(),tracking,t.id());
+            if(used!=null&&used>0)bad("LOGISTICS_DUPLICATE","物流单号已使用");
+            jdbc.update("INSERT INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,?,?,?,?,?)",m,t.id(),c.provider(),c.providerOrderNo(),c.carrierCode(),tracking,actor);
+            long id=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+            log(m,actor,"REGISTER",id);
+            return get(m,id);
+        });}catch(DuplicateKeyException e){throw BusinessException.conflict("LOGISTICS_DUPLICATE","物流单号或有效运单已存在");}
+    }
+    public Waybill get(long m,long id){
+        Waybill w=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.id=?",r->r.next()?mapWay(r):null,m,id);
+        if(w==null)missing();return w;
+    }
+    // Order -> shipping task -> waybill; serialize with shipping, refund and print changes.
+    private Waybill lock(long m,long id){
+        Long orderId=jdbc.query("""
+            SELECT t.order_id FROM logistics_waybill l JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+            WHERE l.merchant_id=? AND l.id=?
+            """,r->r.next()?r.getLong(1):null,m,id);
+        if(orderId==null)missing();
+        jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,orderId);
+        jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,orderId);
+        Waybill w=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.id=? FOR UPDATE",r->r.next()?mapWay(r):null,m,id);
+        if(w==null)missing();return w;
+    }
+    private void ready(Waybill w){
+        if(!"ACTIVE".equals(w.status())||!"PACKED".equals(w.taskStatus()))bad("LOGISTICS_NOT_PRINTABLE","仅有效且未发货的已打包运单允许打印");
+    }
+    public Waybill upload(long m,long id,long actor,byte[] bytes){
+        // This is an opaque provider PDF attachment, NOT a renderer or malware scan.
+        if(bytes==null||bytes.length<16||bytes.length>2*1024*1024
+            ||!new String(bytes,0,5,StandardCharsets.US_ASCII).equals("%PDF-")
+            ||!new String(bytes,Math.max(0,bytes.length-1024),Math.min(1024,bytes.length),StandardCharsets.US_ASCII).contains("%%EOF"))
+            throw BusinessException.badRequest("LOGISTICS_PDF_INVALID","仅接受2MiB以内的平台原始PDF面单");
+        String hash;
+        try{hash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));}catch(Exception e){throw new IllegalStateException("面单摘要失败");}
+        return tx.execute(s->{
+            Waybill w=lock(m,id);ready(w);orders.requireFulfillable(m,w.orderNo());
+            if(w.labelSha256()!=null){if(w.labelSha256().equals(hash))return w;bad("LOGISTICS_LABEL_IMMUTABLE","面单已登记，不允许覆盖");}
+            jdbc.update("UPDATE logistics_waybill SET label_pdf=?,label_sha256=? WHERE merchant_id=? AND id=?",bytes,hash,m,id);
+            log(m,actor,"UPLOAD_PDF",id);return get(m,id);
+        });
+    }
+    public Waybill voidExternal(long m,long id,long actor,String note){
+        note=note(note);String reason=note;
+        return tx.execute(s->{
+            Waybill w=lock(m,id);
+            if("VOID".equals(w.status()))return w;
+            if("SHIPPED".equals(w.taskStatus()))bad("LOGISTICS_SHIPPED","已发货运单不可作废");
+            if(!jdbc.query("SELECT id FROM logistics_print_job WHERE merchant_id=? AND waybill_id=? AND status='CLAIMED' FOR UPDATE",(r,n)->r.getLong(1),m,id).isEmpty())
+                bad("LOGISTICS_PRINT_IN_PROGRESS","先核实已领取的打印任务");
+            jdbc.update("UPDATE logistics_print_job SET status='CANCELLED',result_note='运单作废',finished_at=NOW(3) WHERE merchant_id=? AND waybill_id=? AND status='QUEUED'",m,id);
+            jdbc.update("UPDATE logistics_waybill SET status='VOID',void_reason=?,label_pdf=NULL WHERE merchant_id=? AND id=?",reason,m,id);
+            log(m,actor,"VOID_EXTERNAL",id);return get(m,id);
+        });
+    }
+    public Page<PrintJob> jobs(long m,String mode,String status,int page,int size){
+        page(page,size);List<Object> a=new ArrayList<>();a.add(m);String where=" WHERE merchant_id=?";
+        if(mode!=null&&!mode.isBlank()){if(!Set.of("LOCAL","CLOUD").contains(mode))bad("LOGISTICS_QUERY","打印模式无效");where+=" AND mode=?";a.add(mode);}
+        if(status!=null&&!status.isBlank()){if(!Set.of("QUEUED","CLAIMED","SUBMITTED","UNKNOWN","CANCELLED").contains(status))bad("LOGISTICS_QUERY","打印状态无效");where+=" AND status=?";a.add(status);}
+        long total=jdbc.queryForObject("SELECT COUNT(*) FROM logistics_print_job"+where,Long.class,a.toArray());a.add(size);a.add((long)(page-1)*size);
+        return new Page<>(jdbc.query(JOB+where+" ORDER BY id DESC LIMIT ? OFFSET ?",(r,n)->mapJob(r),a.toArray()),total);
+    }
+    public PrintJob enqueue(long m,long actor,PrintCommand c){
+        if(c==null||c.waybillId()==null||c.mode()==null||!Set.of("LOCAL","CLOUD").contains(c.mode())||c.requestKey()==null||!c.requestKey().matches("[A-Za-z0-9_-]{16,64}"))
+            bad("LOGISTICS_PRINT_INVALID","打印任务参数无效");
+        String reason=note(c.reason());
+        try{return tx.execute(s->{
+            Waybill w=lock(m,c.waybillId());
+            PrintJob existing=jdbc.query(JOB+" WHERE merchant_id=? AND request_key=? FOR UPDATE",r->r.next()?mapJob(r):null,m,c.requestKey());
+            if(existing!=null){if(existing.waybillId()==w.id()&&existing.mode().equals(c.mode())&&existing.createdBy()==actor&&existing.reason().equals(reason))return existing;bad("LOGISTICS_PRINT_KEY","请求编号冲突");}
+            ready(w);orders.requireFulfillable(m,w.orderNo());
+            if(w.labelSha256()==null)bad("LOGISTICS_LABEL_MISSING","先上传真实平台PDF面单");
+            if(!jdbc.query("SELECT id FROM logistics_print_job WHERE merchant_id=? AND waybill_id=? AND status IN ('QUEUED','CLAIMED') FOR UPDATE",(r,n)->r.getLong(1),m,w.id()).isEmpty())
+                bad("LOGISTICS_PRINT_PENDING","已有未完成打印任务，请先核实");
+            jdbc.update("INSERT INTO logistics_print_job(merchant_id,waybill_id,request_key,mode,label_sha256,reason,created_by) VALUES(?,?,?,?,?,?,?)",m,w.id(),c.requestKey(),c.mode(),w.labelSha256(),reason,actor);
+            long id=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
+            logs.record(m,actor,"LOGISTICS","PRINT_ENQUEUE","PRINT_JOB",id,"创建面单打印任务",null,null);return job(m,id,false);
+        });}catch(DuplicateKeyException e){throw BusinessException.conflict("LOGISTICS_PRINT_KEY","请求编号冲突，请查询打印任务");}
+    }
+    public PrintJob claim(long m,long id,long actor,String mode){
+        return tx.execute(s->{
+            PrintJob before=job(m,id,false);Waybill w=lock(m,before.waybillId());PrintJob j=job(m,id,true);
+            if(!j.mode().equals(mode)||!"QUEUED".equals(j.status()))bad("LOGISTICS_PRINT_CLAIM","任务已领取或模式不匹配");
+            ready(w);orders.requireFulfillable(m,w.orderNo());
+            if(!Objects.equals(w.labelSha256(),j.labelSha256()))bad("LOGISTICS_LABEL_CHANGED","面单已变化");
+            jdbc.update("UPDATE logistics_print_job SET status='CLAIMED',claimed_by=?,claim_at=NOW(3) WHERE merchant_id=? AND id=?",actor,m,id);
+            logs.record(m,actor,"LOGISTICS","PRINT_CLAIM","PRINT_JOB",id,"领取打印任务",null,null);return job(m,id,false);
+        });
+    }
+    public byte[] pdf(long m,long id,long actor,String mode){
+        return tx.execute(s->{
+            PrintJob before=job(m,id,false);Waybill w=lock(m,before.waybillId());PrintJob j=job(m,id,true);
+            if(!j.mode().equals(mode)||!"CLAIMED".equals(j.status())||!Objects.equals(j.claimedBy(),actor))bad("LOGISTICS_PRINT_ACCESS","仅任务领取人可下载面单");
+            ready(w);orders.requireFulfillable(m,w.orderNo());
+            byte[] bytes=jdbc.query("SELECT label_pdf FROM logistics_waybill WHERE merchant_id=? AND id=?",r->r.next()?r.getBytes(1):null,m,w.id());
+            if(bytes==null||!Objects.equals(w.labelSha256(),j.labelSha256()))bad("LOGISTICS_LABEL_CHANGED","面单不可用");
+            logs.record(m,actor,"LOGISTICS","PRINT_DOWNLOAD","PRINT_JOB",id,"下载受控面单附件",null,null);return bytes;
+        });
+    }
+    public PrintJob finish(long m,long id,long actor,String mode,Finish c){
+        if(c==null||c.status()==null||!Set.of("SUBMITTED","UNKNOWN","CANCELLED").contains(c.status()))bad("LOGISTICS_PRINT_RESULT","结果无效");
+        String note=note(c.note());
+        return tx.execute(s->{
+            PrintJob before=job(m,id,false);lock(m,before.waybillId());PrintJob j=job(m,id,true);
+            if(!j.mode().equals(mode))bad("LOGISTICS_PRINT_ACCESS","模式不匹配");
+            if("QUEUED".equals(j.status())&&"CANCELLED".equals(c.status())&&j.createdBy()==actor){
+                // Cancelling an unclaimed job is safe.
+            }else if("CLAIMED".equals(j.status())&&Objects.equals(j.claimedBy(),actor)&&!"CANCELLED".equals(c.status())){
+                // SUBMITTED is spool/viewer acknowledgement only, never physical print proof.
+            }else if(j.status().equals(c.status())&&Objects.equals(j.resultNote(),note)&&(Objects.equals(j.claimedBy(),actor)||j.createdBy()==actor))return j;
+            else bad("LOGISTICS_PRINT_STATE","只能由领取人记录提交或未知结果；未领取可由创建人取消");
+            jdbc.update("UPDATE logistics_print_job SET status=?,result_note=?,finished_at=NOW(3) WHERE merchant_id=? AND id=?",c.status(),note,m,id);
+            logs.record(m,actor,"LOGISTICS","PRINT_RESULT","PRINT_JOB",id,"记录打印处理结果",null,null);
+            return job(m,id,false);
+        });
+    }
+    private PrintJob job(long m,long id,boolean lock){PrintJob j=jdbc.query(JOB+" WHERE merchant_id=? AND id=?"+(lock?" FOR UPDATE":""),r->r.next()?mapJob(r):null,m,id);if(j==null)missing();return j;}
+    private void page(int p,int s){if(p<1||p>100000||s<1||s>100)bad("LOGISTICS_PAGE","分页参数无效");}
+    private String note(String s){if(s==null||s.isBlank()||s.length()>255)bad("LOGISTICS_NOTE","请填写1至255字处理说明");return s.trim();}
+    private void log(long m,long actor,String action,long id){logs.record(m,actor,"LOGISTICS",action,"WAYBILL",id,"物流面单操作",null,null);}
+    private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
+    private void missing(){throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流任务不存在");}
+    private Waybill mapWay(java.sql.ResultSet r)throws java.sql.SQLException{return new Waybill(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class),r.getString(13));}
+    private PrintJob mapJob(java.sql.ResultSet r)throws java.sql.SQLException{return new PrintJob(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getObject(8,Long.class),r.getObject(9,LocalDateTime.class),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class));}
+    private record Task(long id,String status,String carrier,String tracking){}
+    public record Register(String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo){}
+    public record Waybill(long id,long taskId,String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo,String status,String labelSha256,String syncStatus,LocalDateTime trackAt,LocalDateTime createdAt,String taskStatus){}
+    public record PrintCommand(Long waybillId,String mode,String requestKey,String reason){}
+    public record Finish(String status,String note){}
+    public record PrintJob(long id,long waybillId,String mode,String status,String labelSha256,String reason,long createdBy,Long claimedBy,LocalDateTime claimAt,String resultNote,LocalDateTime finishedAt,LocalDateTime createdAt){}
+    public record Page<T>(List<T> items,long total){}
+}

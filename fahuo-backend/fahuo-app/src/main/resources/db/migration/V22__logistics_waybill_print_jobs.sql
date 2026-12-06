@@ -1,0 +1,61 @@
+CREATE TABLE logistics_waybill (
+ id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+ merchant_id BIGINT UNSIGNED NOT NULL,
+ task_id BIGINT UNSIGNED NOT NULL,
+ provider VARCHAR(16) NOT NULL,
+ provider_order_no VARCHAR(128) NOT NULL,
+ carrier_code VARCHAR(24) NOT NULL,
+ tracking_no VARCHAR(64) NOT NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'ACTIVE',
+ active_task_id BIGINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN status='ACTIVE' THEN task_id ELSE NULL END) STORED,
+ label_pdf MEDIUMBLOB NULL,
+ label_sha256 CHAR(64) NULL,
+ created_by BIGINT UNSIGNED NOT NULL,
+ void_reason VARCHAR(255) NULL,
+ sync_at DATETIME(3) NULL,
+ sync_key VARCHAR(36) NULL,
+ sync_status VARCHAR(24) NULL,
+ track_json JSON NULL,
+ track_at DATETIME(3) NULL,
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ PRIMARY KEY(id),
+ UNIQUE KEY uk_waybill_active(merchant_id,active_task_id),
+ UNIQUE KEY uk_waybill_tracking(merchant_id,carrier_code,tracking_no),
+ UNIQUE KEY uk_waybill_merchant_id(merchant_id,id),
+ KEY idx_waybill_task(merchant_id,task_id,id),
+ CONSTRAINT fk_waybill_task FOREIGN KEY(task_id) REFERENCES shipping_task(id),
+ CONSTRAINT ck_waybill_status CHECK(status IN ('ACTIVE','VOID')),
+ CONSTRAINT ck_waybill_provider CHECK(provider IN ('WECHAT','EXTERNAL'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+CREATE TABLE logistics_print_job (
+ id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+ merchant_id BIGINT UNSIGNED NOT NULL,
+ waybill_id BIGINT UNSIGNED NOT NULL,
+ request_key VARCHAR(64) NOT NULL,
+ mode VARCHAR(12) NOT NULL,
+ status VARCHAR(16) NOT NULL DEFAULT 'QUEUED',
+ label_sha256 CHAR(64) NOT NULL,
+ reason VARCHAR(255) NOT NULL,
+ created_by BIGINT UNSIGNED NOT NULL,
+ claimed_by BIGINT UNSIGNED NULL,
+ claim_at DATETIME(3) NULL,
+ result_note VARCHAR(255) NULL,
+ finished_at DATETIME(3) NULL,
+ created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+ PRIMARY KEY(id),
+ UNIQUE KEY uk_print_request(merchant_id,request_key),
+ KEY idx_print_status(merchant_id,mode,status,id),
+ KEY idx_print_waybill(merchant_id,waybill_id,id),
+ CONSTRAINT fk_print_waybill FOREIGN KEY(merchant_id,waybill_id) REFERENCES logistics_waybill(merchant_id,id),
+ CONSTRAINT ck_print_mode CHECK(mode IN ('LOCAL','CLOUD')),
+ CONSTRAINT ck_print_status CHECK(status IN ('QUEUED','CLAIMED','SUBMITTED','UNKNOWN','CANCELLED'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+INSERT INTO sys_permission(permission_code,permission_name,permission_type,resource_path,http_method,status)
+VALUES ('LOGISTICS_READ','查看物流面单及任务','API','/api/v1/admin/logistics','GET',1),
+ ('LOGISTICS_MANAGE','登记或作废外部面单','API','/api/v1/admin/logistics/waybills','POST',1),
+ ('LOGISTICS_PRINT','申请及本地打印面单','API','/api/v1/admin/logistics/prints','POST',1),
+ ('LOGISTICS_CLOUD_AGENT','云打印执行与回执','API','/api/v1/admin/logistics/prints/{id}/claim','POST',1),
+ ('LOGISTICS_SYNC','查询物流平台轨迹','API','/api/v1/admin/logistics/waybills/{id}/sync','POST',1);
+INSERT IGNORE INTO sys_role_permission(role_id,permission_id)
+SELECT r.id,p.id FROM sys_role r JOIN sys_permission p ON p.permission_code IN ('LOGISTICS_READ','LOGISTICS_MANAGE','LOGISTICS_PRINT','LOGISTICS_CLOUD_AGENT','LOGISTICS_SYNC')
+WHERE r.role_code='SUPER_ADMIN' AND p.status=1;

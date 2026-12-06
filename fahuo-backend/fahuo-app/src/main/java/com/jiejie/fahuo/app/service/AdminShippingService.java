@@ -93,6 +93,8 @@ public class AdminShippingService {
             Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
             if("CANCELLED".equals(t.status()))return row(m,no);
             if(!"UNFULFILLED".equals(o.fulfillment())||"SHIPPED".equals(t.status()))bad("SHIPPING_STATE","已发货任务不可取消");
+            if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())
+                bad("SHIPPING_WAYBILL_ACTIVE","先核实外部运单取消并作废登记");
             jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",m,t.id());
             event(m,t.id(),actor,"CANCEL",note.trim());
             return row(m,no);
@@ -112,6 +114,11 @@ public class AdminShippingService {
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
                 // Same order lock as payment settlement/refund creation. Re-check at final confirmation.
                 orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+                var label=jdbc.query("SELECT carrier_code,tracking_no FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
+                    r->r.next()?List.of(r.getString(1),r.getString(2)):null,m,t.id());
+                if(label!=null&&(!label.get(0).equals(c.carrierCode())||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
+                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,c.carrierCode(),tracking,t.id()).isEmpty())
+                    bad("SHIPPING_WAYBILL_DUPLICATE","物流单号已登记在其他运单或已作废");
                 jdbc.update("UPDATE shipping_task SET status='SHIPPED',carrier_code=?,tracking_no=?,shipped_by=?,shipped_at=NOW(3) WHERE merchant_id=? AND id=?",c.carrierCode(),tracking,actor,m,t.id());
                 int changed=jdbc.update("UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED' WHERE merchant_id=? AND id=? AND order_status='PAID' AND fulfillment_status='UNFULFILLED'",m,o.id());
                 if(changed!=1)throw new IllegalStateException("订单发货状态发生变化");

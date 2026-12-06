@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(21, jdbc.queryForObject(
+        assertEquals(22, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1477,6 +1477,23 @@ class Stage0MysqlIntegrationTest {
         shipping.create(merchantId,normal.orderNo(),actor);
         var normalItem=shipping.detail(merchantId,normal.orderNo()).items().get(0);
         shipping.pack(merchantId,normal.orderNo(),actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(normalItem.itemId(),1)));
+        var logistics=new com.jiejie.fahuo.app.service.AdminLogisticsService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),adminOrders,new com.jiejie.fahuo.system.service.OperationLogService(jdbc));
+        var waybill=logistics.register(merchantId,actor,new com.jiejie.fahuo.app.service.AdminLogisticsService.Register(normal.orderNo(),"EXTERNAL","external-test-1","SF","SF123456789"));
+        assertThrows(BusinessException.class,()->logistics.get(otherMerchant,waybill.id()));
+        assertThrows(BusinessException.class,()->shipping.cancel(merchantId,normal.orderNo(),actor,"已有运单"));
+        assertThrows(BusinessException.class,()->shipping.ship(merchantId,normal.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF999999999")));
+        byte[] fixture="%PDF-1.4\nfixture-not-a-real-label\n%%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        assertNotNull(logistics.upload(merchantId,waybill.id(),actor,fixture).labelSha256());
+        var print=new com.jiejie.fahuo.app.service.AdminLogisticsService.PrintCommand(waybill.id(),"LOCAL","print-test-key-0001","测试");
+        var job=logistics.enqueue(merchantId,actor,print);
+        assertEquals(job.id(),logistics.enqueue(merchantId,actor,print).id());
+        assertThrows(BusinessException.class,()->logistics.claim(merchantId,job.id(),actor,"CLOUD"));
+        assertThrows(BusinessException.class,()->logistics.pdf(merchantId,job.id(),actor,"LOCAL"));
+        logistics.claim(merchantId,job.id(),actor,"LOCAL");
+        assertArrayEquals(fixture,logistics.pdf(merchantId,job.id(),actor,"LOCAL"));
+        assertThrows(BusinessException.class,()->logistics.claim(merchantId,job.id(),actor,"LOCAL"));
+        assertThrows(BusinessException.class,()->logistics.voidExternal(merchantId,waybill.id(),actor,"作废"));
+        assertEquals("SUBMITTED",logistics.finish(merchantId,job.id(),actor,"LOCAL",new com.jiejie.fahuo.app.service.AdminLogisticsService.Finish("SUBMITTED","已提交打印")).status());
         var result=shipping.batch(merchantId,actor,java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.BatchItem(normal.orderNo(),"SF","SF123456789"),new com.jiejie.fahuo.app.service.AdminShippingService.BatchItem("missing","SF","SF987654321")));
         assertTrue(result.get(0).success());assertFalse(result.get(1).success());
         var shipped=shipping.ship(merchantId,normal.orderNo(),actor,new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SF123456789"));
