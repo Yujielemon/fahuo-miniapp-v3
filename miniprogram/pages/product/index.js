@@ -61,6 +61,7 @@ Page({
     loading: true,
     error: '',
     product: null,
+    productId: '',
     skus: [],
     gallery: [],
     colorOptions: [],
@@ -77,6 +78,7 @@ Page({
       this.setData({ loading: false, error: '缺少商品编号，无法打开商品详情' })
       return
     }
+    this.setData({ productId: options.id })
     this.loadProduct(options.id)
   },
 
@@ -215,8 +217,10 @@ Page({
   },
 
   retry() {
-    if (this.data.product) return
-    // 页面重试需要保留原始商品 ID；正常情况下由重新进入页面触发加载。
-    wx.showToast({ title: '请返回搜索结果重新打开', icon: 'none' })
+    if (this.data.productId) {
+      this.loadProduct(this.data.productId)
+      return
+    }
+    wx.navigateBack()
   }
 })
