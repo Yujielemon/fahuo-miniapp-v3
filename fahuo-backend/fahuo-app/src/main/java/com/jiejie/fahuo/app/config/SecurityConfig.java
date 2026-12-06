@@ -59,6 +59,8 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**"
                         ).permitAll()
+                        // 消费者浏览商品不要求登录；下单、购物车和个人数据接口仍需认证。
+                        .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/skus/**").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .anyRequest().authenticated())
                 .exceptionHandling(ex -> ex
