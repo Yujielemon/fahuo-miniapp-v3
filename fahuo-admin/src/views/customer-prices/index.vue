@@ -155,7 +155,7 @@ onMounted(() => { void load() })
     </div>
 
     <el-alert
-      title="客户专属价按客户身份匹配。若客户专属价与直播活动价同时命中，最终成交价优先级仍待确认；价格试算会明确标记冲突，不会自行选价。"
+      title="客户专属价按客户身份匹配。若客户专属价与直播活动价同时命中，系统自动比较两者并取较低价。"
       type="warning"
       :closable="false"
       show-icon
