@@ -411,14 +411,14 @@ public class ConsumerPaymentService {
                     SELECT id, merchant_id, order_id, customer_id, out_trade_no,
                            amount, status, transaction_id
                     FROM payment_transaction
-                    WHERE merchant_id=? AND out_trade_no=?
+                    WHERE out_trade_no=?
                     FOR UPDATE
                     """, rs -> rs.next() ? new PaymentRow(
                     rs.getLong("id"), rs.getLong("merchant_id"), rs.getLong("order_id"),
                     rs.getLong("customer_id"), rs.getString("out_trade_no"),
                     rs.getBigDecimal("amount"), rs.getString("status"),
                     rs.getString("transaction_id")) : null,
-                    merchantIdAsLong(), transaction.getOutTradeNo());
+                    transaction.getOutTradeNo());
             if (payment == null) {
                 throw new ResponseStatusException(HttpStatus.NOT_FOUND, "微信支付单号不存在");
             }
