@@ -1,0 +1,39 @@
+package com.jiejie.fahuo.app.web;
+
+import com.jiejie.fahuo.app.service.AdminRefundService;
+import com.jiejie.fahuo.auth.model.StaffPrincipal;
+import com.jiejie.fahuo.common.api.ApiResponse;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import java.math.BigDecimal;
+import java.util.List;
+
+@RestController
+@RequestMapping("/api/v1/admin/finance/refunds")
+public class AdminRefundController {
+    private final AdminRefundService refunds;
+    public AdminRefundController(AdminRefundService refunds){this.refunds=refunds;}
+    @PostMapping
+    @PreAuthorize("hasAuthority('REFUND_MANAGE')")
+    public ApiResponse<AdminRefundService.RefundView> create(@AuthenticationPrincipal StaffPrincipal staff,@RequestBody CreateRequest request){
+        return ApiResponse.success(refunds.create(staff.merchantId(),staff.staffId(),request.outTradeNo(),request.amount(),request.reason(),request.idempotencyKey()));
+    }
+    @GetMapping
+    @PreAuthorize("hasAuthority('REFUND_READ')")
+    public ApiResponse<List<AdminRefundService.RefundView>> list(@AuthenticationPrincipal StaffPrincipal staff,
+            @RequestParam(required=false) String outTradeNo,@RequestParam(defaultValue="50") int limit){
+        return ApiResponse.success(refunds.list(staff.merchantId(),outTradeNo,limit));
+    }
+    @GetMapping("/{no}")
+    @PreAuthorize("hasAuthority('REFUND_READ')")
+    public ApiResponse<AdminRefundService.RefundView> get(@AuthenticationPrincipal StaffPrincipal staff,@PathVariable String no){
+        return ApiResponse.success(refunds.get(staff.merchantId(),no));
+    }
+    @PostMapping("/{no}/sync")
+    @PreAuthorize("hasAuthority('REFUND_MANAGE')")
+    public ApiResponse<AdminRefundService.RefundView> sync(@AuthenticationPrincipal StaffPrincipal staff,@PathVariable String no){
+        return ApiResponse.success(refunds.sync(staff.merchantId(),no));
+    }
+    public record CreateRequest(String outTradeNo,BigDecimal amount,String reason,String idempotencyKey){}
+}

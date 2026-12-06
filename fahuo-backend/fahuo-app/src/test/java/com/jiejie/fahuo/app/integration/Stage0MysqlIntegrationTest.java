@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(13, jdbc.queryForObject(
+        assertEquals(14, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1199,6 +1199,41 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0L, adminPayments.list(otherMerchant, null, null, false, 1, 20).total());
         assertThrows(com.jiejie.fahuo.common.exception.BusinessException.class,
                 () -> adminPayments.list(merchantId, null, "INVALID", false, 1, 20));
+        // Simulate the WeChat gateway: no real refund or network call.
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        var remote = new java.util.concurrent.atomic.AtomicReference<com.jiejie.fahuo.app.wechat.WechatRefundGateway.RefundResult>();
+        var fail = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var refundGateway = new com.jiejie.fahuo.app.wechat.WechatRefundGateway() {
+            public boolean isEnabled(){return true;}
+            public boolean refundCreationEnabled(){return true;}
+            public RefundResult createRefund(String transactionId,String no,long fen,long total,String reason){
+                calls.incrementAndGet();
+                remote.set(new RefundResult(no,outTradeNo,transactionId,"refund-"+no,"SUCCESS",fen,total,"CNY"));
+                if(fail.getAndSet(false))throw new IllegalStateException("simulated timeout");
+                return remote.get();
+            }
+            public RefundResult queryRefund(String no){return remote.get();}
+            public String parseRefundNotification(String serial,String nonce,String signature,String timestamp,String signType,String body){
+                throw new UnsupportedOperationException();
+            }
+        };
+        var refunds = new com.jiejie.fahuo.app.service.AdminRefundService(jdbc,refundGateway,
+                new DataSourceTransactionManager(jdbc.getDataSource()));
+        var pending = refunds.create(merchantId,1L,outTradeNo,new BigDecimal("40.00"),"测试退款","refund-key-test-001");
+        assertEquals("UNKNOWN",pending.status());
+        var confirmed = refunds.create(merchantId,1L,outTradeNo,new BigDecimal("40.00"),"测试退款","refund-key-test-001");
+        assertEquals(pending.outRefundNo(),confirmed.outRefundNo());
+        assertEquals("SUCCESS",confirmed.status());
+        refunds.verifiedNotification(confirmed.outRefundNo());
+        assertEquals("SUCCESS",refunds.get(merchantId,confirmed.outRefundNo()).status());
+        assertEquals(2,calls.get());
+        assertThrows(BusinessException.class,()->refunds.create(merchantId,1L,outTradeNo,new BigDecimal("61.00"),"超额","refund-key-test-002"));
+        assertThrows(BusinessException.class,()->refunds.create(merchantId,1L,outTradeNo,new BigDecimal("41.00"),"测试退款","refund-key-test-001"));
+        assertThrows(BusinessException.class,()->refunds.get(otherMerchant,confirmed.outRefundNo()));
+        assertEquals(0,refunds.list(otherMerchant,null,50).size());
+        assertEquals(1,refunds.list(merchantId,outTradeNo,50).size());
+        assertEquals(8L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT paid_amount FROM sales_order WHERE id=?",BigDecimal.class,order.orderId()));
         // Simulate an exception queue entry, not a real payment state transition.
         jdbc.update("UPDATE sales_order SET order_status='PAYMENT_REVIEW',payment_review_reason='test review' WHERE id=?", order.orderId());
         var review = adminPayments.list(merchantId, null, null, true, 1, 20);

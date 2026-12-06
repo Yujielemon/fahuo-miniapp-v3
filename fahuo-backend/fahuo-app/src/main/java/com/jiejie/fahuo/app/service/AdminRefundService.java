@@ -1,0 +1,182 @@
+package com.jiejie.fahuo.app.service;
+
+import com.jiejie.fahuo.app.wechat.WechatRefundGateway;
+import com.jiejie.fahuo.app.wechat.WechatRefundGateway.RefundResult;
+import com.jiejie.fahuo.common.exception.BusinessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+@Service
+public class AdminRefundService {
+    private static final Logger log = LoggerFactory.getLogger(AdminRefundService.class);
+    private static final Set<String> REMOTE = Set.of("PROCESSING","SUCCESS","CLOSED","ABNORMAL");
+    private final JdbcTemplate jdbc;
+    private final WechatRefundGateway gateway;
+    private final TransactionTemplate tx;
+    public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager) {
+        this.jdbc = jdbc; this.gateway = gateway; this.tx = new TransactionTemplate(manager);
+    }
+
+    public RefundView create(long merchantId, long operatorId, String tradeNo, BigDecimal amount, String reason, String key) {
+        if (!gateway.refundCreationEnabled()) throw BusinessException.conflict("REFUND_DISABLED","微信退款尚未启用");
+        if (tradeNo == null || !tradeNo.matches("[A-Za-z0-9]{32}") || amount == null || amount.signum() <= 0
+                || amount.scale() > 2 || amount.compareTo(new BigDecimal("9999999999.99")) > 0
+                || reason == null || reason.isBlank() || reason.length() > 80
+                || key == null || !key.matches("[A-Za-z0-9_-]{16,64}")) {
+            throw BusinessException.badRequest("REFUND_INVALID","退款参数无效");
+        }
+        String cleanReason = reason.trim();
+        RefundRow row = tx.execute(s -> {
+            // Lock the order first, consistent with payment settlement, then lock payment.
+            Long orderId = jdbc.query("SELECT order_id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?",
+                    rs -> rs.next() ? rs.getLong(1) : null, merchantId, tradeNo);
+            if (orderId == null) throw BusinessException.notFound("PAYMENT_NOT_FOUND","支付单不存在");
+            OrderRow order = jdbc.query("""
+                    SELECT order_status,payment_status,fulfillment_status FROM sales_order
+                    WHERE merchant_id=? AND id=? FOR UPDATE
+                    """, rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3)) : null,
+                    merchantId, orderId);
+            PaymentRow p = jdbc.query("""
+                    SELECT id,transaction_id,amount,status,currency FROM payment_transaction
+                    WHERE merchant_id=? AND out_trade_no=? FOR UPDATE
+                    """, rs -> rs.next() ? new PaymentRow(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3),
+                    rs.getString(4),rs.getString(5)) : null, merchantId, tradeNo);
+            if (p == null) throw BusinessException.notFound("PAYMENT_NOT_FOUND","支付单不存在");
+            RefundRow existing = findByKey(merchantId,key);
+            if (existing != null) {
+                if (existing.paymentId()!=p.id() || existing.amount().compareTo(amount)!=0 || !existing.reason().equals(cleanReason))
+                    throw BusinessException.conflict("REFUND_IDEMPOTENCY_CONFLICT","退款幂等键已用于其他请求");
+                return existing;
+            }
+            if (order == null || !"PAID".equals(order.status()) || !"PAID".equals(order.paymentStatus())
+                    || !"UNFULFILLED".equals(order.fulfillment()) || !"SUCCESS".equals(p.status())
+                    || !"CNY".equals(p.currency()) || p.transactionId()==null || p.transactionId().isBlank())
+                throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","仅支持正常已支付且未发货订单；异常收款及售后需另行核实");
+            // Reserve every refund including unknown/abnormal/closed; never free a disputed amount automatically.
+            BigDecimal reserved = jdbc.queryForObject("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND payment_id=?",
+                    BigDecimal.class, merchantId, p.id());
+            if (reserved == null || reserved.add(amount).compareTo(p.amount())>0)
+                throw BusinessException.conflict("REFUND_AMOUNT_EXCEEDED","超过可申请退款金额");
+            String no = UUID.randomUUID().toString().replace("-","");
+            jdbc.update("""
+                    INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason)
+                    VALUES(?,?,?,?,?,?,?)
+                    """,merchantId,p.id(),operatorId,key,no,amount,cleanReason);
+            return find(merchantId,no,false);
+        });
+        Objects.requireNonNull(row);
+        // The same merchant refund number is always reused after an uncertain response.
+        if ("CREATING".equals(row.status()) || "UNKNOWN".equals(row.status())) {
+            try {
+                apply(row.merchantId(),row.no(), gateway.createRefund(row.transactionId(),row.no(),fen(row.amount()),fen(row.total()),row.reason()));
+            } catch (RuntimeException ex) {
+                markUnknown(row.no());
+                log.warn("退款申请待核实，退款单号={}",row.no());
+            }
+        }
+        return get(merchantId,row.no());
+    }
+
+    public RefundView get(long merchantId,String no) { return view(require(merchantId,no)); }
+    public List<RefundView> list(long merchantId, String tradeNo, int limit) {
+        if (limit<1 || limit>200 || (tradeNo!=null && tradeNo.length()>32))
+            throw BusinessException.badRequest("REFUND_QUERY_INVALID","退款查询参数无效");
+        String sql=SELECT+" WHERE r.merchant_id=?"+(tradeNo==null||tradeNo.isBlank()?"":" AND p.out_trade_no=?")+" ORDER BY r.id DESC LIMIT ?";
+        return (tradeNo==null||tradeNo.isBlank()?jdbc.query(sql,(rs,n)->map(rs),merchantId,limit):
+                jdbc.query(sql,(rs,n)->map(rs),merchantId,tradeNo,limit)).stream().map(this::view).toList();
+    }
+    public RefundView sync(long merchantId,String no) {
+        require(merchantId,no);
+        apply(merchantId,no,gateway.queryRefund(no));
+        return get(merchantId,no);
+    }
+    public void verifiedNotification(String no) {
+        Long merchantId=jdbc.query("SELECT merchant_id FROM payment_refund WHERE out_refund_no=?",
+                rs->rs.next()?rs.getLong(1):null,no);
+        if (merchantId==null) throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
+        // Re-query through the signed SDK, rather than trusting callback fields as settlement data.
+        sync(merchantId,no);
+    }
+    @Scheduled(fixedDelayString="${fahuo.payment.wechat.refund-scan-ms:60000}")
+    public void reconcile() {
+        if (!gateway.isEnabled()) return;
+        List<Pending> rows=jdbc.query("""
+                SELECT merchant_id,out_refund_no FROM payment_refund
+                WHERE status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL')
+                  AND updated_at < DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
+                ORDER BY updated_at,id LIMIT 30
+                """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
+        for (Pending row:rows) {
+            try { sync(row.merchantId(),row.no()); }
+            catch (RuntimeException ex) {
+                markUnknown(row.no());
+                log.warn("退款查单待核实，退款单号={}",row.no());
+            }
+        }
+    }
+    private void markUnknown(String no) {
+        jdbc.update("""
+                UPDATE payment_refund SET status=CASE WHEN status='CREATING' THEN 'UNKNOWN' ELSE status END,updated_at=NOW(3)
+                WHERE out_refund_no=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL')
+                """,no);
+    }
+    private void apply(long merchantId,String no,RefundResult remote) {
+        tx.executeWithoutResult(s -> {
+            RefundRow r=find(merchantId,no,true);
+            if (r==null || remote==null || !no.equals(remote.outRefundNo()) || !r.tradeNo().equals(remote.outTradeNo())
+                    || !r.transactionId().equals(remote.transactionId()) || remote.refundId()==null || remote.refundId().isBlank()
+                    || !Objects.equals(remote.refundFen(),fen(r.amount())) || !Objects.equals(remote.totalFen(),fen(r.total()))
+                    || !"CNY".equals(remote.currency()) || remote.status()==null || !REMOTE.contains(remote.status())
+                    || (r.refundId()!=null && !r.refundId().equals(remote.refundId())))
+                throw BusinessException.conflict("REFUND_RESULT_MISMATCH","微信退款结果与本地记录不一致");
+            if ("SUCCESS".equals(r.status())) return;
+            if ("CLOSED".equals(r.status()) && !"CLOSED".equals(remote.status()))
+                throw BusinessException.conflict("REFUND_STATE_CONFLICT","已关闭退款状态异常，需人工核实");
+            if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) return;
+            jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                    remote.status(),remote.refundId(),merchantId,no);
+        });
+    }
+    private static final String SELECT="""
+            SELECT r.merchant_id,r.payment_id,r.out_refund_no,r.refund_id,r.amount,r.reason,r.status,
+                   p.out_trade_no,p.transaction_id,p.amount AS total
+            FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+            """;
+    private RefundRow find(long merchantId,String no,boolean lock) {
+        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.out_refund_no=?"+(lock?" FOR UPDATE":""),
+                rs->rs.next()?map(rs):null,merchantId,no);
+    }
+    private RefundRow findByKey(long merchantId,String key) {
+        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.idempotency_key=?",
+                rs->rs.next()?map(rs):null,merchantId,key);
+    }
+    private RefundRow require(long merchantId,String no) {
+        RefundRow r=find(merchantId,no,false);
+        if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
+        return r;
+    }
+    private RefundRow map(java.sql.ResultSet rs) throws java.sql.SQLException {
+        return new RefundRow(rs.getLong("merchant_id"),rs.getLong("payment_id"),rs.getString("out_refund_no"),
+                rs.getString("refund_id"),rs.getBigDecimal("amount"),rs.getString("reason"),rs.getString("status"),
+                rs.getString("out_trade_no"),rs.getString("transaction_id"),rs.getBigDecimal("total"));
+    }
+    private RefundView view(RefundRow r){return new RefundView(r.no(),r.tradeNo(),r.refundId(),r.amount(),r.reason(),r.status());}
+    private long fen(BigDecimal a){return a.movePointRight(2).longValueExact();}
+    private record OrderRow(String status,String paymentStatus,String fulfillment){}
+    private record PaymentRow(long id,String transactionId,BigDecimal amount,String status,String currency){}
+    private record Pending(long merchantId,String no){}
+    private record RefundRow(long merchantId,long paymentId,String no,String refundId,BigDecimal amount,String reason,
+                             String status,String tradeNo,String transactionId,BigDecimal total){}
+    public record RefundView(String outRefundNo,String outTradeNo,String refundId,BigDecimal amount,String reason,String status){}
+}

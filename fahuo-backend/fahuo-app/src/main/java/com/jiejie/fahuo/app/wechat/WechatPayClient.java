@@ -11,6 +11,8 @@ import com.wechat.pay.java.service.payments.jsapi.model.PrepayRequest;
 import com.wechat.pay.java.service.payments.jsapi.model.PrepayWithRequestPaymentResponse;
 import com.wechat.pay.java.service.payments.jsapi.model.QueryOrderByOutTradeNoRequest;
 import com.wechat.pay.java.service.payments.model.Transaction;
+import com.wechat.pay.java.service.refund.RefundService;
+import com.wechat.pay.java.service.refund.model.*;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -25,7 +27,7 @@ import java.util.Objects;
  * payment operation fails closed if payment is enabled but misconfigured.
  */
 @Component
-public class WechatPayClient implements WechatPayGateway {
+public class WechatPayClient implements WechatPayGateway, WechatRefundGateway {
     private final boolean enabled;
     private final String appId;
     private final String merchantId;
@@ -34,6 +36,11 @@ public class WechatPayClient implements WechatPayGateway {
     private final String apiV3Key;
     private final String notifyUrl;
 
+    @Value("${fahuo.payment.wechat.refund-enabled:false}")
+    private boolean refundEnabled;
+    @Value("${fahuo.payment.wechat.refund-notify-url:}")
+    private String refundNotifyUrl;
+    private volatile RefundService refundService;
     private volatile JsapiServiceExtension service;
     private volatile NotificationParser notificationParser;
 
@@ -143,6 +150,54 @@ public class WechatPayClient implements WechatPayGateway {
         return requireNotificationParser().parse(requestParam, Transaction.class);
     }
 
+    @Override
+    public boolean refundCreationEnabled() { return enabled && refundEnabled; }
+
+    @Override
+    public RefundResult createRefund(String transactionId, String outRefundNo, long refundFen, long totalFen, String reason) {
+        if (!refundCreationEnabled()) throw new IllegalStateException("微信退款尚未启用");
+        if (refundNotifyUrl == null || !refundNotifyUrl.startsWith("https://")
+                || refundNotifyUrl.contains("?") || refundNotifyUrl.contains("#")) {
+            throw new IllegalStateException("WECHAT_REFUND_NOTIFY_URL 必须是 HTTPS 回调地址");
+        }
+        CreateRequest request = new CreateRequest();
+        request.setTransactionId(transactionId);
+        request.setOutRefundNo(outRefundNo);
+        request.setReason(reason);
+        request.setNotifyUrl(refundNotifyUrl);
+        AmountReq amount = new AmountReq();
+        amount.setTotal(totalFen);
+        amount.setRefund(refundFen);
+        amount.setCurrency("CNY");
+        request.setAmount(amount);
+        initialize();
+        return refundResult(refundService.create(request));
+    }
+
+    @Override
+    public RefundResult queryRefund(String outRefundNo) {
+        QueryByOutRefundNoRequest request = new QueryByOutRefundNoRequest();
+        request.setOutRefundNo(outRefundNo);
+        initialize();
+        return refundResult(refundService.queryByOutRefundNo(request));
+    }
+
+    @Override
+    public String parseRefundNotification(String serial, String nonce, String signature, String timestamp,
+                                          String signType, String body) {
+        RequestParam request = new RequestParam.Builder().serialNumber(serial).nonce(nonce)
+                .signature(signature).timestamp(timestamp).signType(signType).body(body).build();
+        return requireNotificationParser().parse(request, RefundNotification.class).getOutRefundNo();
+    }
+
+    private RefundResult refundResult(Refund result) {
+        return new RefundResult(result.getOutRefundNo(), result.getOutTradeNo(), result.getTransactionId(),
+                result.getRefundId(), result.getStatus() == null ? null : result.getStatus().name(),
+                result.getAmount() == null ? null : result.getAmount().getRefund(),
+                result.getAmount() == null ? null : result.getAmount().getTotal(),
+                result.getAmount() == null ? null : result.getAmount().getCurrency());
+    }
+
     private JsapiServiceExtension requireService() {
         initialize();
         return Objects.requireNonNull(service);
@@ -157,7 +212,7 @@ public class WechatPayClient implements WechatPayGateway {
         if (!enabled) {
             throw new IllegalStateException("微信支付尚未启用，请配置 WECHAT_PAY_ENABLED=true");
         }
-        if (service != null && notificationParser != null) {
+        if (service != null && notificationParser != null && refundService != null) {
             return;
         }
         requireSetting(appId, "WECHAT_MINIAPP_APP_ID");
@@ -185,6 +240,7 @@ public class WechatPayClient implements WechatPayGateway {
                 .config(config)
                 .signType("RSA")
                 .build();
+        refundService = new RefundService.Builder().config(config).build();
         notificationParser = new NotificationParser(config);
     }
 
