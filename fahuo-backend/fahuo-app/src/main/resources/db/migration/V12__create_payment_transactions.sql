@@ -29,6 +29,7 @@ CREATE TABLE payment_transaction (
         ON UPDATE CURRENT_TIMESTAMP(3),
     PRIMARY KEY (id),
     UNIQUE KEY uk_payment_out_trade_no (merchant_id, out_trade_no),
+    UNIQUE KEY uk_payment_out_trade_no_global (out_trade_no),
     UNIQUE KEY uk_payment_order_attempt (merchant_id, order_id, attempt_no),
     UNIQUE KEY uk_payment_transaction_id (merchant_id, transaction_id),
     KEY idx_payment_order_status (merchant_id, order_id, status, attempt_no),
