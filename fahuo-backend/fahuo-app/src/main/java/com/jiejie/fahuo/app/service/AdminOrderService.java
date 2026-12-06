@@ -108,10 +108,49 @@ public class AdminOrderService {
     public void requireFulfillable(long m,String no){
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("履约校验必须在业务事务内调用");
-        lock(m,no);
-        String block=fulfillmentBlock(m,require(m,no));
-        if(block!=null)throw BusinessException.conflict("ORDER_FULFILLMENT_BLOCKED",block);
+        long id=lock(m,no);
+        // Current locking reads are mandatory even if the caller previously opened
+        // a repeatable-read snapshot. Refund creation and payment settlement also lock the order first.
+        GuardOrder o=jdbc.query("""
+                SELECT order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,warehouse_id
+                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
+                """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7)):null,m,id);
+        if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
+            ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)blocked("订单、支付或履约状态不允许发货");
+        List<GuardPayment> ps=jdbc.query("""
+                SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                """,(rs,n)->new GuardPayment(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3)),m,id);
+        if(ps.stream().filter(p->"SUCCESS".equals(p.status())&&p.amount().compareTo(o.payable())==0).count()!=1
+            ||ps.stream().filter(p->!"CLOSED".equals(p.status())&&!"FAILED".equals(p.status())).count()!=1)
+            blocked("支付交易存在不确定或重复收款");
+        for(GuardPayment p:ps){
+            if(!jdbc.query("SELECT id FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(rs,n)->rs.getLong(1),m,p.id()).isEmpty())
+                blocked("存在退款记录，需核实售后后才能发货");
+        }
+        List<GuardItem> items=jdbc.query("""
+                SELECT id,sku_id,quantity FROM sales_order_item WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                """,(rs,n)->new GuardItem(rs.getLong(1),rs.getLong(2),rs.getLong(3)),m,id);
+        List<GuardReservation> reservations=jdbc.query("""
+                SELECT order_item_id,sku_id,warehouse_id,quantity,status FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                """,(rs,n)->new GuardReservation(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4),rs.getString(5)),m,id);
+        if(items.isEmpty())blocked("库存扣减记录不完整");
+        Map<Long,GuardItem> byId=new HashMap<>();
+        for(GuardItem item:items)byId.put(item.id(),item);
+        Map<Long,Long> quantities=new HashMap<>();
+        for(GuardReservation r:reservations){
+            GuardItem item=byId.get(r.itemId());
+            if(item==null||item.skuId()!=r.skuId()||o.warehouseId()!=r.warehouseId()||!"DEDUCTED".equals(r.status()))
+                blocked("库存扣减记录不完整");
+            quantities.merge(r.itemId(),r.quantity(),Math::addExact);
+        }
+        for(GuardItem item:items)if(quantities.getOrDefault(item.id(),0L)!=item.quantity())blocked("库存扣减记录不完整");
     }
+    private void blocked(String reason){throw BusinessException.conflict("ORDER_FULFILLMENT_BLOCKED",reason);}
+    private record GuardOrder(String orderStatus,String paymentStatus,String fulfillmentStatus,BigDecimal paid,BigDecimal payable,String reason,long warehouseId){}
+    private record GuardPayment(long id,String status,BigDecimal amount){}
+    private record GuardItem(long id,long skuId,long quantity){}
+    private record GuardReservation(long itemId,long skuId,long warehouseId,long quantity,String status){}
     private String fulfillmentBlock(long m,Summary o){
         if(!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paidAmount().compareTo(o.payableAmount())!=0||o.payableAmount().signum()<=0||o.reviewReason()!=null)
@@ -127,7 +166,12 @@ public class AdminOrderService {
                        AND r.sku_id=i.sku_id AND r.warehouse_id=?)<>i.quantity
                 """,Long.class,m,o.id(),o.warehouseId());
         Long items=jdbc.queryForObject("SELECT COUNT(*) FROM sales_order_item WHERE merchant_id=? AND order_id=?",Long.class,m,o.id());
-        if(items==null||items==0||!Objects.equals(mismatch,0L))return "库存扣减记录不完整";
+        Long bad=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_order_item_reservation r LEFT JOIN sales_order_item i
+                ON i.merchant_id=r.merchant_id AND i.order_id=r.order_id AND i.id=r.order_item_id
+                WHERE r.merchant_id=? AND r.order_id=? AND (i.id IS NULL OR r.sku_id<>i.sku_id OR r.warehouse_id<>? OR r.status<>'DEDUCTED')
+                """,Long.class,m,o.id(),o.warehouseId());
+        if(items==null||items==0||!Objects.equals(mismatch,0L)||!Objects.equals(bad,0L))return "库存扣减记录不完整";
         return null;
     }
     private long lock(long m,String no){

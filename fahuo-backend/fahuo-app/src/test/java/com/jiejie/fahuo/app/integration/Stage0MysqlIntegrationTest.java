@@ -1007,6 +1007,10 @@ class Stage0MysqlIntegrationTest {
                 INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
                 VALUES(?,?,?,'WECHAT',1,?,100.00,'CNY','UNKNOWN')
                 """,merchantId,order.orderId(),customerId,staleNo);
+        jdbc.update("""
+                INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
+                VALUES(?,?,?,'WECHAT',2,'90000000000000000000000000000002',100.00,'CNY','CLOSED')
+                """,merchantId,order.orderId(),customerId);
         assertFalse(transaction.execute(status -> orders.closeExpiredOrder(order.orderId())));
         assertEquals(2L,jdbc.queryForObject("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         jdbc.update("UPDATE payment_transaction SET status='CLOSED' WHERE out_trade_no=?",staleNo);
@@ -1230,12 +1234,21 @@ class Stage0MysqlIntegrationTest {
         var adminOrders=new com.jiejie.fahuo.app.service.AdminOrderService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),orders,
                 new com.jiejie.fahuo.system.service.OperationLogService(jdbc));
         assertEquals(1L,adminOrders.list(merchantId,order.orderNo(),"PAID","PAID","UNFULFILLED",warehouseId,customerId,null,null,1,20).total());
+        jdbc.update("""
+                INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?,'order-test-admin','test-only-hash','测试订单管理员',1,0,NOW(3))
+                """,merchantId);
+        long actor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='order-test-admin'",Long.class,merchantId);
+        assertEquals("内部核实备注",adminOrders.remark(merchantId,order.orderNo(),actor,"内部核实备注").merchantRemark());
+        assertEquals("",orders.getOrder(principal,order.orderNo()).remark()==null?"":orders.getOrder(principal,order.orderNo()).remark());
+        assertEquals("支付测试路1号",adminOrders.address(merchantId,order.orderNo(),actor).get("detailAddress").asText());
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM sys_operation_log WHERE merchant_id=? AND operator_id=? AND module='ORDER'",Integer.class,merchantId,actor));
         var orderDetail=adminOrders.detail(merchantId,order.orderNo());
         assertEquals(1,orderDetail.items().size());
         assertEquals(1,orderDetail.payments().size());
         assertNull(orderDetail.fulfillmentBlockReason());
         transaction.executeWithoutResult(s->adminOrders.requireFulfillable(merchantId,order.orderNo()));
-        assertThrows(BusinessException.class,()->adminOrders.close(merchantId,order.orderNo(),1L));
+        assertThrows(BusinessException.class,()->adminOrders.close(merchantId,order.orderNo(),actor));
         var adminPayments = new com.jiejie.fahuo.app.service.AdminPaymentQueryService(jdbc);
         var page = adminPayments.list(merchantId, null, "SUCCESS", false, 1, 20);
         assertEquals(1L, page.total());
