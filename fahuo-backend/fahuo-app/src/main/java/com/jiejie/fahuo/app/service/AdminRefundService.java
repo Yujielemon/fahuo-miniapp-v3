@@ -77,7 +77,40 @@ public class AdminRefundService {
                     """,merchantId,p.id(),operatorId,key,no,amount,cleanReason);
             return find(merchantId,no,true);
         });
+        return execute(row);
+    }
+
+    // Existing legacy refund requests may be retried, but never create a new one from the legacy API.
+    public RefundView retryLegacy(long m,String tradeNo,BigDecimal amount,String reason,String key){
+        if(key==null||reason==null||amount==null)throw BusinessException.badRequest("REFUND_INVALID","退款参数无效");
+        RefundRow row=tx.execute(s->{
+            RefundRow r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.idempotency_key=?",rs->rs.next()?map(rs):null,m,key);
+            if(r==null||!r.tradeNo().equals(tradeNo)||r.amount().compareTo(amount)!=0||!r.reason().equals(reason.trim())
+                ||!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND refund_no=?",(rs,n)->rs.getLong(1),m,r.no()).isEmpty())
+                throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","新退款必须经过售后资金审批");
+            return r;
+        });
+        return execute(row);
+    }
+    public RefundView executeApproved(long m,long caseId){
+        RefundRow row=tx.execute(s->{
+            Long oid=jdbc.query("SELECT order_id FROM aftersale_case WHERE merchant_id=? AND id=?",r->r.next()?r.getLong(1):null,m,caseId);
+            if(oid==null)throw BusinessException.notFound("AFTERSALE_NOT_FOUND","售后单不存在");
+            String state=jdbc.query("SELECT order_status FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getString(1):null,m,oid);
+            String no=jdbc.query("SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND id=? AND status='APPROVED' FOR UPDATE",r->r.next()?r.getString(1):null,m,caseId);
+            if(no==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+            RefundRow r=find(m,no,true);
+            if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款记录缺失");
+            if(Set.of("CREATING","UNKNOWN").contains(r.status())&&!Set.of("PAID","SHIPPED").contains(state))
+                throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","订单出现异常，先核实原退款");
+            return r;
+        });
+        return execute(row);
+    }
+    private RefundView execute(RefundRow row){
         Objects.requireNonNull(row);
+        if(Set.of("CREATING","UNKNOWN").contains(row.status())&&!gateway.refundCreationEnabled())
+            throw BusinessException.conflict("REFUND_DISABLED","微信退款尚未启用");
         // The same merchant refund number is always reused after an uncertain response.
         if ("CREATING".equals(row.status()) || "UNKNOWN".equals(row.status())) {
             try {
@@ -87,7 +120,7 @@ public class AdminRefundService {
                 log.warn("退款申请待核实，退款单号={}",row.no());
             }
         }
-        return get(merchantId,row.no());
+        return get(row.merchantId(),row.no());
     }
 
     public RefundView get(long merchantId,String no) { return view(require(merchantId,no)); }

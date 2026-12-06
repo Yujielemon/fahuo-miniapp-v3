@@ -50,15 +50,21 @@ public class AdminRefundRestockService {
                 Map<Long,Long> quantities=validate(m,o);
                 for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,o.warehouseId(),item.getKey(),item.getValue(),id);
                 // Preserve historical PAID amount/status; order business status records refund closure.
-                if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status='PAID'",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
+                if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED')",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
             }
             jdbc.update("UPDATE refund_restock SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND id=?",result,actor,n,m,id);
             log(m,actor,approve?"APPROVE":"REJECT",id);return require(m,id,false);
         });
     }
     private Map<Long,Long> validate(long m,Order o){
-        if(!"PAID".equals(o.status())||!"PAID".equals(o.payment())||!"UNFULFILLED".equals(o.fulfillment())||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0)
-            bad("RESTOCK_ORDER","仅正常已全额付款、未发货的订单可恢复");
+        boolean shipped="SHIPPED".equals(o.fulfillment());
+        if(!(shipped?"SHIPPED":"PAID").equals(o.status())||!"PAID".equals(o.payment())||!(shipped?"SHIPPED":"UNFULFILLED").equals(o.fulfillment())||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0)
+            bad("RESTOCK_ORDER","仅正常全额付款且符合售后条件的订单可恢复");
+        if(shipped&&jdbc.query("""
+            SELECT c.id FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
+            WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND' AND c.status='APPROVED'
+                AND c.disposition='SELLABLE' AND r.status='SUCCESS' FOR UPDATE
+            """,r->r.next()?r.getLong(1):null,m,o.id())==null)bad("RESTOCK_RETURN","已发货订单须完成整单可售退货验收及全额退款");
         var payments=jdbc.query("SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3)),m,o.id());
         var success=payments.stream().filter(p->"SUCCESS".equals(p.status())).toList();
         if(success.size()!=1||success.get(0).amount().compareTo(o.payable())!=0||payments.stream().anyMatch(p->!Set.of("SUCCESS","CLOSED","FAILED").contains(p.status())))bad("RESTOCK_PAYMENT","支付存在异常或未知结果");
@@ -70,6 +76,7 @@ public class AdminRefundRestockService {
         if(refunded.compareTo(o.payable())!=0)bad("RESTOCK_REFUND","须已核实全额退款成功");
         var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,n)->new Task(r.getLong(1),r.getString(2)),m,o.id());
         for(Task t:tasks){
+            if(shipped){if(!"SHIPPED".equals(t.status()))bad("RESTOCK_SHIPPING","发货记录不一致");continue;}
             if(!"CANCELLED".equals(t.status()))bad("RESTOCK_SHIPPING","须先取消未发货任务并核实实物");
             if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())bad("RESTOCK_WAYBILL","仍有有效运单");
         }

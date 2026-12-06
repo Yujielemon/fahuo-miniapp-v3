@@ -17,7 +17,7 @@ public class AdminRefundController {
     @PostMapping
     @PreAuthorize("hasAuthority('REFUND_MANAGE')")
     public ApiResponse<AdminRefundService.RefundView> create(@AuthenticationPrincipal StaffPrincipal staff,@RequestBody CreateRequest request){
-        return ApiResponse.success(refunds.create(staff.merchantId(),staff.staffId(),request.outTradeNo(),request.amount(),request.reason(),request.idempotencyKey()));
+        return ApiResponse.success(refunds.retryLegacy(staff.merchantId(),request.outTradeNo(),request.amount(),request.reason(),request.idempotencyKey()));
     }
     @GetMapping
     @PreAuthorize("hasAuthority('REFUND_READ')")

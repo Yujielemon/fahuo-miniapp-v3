@@ -117,6 +117,8 @@ public class AdminOrderService {
                 """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7)):null,m,id);
         if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)blocked("订单、支付或履约状态不允许发货");
+        if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),m,id).isEmpty())
+            blocked("存在有效售后申请，禁止发货");
         List<GuardPayment> ps=jdbc.query("""
                 SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
                 """,(rs,n)->new GuardPayment(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3)),m,id);
@@ -155,6 +157,7 @@ public class AdminOrderService {
         if(!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paidAmount().compareTo(o.payableAmount())!=0||o.payableAmount().signum()<=0||o.reviewReason()!=null)
             return "订单、支付或履约状态不允许发货";
+        if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL",(rs,n)->rs.getLong(1),m,o.id()).isEmpty())return "存在有效售后申请，禁止发货";
         if(o.refundCount()>0)return "存在退款记录，需核实售后后才能发货";
         Long success=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status='SUCCESS' AND amount=?",Long.class,m,o.id(),o.payableAmount());
         Long unsafe=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status NOT IN ('CLOSED','FAILED')",Long.class,m,o.id());
