@@ -148,9 +148,6 @@ Page({
       wx.showToast({ title: '部分商品价格暂不可用，请检查商品', icon: 'none' })
       return
     }
-    wx.showToast({
-      title: '购物车已就绪，订单确认将在下一阶段接入',
-      icon: 'none'
-    })
+    wx.navigateTo({ url: '/pages/checkout/index' })
   }
 })
