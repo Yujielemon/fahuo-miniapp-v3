@@ -8,6 +8,8 @@ import {useAuthStore} from '../../stores/auth'
 const auth=useAuthStore(),base='/v1/admin/aftersale/cases'
 interface Case{id:number;orderId:number;orderNo:string;customerId:number;type:string;status:string;reason:string;amount:number;reviewedBy:number|null;reviewNote:string|null;returnInstruction:string|null;returnCarrier:string|null;returnTracking:string|null;inspectedBy:number|null;inspectionNote:string|null;disposition:string|null;financeBy:number|null;financeNote:string|null;refundNo:string|null;refundStatus:string|null;createdAt:string;orderStatus:string}
 interface Page{items:Case[];total:number}
+interface AuditEvent{actorType:string;actorId:number;action:string;createdAt:string}
+const events=ref<AuditEvent[]>([])
 const rows=ref<Case[]>([]),total=ref(0),page=ref(1),status=ref('PENDING'),busy=ref(false),loading=ref(false),visible=ref(false),detail=ref<Case|null>(null)
 const reviewVisible=ref(false),inspectVisible=ref(false)
 const reviewForm=reactive({approve:true,note:'',instruction:''})
@@ -18,7 +20,7 @@ async function get<T>(path:string,params?:Record<string,unknown>){const {data}=a
 async function post<T>(path:string,body:unknown){const {data}=await http.post<ApiResponse<T>>(base+path,body);if(data.code!=='SUCCESS')throw new Error(data.message);return data.data}
 async function load(){const n=++seq;loading.value=true;try{const r=await get<Page>('',{status:status.value||undefined,page:page.value,pageSize:20});if(n===seq){rows.value=r.items;total.value=r.total}}catch(e){if(n===seq){rows.value=[];total.value=0;ElMessage.error(getErrorMessage(e))}}finally{if(n===seq)loading.value=false}}
 function search(){page.value=1;void load()}
-async function open(id:number){const n=++detailSeq;visible.value=true;detail.value=null;try{const r=await get<Case>('/'+id);if(n===detailSeq)detail.value=r}catch(e){if(n===detailSeq)ElMessage.error(getErrorMessage(e))}}
+async function open(id:number){const n=++detailSeq;visible.value=true;detail.value=null;events.value=[];try{const [r,audit]=await Promise.all([get<Case>('/'+id),get<AuditEvent[]>('/'+id+'/events')]);if(n===detailSeq){detail.value=r;events.value=audit}}catch(e){if(n===detailSeq)ElMessage.error(getErrorMessage(e))}}
 async function run(fn:(id:number)=>Promise<void>){const id=detail.value?.id;if(!id||busy.value)return;busy.value=true;try{await fn(id);await load();if(visible.value&&detail.value?.id===id)await open(id)}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
 function beginReview(approve:boolean){Object.assign(reviewForm,{approve,note:'',instruction:''});reviewVisible.value=true}
 function saveReview(){void run(async id=>{await post<Case>('/'+id+'/review',reviewForm);reviewVisible.value=false;ElMessage.success('售后审核完成，不代表退款成功')})}
@@ -26,6 +28,7 @@ function beginInspect(){Object.assign(inspectForm,{disposition:'SELLABLE',allRec
 function saveInspect(){void run(async id=>{await post<Case>('/'+id+'/inspect',inspectForm);inspectVisible.value=false;ElMessage.success('验收已记录，尚未退款或入库')})}
 function approve(){void run(async id=>{const r=await ElMessageBox.prompt('独立核实全额退款、原支付和实物凭证。批准后锁定唯一退款单，尚未调用微信。','资金审批',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写审批说明'});await post<Case>('/'+id+'/approve',{note:r.value});ElMessage.success('资金已批准，待执行退款')})}
 function execute(){void run(async id=>{await ElMessageBox.confirm('将调用微信真实退款接口。若结果未知，先查询原单，重试仍使用同一退款号。','执行已批准退款');const r=await post<{status:string}>('/'+id+'/execute',{});ElMessage.info('退款状态：'+(labels[r.status]||r.status))})}
+function syncRefund(){void run(async id=>{const r=await post<{status:string}>('/'+id+'/sync',{});ElMessage.info('退款查询状态：'+(labels[r.status]||r.status))})}
 function closeQuarantine(){void run(async id=>{await ElMessageBox.confirm('核实全额退款及整单隔离，不增加可售库存。','隔离结案');await post<Case>('/'+id+'/close-quarantine',{});ElMessage.success('隔离结案完成')})}
 onMounted(load)
 </script>
@@ -43,8 +46,10 @@ onMounted(load)
     <el-button v-if="detail.status==='RETURN_SENT'&&auth.hasPermission('AFTERSALE_INSPECT')" :disabled="busy" @click="beginInspect">验收整单退货</el-button>
     <el-button v-if="((detail.type==='REFUND_ONLY'&&detail.status==='ACCEPTED')||detail.status==='INSPECTED')&&auth.hasPermission('AFTERSALE_FINANCE_APPROVE')" :disabled="busy" @click="approve">独立资金审批</el-button>
     <el-button v-if="detail.status==='APPROVED'&&['CREATING','UNKNOWN'].includes(detail.refundStatus||'')&&auth.hasPermission('REFUND_MANAGE')" type="danger" :disabled="busy" @click="execute">执行已批准退款</el-button>
+    <el-button v-if="detail.refundNo&&auth.hasPermission('REFUND_MANAGE')" :disabled="busy" @click="syncRefund">查询微信原退款</el-button>
     <el-alert v-if="detail.refundStatus==='SUCCESS'&&detail.orderStatus!=='REFUNDED'&&detail.disposition!=='QUARANTINE'" title="退款已成功，请在退款库存恢复页面提交独立实物复核；不要手工重复入库。" type="info" :closable="false"/>
     <el-button v-if="detail.refundStatus==='SUCCESS'&&detail.disposition==='QUARANTINE'&&detail.orderStatus!=='REFUNDED'&&auth.hasPermission('AFTERSALE_APPROVE')" :disabled="busy" @click="closeQuarantine">隔离结案（不入可售库存）</el-button>
+    <h3>售后操作记录</h3><el-table :data="events"><el-table-column prop="actorType" label="身份"/><el-table-column prop="actorId" label="操作人ID"/><el-table-column prop="action" label="动作"/><el-table-column prop="createdAt" label="时间" min-width="180"/></el-table>
    </template>
   </el-dialog>
   <el-dialog v-model="reviewVisible" title="商家售后审核" width="min(600px,96vw)"><el-form label-width="110px"><el-form-item label="审核说明"><el-input v-model="reviewForm.note" type="textarea" maxlength="255"/></el-form-item><el-form-item v-if="reviewForm.approve&&detail?.type==='RETURN_REFUND'" label="退货指引"><el-input v-model="reviewForm.instruction" type="textarea" maxlength="500" placeholder="填写实际退货地址、收件方式及联系信息"/></el-form-item></el-form><template #footer><el-button type="primary" :loading="busy" @click="saveReview">提交审核</el-button></template></el-dialog>

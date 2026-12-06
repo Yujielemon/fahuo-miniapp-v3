@@ -23,6 +23,10 @@ public class AdminAftersaleController{
     public ApiResponse<AdminAftersaleService.Case> approve(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Note c){return ApiResponse.success(s.approve(p.merchantId(),id,p.staffId(),c.note()));}
     @PostMapping("/{id}/execute") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('REFUND_MANAGE')")
     public ApiResponse<AdminRefundService.RefundView> execute(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(refunds.executeApproved(p.merchantId(),id));}
+    @GetMapping("/{id}/events")
+    public ApiResponse<java.util.List<AdminAftersaleService.Event>> events(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.events(p.merchantId(),id));}
+    @PostMapping("/{id}/sync") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('REFUND_MANAGE')")
+    public ApiResponse<AdminRefundService.RefundView> sync(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(refunds.sync(p.merchantId(),s.approvedRefundNo(p.merchantId(),id)));}
     @PostMapping("/{id}/close-quarantine") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('AFTERSALE_APPROVE')")
     public ApiResponse<AdminAftersaleService.Case> close(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.closeQuarantine(p.merchantId(),id,p.staffId()));}
     public record Review(Boolean approve,String note,String instruction){}

@@ -1626,6 +1626,38 @@ class Stage0MysqlIntegrationTest {
         assertEquals("REFUNDED",orders.getOrder(principal,normal.orderNo()).orderStatus());
         assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         assertThrows(BusinessException.class,()->aftersale.closeQuarantine(merchantId,returned.id(),reviewer));
+        assertEquals(5,aftersale.events(merchantId,returned.id()).size());
+        assertThrows(BusinessException.class,()->aftersale.events(otherMerchant,returned.id()));
+        var isolated=aftersale.submit(principal,next.orderNo(),"整单隔离退货");
+        aftersale.review(merchantId,isolated.id(),actor,true,"同意退货","测试退货指引");
+        aftersale.sendReturn(principal,next.orderNo(),isolated.id(),"ZTO","ISOLATED12345");
+        aftersale.inspect(merchantId,isolated.id(),actor,"QUARANTINE",true,"整单隔离");
+        var isolationApproval=aftersale.approve(merchantId,isolated.id(),reviewer,"全额退款");
+        assertEquals(isolationApproval.refundNo(),aftersale.approvedRefundNo(merchantId,isolated.id()));
+        var isolatedRemote=new java.util.concurrent.atomic.AtomicReference<com.jiejie.fahuo.app.wechat.WechatRefundGateway.RefundResult>();
+        var isolatedCalls=new java.util.concurrent.atomic.AtomicInteger();
+        var isolationGateway=new com.jiejie.fahuo.app.wechat.WechatRefundGateway(){
+            public boolean isEnabled(){return true;}
+            public boolean refundCreationEnabled(){return true;}
+            public RefundResult createRefund(String txn,String no,long fen,long total,String reason){
+                isolatedCalls.incrementAndGet();
+                isolatedRemote.set(new RefundResult(no,nextTrade,txn,"refund-"+no,"SUCCESS",fen,total,"CNY"));
+                throw new IllegalStateException("simulated timeout");
+            }
+            public RefundResult queryRefund(String no){return isolatedRemote.get();}
+            public String parseRefundNotification(String serial,String nonce,String signature,String timestamp,String signType,String body){throw new UnsupportedOperationException();}
+        };
+        var isolationRefund=new com.jiejie.fahuo.app.service.AdminRefundService(jdbc,isolationGateway,restockTm);
+        assertEquals("UNKNOWN",isolationRefund.executeApproved(merchantId,isolated.id()).status());
+        assertThrows(BusinessException.class,()->aftersale.closeQuarantine(merchantId,isolated.id(),reviewer));
+        assertEquals("SUCCESS",isolationRefund.sync(merchantId,aftersale.approvedRefundNo(merchantId,isolated.id())).status());
+        assertEquals("SUCCESS",isolationRefund.executeApproved(merchantId,isolated.id()).status());
+        assertEquals(1,isolatedCalls.get());
+        assertThrows(BusinessException.class,()->restocks.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(next.orderNo(),"restock-isolated-001","隔离不可售",true)));
+        assertThrows(BusinessException.class,()->aftersale.closeQuarantine(merchantId,isolated.id(),actor));
+        assertEquals("REFUNDED",aftersale.closeQuarantine(merchantId,isolated.id(),reviewer).orderStatus());
+        assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        
     }
 
 

@@ -65,6 +65,16 @@ public class AdminAftersaleService {
         return new Page(jdbc.query(SELECT+q+" ORDER BY c.id DESC LIMIT ? OFFSET ?",(r,n)->map(r),a.toArray()),total);
     }
     public Case detail(long m,long id){return require(m,id,false);}
+    public List<Event> events(long m,long id){
+        require(m,id,false);
+        return jdbc.query("SELECT actor_type,actor_id,action,created_at FROM aftersale_event WHERE merchant_id=? AND case_id=? ORDER BY id DESC LIMIT 100",
+            (r,n)->new Event(r.getString(1),r.getLong(2),r.getString(3),r.getObject(4,LocalDateTime.class)),m,id);
+    }
+    public String approvedRefundNo(long m,long id){
+        Case c=require(m,id,false);
+        if(!"APPROVED".equals(c.status())||c.refundNo()==null)bad("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+        return c.refundNo();
+    }
     public Case review(long m,long id,long actor,boolean approve,String note,String instruction){
         String n=note(note,255);
         return tx.execute(s->{
@@ -164,5 +174,6 @@ public class AdminAftersaleService {
     private record Task(long id,String status){}
     public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus){}
     public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus){}
+    public record Event(String actorType,long actorId,String action,LocalDateTime createdAt){}
     public record Page(List<Case> items,long total){}
 }
