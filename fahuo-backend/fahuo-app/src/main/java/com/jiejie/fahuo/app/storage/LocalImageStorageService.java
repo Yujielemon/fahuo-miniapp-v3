@@ -2,6 +2,7 @@ package com.jiejie.fahuo.app.storage;
 
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -17,7 +18,8 @@ import java.util.Set;
 import java.util.UUID;
 
 @Service
-public class LocalImageStorageService {
+@ConditionalOnProperty(prefix = "fahuo.storage", name = "provider", havingValue = "local", matchIfMissing = true)
+public class LocalImageStorageService implements ImageStorageService {
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
     private static final Set<String> ALLOWED_USAGES = Set.of("cover", "detail", "sku");
 
@@ -32,7 +34,8 @@ public class LocalImageStorageService {
         this.publicBaseUrl = publicBaseUrl == null ? "" : publicBaseUrl.replaceAll("/+$", "");
     }
 
-    public StoredImage store(long merchantId, String usage, MultipartFile file) {
+    @Override
+    public ImageStorageService.StoredImage store(long merchantId, String usage, MultipartFile file) {
         if (merchantId <= 0) {
             throw BusinessException.badRequest("IMAGE_MERCHANT_INVALID", "商家信息无效");
         }
@@ -102,7 +105,7 @@ public class LocalImageStorageService {
 
         String relativeUrl = "/uploads/products/" + merchantId + "/" + safeUsage + "/" + fileName;
         String url = publicBaseUrl.isBlank() ? relativeUrl : publicBaseUrl + relativeUrl;
-        return new StoredImage(url, format.contentType(), bytes.length);
+        return new ImageStorageService.StoredImage(url, format.contentType(), bytes.length);
     }
 
     private ImageFormat detectFormat(byte[] bytes) {
@@ -133,5 +136,4 @@ public class LocalImageStorageService {
 
     private record ImageFormat(String extension, String contentType) {}
 
-    public record StoredImage(String url, String contentType, long sizeBytes) {}
 }
