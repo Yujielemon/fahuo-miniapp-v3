@@ -45,7 +45,12 @@ public class AdminWarehouseService {
                     SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND warehouse_id=?
                     AND order_status NOT IN ('CLOSED','COMPLETED')
                     """,Long.class,m,id);
-                if(!stock.isEmpty()||!Objects.equals(active,0L))throw BusinessException.conflict("WAREHOUSE_IN_USE","存在库存或未结订单，不能停用仓库");
+                Long pending=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM inventory_operation WHERE merchant_id=? AND status='PENDING'
+                    AND (warehouse_id=? OR target_warehouse_id=?)
+                    """,Long.class,m,id,id);
+                if(!stock.isEmpty()||!Objects.equals(active,0L)||!Objects.equals(pending,0L))
+                    throw BusinessException.conflict("WAREHOUSE_IN_USE","存在库存、未结订单或待复核库存单，不能停用仓库");
             }
             if(c.isDefault())jdbc.update("UPDATE warehouse SET is_default=0 WHERE merchant_id=? AND is_default=1",m);
             long key;
@@ -109,16 +114,18 @@ public class AdminWarehouseService {
             }
             lockPair(m,c.warehouseId(),c.targetWarehouseId());requireSku(m,c.skuId());
             Balance expected=null;
+            Long expectedFlowId=null;
             if("STOCKTAKE".equals(c.type())){
                 expected=balance(m,c.warehouseId(),c.skuId());
                 if(expected==null)throw BusinessException.notFound("INVENTORY_NOT_FOUND","盘点须针对已有库存记录");
                 if(c.quantity()<expected.reserved())throw BusinessException.conflict("INVENTORY_RESERVED","盘点数量不能低于预占库存");
+                expectedFlowId=lastFlowId(m,c.warehouseId(),c.skuId());
             }
             jdbc.update("""
-                INSERT INTO inventory_operation(merchant_id,request_key,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,submitter_id,expected_on_hand,expected_reserved,expected_updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO inventory_operation(merchant_id,request_key,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,submitter_id,expected_on_hand,expected_reserved,expected_updated_at,expected_flow_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,m,c.requestKey(),c.type(),c.warehouseId(),c.targetWarehouseId(),c.skuId(),c.quantity(),c.reason().trim(),actor,
-                expected==null?null:expected.onHand(),expected==null?null:expected.reserved(),expected==null?null:expected.updatedAt());
+                expected==null?null:expected.onHand(),expected==null?null:expected.reserved(),expected==null?null:expected.updatedAt(),expectedFlowId);
             long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             logs.record(m,actor,"INVENTORY","SUBMIT","INVENTORY_OPERATION",id,"提交库存操作",null,null);
             return requireOperation(m,id,false);
@@ -145,7 +152,8 @@ public class AdminWarehouseService {
                     case "STOCKTAKE" -> {
                         Balance now=balance(m,o.warehouseId(),o.skuId());
                         if(now==null||!Objects.equals(o.expectedOnHand(),now.onHand())||!Objects.equals(o.expectedReserved(),now.reserved())
-                            ||!Objects.equals(o.expectedUpdatedAt(),now.updatedAt()))
+                            ||!Objects.equals(o.expectedUpdatedAt(),now.updatedAt())
+                            ||!Objects.equals(o.expectedFlowId(),lastFlowId(m,o.warehouseId(),o.skuId())))
                             throw BusinessException.conflict("INVENTORY_STOCKTAKE_STALE","盘点期间库存已变化，请重新盘点提交");
                         change(m,o.warehouseId(),o.skuId(),o.quantity()-now.onHand(),"ADJUST",o.id());
                     }
@@ -169,6 +177,12 @@ public class AdminWarehouseService {
         return jdbc.query("SELECT on_hand_qty,reserved_qty,updated_at FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
                 r->r.next()?new Balance(r.getLong(1),r.getLong(2),r.getObject(3,LocalDateTime.class)):null,m,warehouse,sku);
     }
+    private long lastFlowId(long m,long warehouse,long sku){
+        Long id=jdbc.query("""
+                SELECT id FROM inventory_txn WHERE merchant_id=? AND warehouse_id=? AND sku_id=? ORDER BY id DESC LIMIT 1 FOR UPDATE
+                """,r->r.next()?r.getLong(1):null,m,warehouse,sku);
+        return id==null?0L:id;
+    }
     private void change(long m,long warehouse,long sku,long delta,String type,long operation){
         Balance b=balance(m,warehouse,sku);
         if(b==null){
@@ -187,7 +201,7 @@ public class AdminWarehouseService {
     }
     private static final String OP_SELECT="""
         SELECT id,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,status,submitter_id,reviewer_id,review_note,
-               expected_on_hand,expected_reserved,expected_updated_at,created_at,reviewed_at FROM inventory_operation
+               expected_on_hand,expected_reserved,expected_updated_at,created_at,reviewed_at,expected_flow_id FROM inventory_operation
         """;
     private Operation requireOperation(long m,long id,boolean lock){
         Operation o=jdbc.query(OP_SELECT+" WHERE merchant_id=? AND id=?"+(lock?" FOR UPDATE":""),r->r.next()?mapOp(r):null,m,id);
@@ -214,14 +228,14 @@ public class AdminWarehouseService {
     private long count(String sql,List<Object> args){return Objects.requireNonNull(jdbc.queryForObject(sql,Long.class,args.toArray()));}
     private void validatePage(int page,int size){if(page<1||page>100000||size<1||size>100)throw BusinessException.badRequest("INVENTORY_PAGE_INVALID","分页参数无效");}
     private Operation mapOp(java.sql.ResultSet r)throws java.sql.SQLException{
-        return new Operation(r.getLong(1),r.getString(2),r.getLong(3),r.getObject(4,Long.class),r.getLong(5),r.getLong(6),r.getString(7),r.getString(8),r.getLong(9),r.getObject(10,Long.class),r.getString(11),r.getObject(12,Long.class),r.getObject(13,Long.class),r.getObject(14,LocalDateTime.class),r.getObject(15,LocalDateTime.class),r.getObject(16,LocalDateTime.class));
+        return new Operation(r.getLong(1),r.getString(2),r.getLong(3),r.getObject(4,Long.class),r.getLong(5),r.getLong(6),r.getString(7),r.getString(8),r.getLong(9),r.getObject(10,Long.class),r.getString(11),r.getObject(12,Long.class),r.getObject(13,Long.class),r.getObject(14,LocalDateTime.class),r.getObject(15,LocalDateTime.class),r.getObject(16,LocalDateTime.class),r.getObject(17,Long.class));
     }
     public record Warehouse(long id,String code,String name,String address,int status,boolean isDefault,int sortOrder){}
     public record WarehouseCommand(String code,String name,String address,Integer status,Boolean isDefault,Integer sortOrder){}
     public record Stock(long warehouseId,String warehouseName,long skuId,String skuCode,String productName,long onHand,long reserved,long available,Long warningQty,LocalDateTime updatedAt){}
     private record Balance(long onHand,long reserved,LocalDateTime updatedAt){}
     public record OperationCommand(String requestKey,String type,Long warehouseId,Long targetWarehouseId,Long skuId,Long quantity,String reason){}
-    public record Operation(long id,String type,long warehouseId,Long targetWarehouseId,long skuId,long quantity,String reason,String status,long submitterId,Long reviewerId,String reviewNote,Long expectedOnHand,Long expectedReserved,LocalDateTime expectedUpdatedAt,LocalDateTime createdAt,LocalDateTime reviewedAt){}
+    public record Operation(long id,String type,long warehouseId,Long targetWarehouseId,long skuId,long quantity,String reason,String status,long submitterId,Long reviewerId,String reviewNote,Long expectedOnHand,Long expectedReserved,LocalDateTime expectedUpdatedAt,LocalDateTime createdAt,LocalDateTime reviewedAt,Long expectedFlowId){}
     public record Flow(long id,long warehouseId,long skuId,String type,long onHandDelta,long reservedDelta,String referenceType,long referenceId,String remark,LocalDateTime createdAt){}
     public record Page<T>(List<T> items,long total){}
 }

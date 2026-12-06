@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(19, jdbc.queryForObject(
+        assertEquals(20, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1500,6 +1500,24 @@ class Stage0MysqlIntegrationTest {
         assertThrows(BusinessException.class,()->svc.review(m,count.id(),reviewer,true,"通过"));
         assertThrows(BusinessException.class,()->svc.saveWarehouse(m,a.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("A","仓A",null,0,false,0)));
         assertEquals(3L,svc.flows(m,null,sku,1,20).total());
+        svc.review(m,count.id(),reviewer,false,"重新盘点");
+        var fresh=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-count-test-0002","STOCKTAKE",a.id(),null,sku,4L,"重新盘点"));
+        assertEquals("APPROVED",svc.review(m,fresh.id(),reviewer,true,"通过").status());
+        assertEquals(4L,svc.stocks(m,a.id(),sku,false,1,20).items().get(0).onHand());
+        assertEquals(4L,svc.flows(m,null,sku,1,20).total());
+        var fence=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-count-test-0003","STOCKTAKE",a.id(),null,sku,4L,"盘点"));
+        var plus=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-inbound-test-002","INBOUND",a.id(),null,sku,1L,"入库"));
+        svc.review(m,plus.id(),reviewer,true,"通过");
+        var minus=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-outbound-test-02","OUTBOUND",a.id(),null,sku,1L,"出库"));
+        svc.review(m,minus.id(),reviewer,true,"通过");
+        // Even a net-zero movement with identical timestamps must invalidate stocktake.
+        jdbc.update("UPDATE inventory SET updated_at=? WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",fence.expectedUpdatedAt(),m,a.id(),sku);
+        assertThrows(BusinessException.class,()->svc.review(m,fence.id(),reviewer,true,"过期盘点"));
+        var empty=svc.saveWarehouse(m,null,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("C","空仓",null,1,false,2));
+        var pending=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-inbound-test-003","INBOUND",empty.id(),null,sku,1L,"待入库"));
+        assertThrows(BusinessException.class,()->svc.saveWarehouse(m,empty.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("C","空仓",null,0,false,2)));
+        svc.review(m,pending.id(),reviewer,false,"取消入库");
+        assertEquals(0,svc.saveWarehouse(m,empty.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("C","空仓",null,0,false,2)).status());
         assertEquals(0L,svc.stocks(m+1,null,null,false,1,20).total());
         assertThrows(BusinessException.class,()->svc.review(m+1,transfer.id(),reviewer,true,"越权"));
     }
