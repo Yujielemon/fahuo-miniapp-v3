@@ -645,7 +645,7 @@ public class ConsumerOrderService {
         snapshot.put("unitPrice", quote.unitPrice());
         snapshot.put("lineAmount", quote.lineAmount());
         snapshot.put("priceSource", quote.priceSource());
-        snapshot.put("quotedAt", LocalDateTime.now());
+        snapshot.put("quotedAt", LocalDateTime.now().toString());
         return snapshot;
     }
 
