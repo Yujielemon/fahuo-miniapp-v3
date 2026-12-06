@@ -20,6 +20,21 @@
       <view wx:if="{{product.description}}" class="product-description">{{product.description}}</view>
     </view>
 
+    <view class="price-card">
+      <view class="price-heading">当前报价</view>
+      <view wx:if="{{priceLoading}}" class="price-loading">正在计算价格…</view>
+      <view wx:elif="{{priceQuote && priceQuote.priceAvailable}}" class="price-value">¥{{priceQuote.unitPrice}}</view>
+      <view wx:elif="{{priceError}}" class="price-error">{{priceError}}</view>
+      <view wx:else class="price-loading">请选择可用规格查看价格</view>
+      <view wx:if="{{priceQuote && priceQuote.priceAvailable}}" class="price-subtotal">
+        {{quantity}} 件小计：¥{{priceQuote.lineAmount}}
+      </view>
+      <view wx:if="{{priceQuote && priceQuote.priceAvailable}}" class="price-source">
+        价格来源：{{priceQuote.priceSource}}
+      </view>
+      <view class="price-footnote">价格由服务器实时计算；提交订单时会再次校验。客户专属价格将在消费者微信身份认证接入后按客户身份匹配。</view>
+    </view>
+
     <view class="spec-card">
       <view class="section-title">选择商品规格</view>
 
@@ -77,7 +92,7 @@
 
     <view class="notice-card">
       <view class="notice-title">价格与库存说明</view>
-      <view class="notice-text">成交价格将由后端价格中心统一试算；库存及可购买数量将在提交订单时由服务端实时校验。当前页面不展示未经核验的价格和库存数字。</view>
+      <view class="notice-text">库存及可购买数量将在提交订单时由服务端实时校验。价格以当前服务器报价为准，不代表库存锁定或订单已成立。</view>
     </view>
 
     <view class="quantity-card">
@@ -98,8 +113,8 @@
     </view>
 
     <view class="bottom-actions">
-      <button class="cart-button" disabled="{{!selectedSku}}" bindtap="addToCart">加入购物车</button>
-      <button class="buy-button" disabled="{{!selectedSku}}" bindtap="buyNow">立即购买</button>
+      <button class="cart-button" disabled="{{!selectedSku || priceLoading || !priceQuote || !priceQuote.priceAvailable}}" bindtap="addToCart">加入购物车</button>
+      <button class="buy-button" disabled="{{!selectedSku || priceLoading || !priceQuote || !priceQuote.priceAvailable}}" bindtap="buyNow">立即购买</button>
     </view>
   </block>
 </view>
