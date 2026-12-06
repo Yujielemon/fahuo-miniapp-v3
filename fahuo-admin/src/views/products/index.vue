@@ -18,7 +18,7 @@ import {
 
 const auth = useAuthStore()
 const canReadPrice = computed(() => auth.hasPermission('PRICE_READ'))
-const canAdjustPrice = computed(() => auth.hasPermission('PRICE_ADJUST'))
+const canAdjustPrice = computed(() => auth.hasPermission('PRICE_ADJUST') && auth.hasPermission('PRICE_READ'))
 
 const loading = ref(false)
 const rows = ref<ProductListItem[]>([])
