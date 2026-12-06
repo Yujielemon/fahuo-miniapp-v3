@@ -22,6 +22,10 @@ Page({
     this.loadCart()
   },
 
+  onPullDownRefresh() {
+    this.loadCart().finally(() => wx.stopPullDownRefresh())
+  },
+
   async loadCart() {
     if (!getAccessToken()) {
       this.setData({
