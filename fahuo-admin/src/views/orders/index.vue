@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { http } from '../../api/http'
 import { getErrorMessage } from '../../api/error'
@@ -56,7 +57,12 @@ async function update(kind:'remark'|'close'){
   }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
 }
-onMounted(load)
+const route=useRoute()
+onMounted(()=>{
+  const id=Number(route.query.customerId)
+  if(Number.isSafeInteger(id)&&id>0)customerId.value=id
+  void load()
+})
 </script>
 <template>
   <el-card>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { getErrorMessage } from '../../api/error'
@@ -141,7 +142,12 @@ async function toggleStatus(row: CustomerPrice): Promise<void> {
   }
 }
 
-onMounted(() => { void load() })
+const route=useRoute()
+onMounted(() => {
+  const id=Number(route.query.customerId)
+  if(Number.isSafeInteger(id)&&id>0)filters.customerId=id
+  void load()
+})
 </script>
 
 <template>

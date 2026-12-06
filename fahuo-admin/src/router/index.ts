@@ -68,6 +68,12 @@ const router = createRouter({
           meta: { title: '价格试算', permission: 'PRICE_QUOTE' },
         },
         {
+          path: 'customers',
+          name: 'customers',
+          component: () => import('../views/customers/index.vue'),
+          meta: { title: '客户管理', permission: 'CUSTOMER_READ' },
+        },
+        {
           path: 'orders',
           name: 'orders',
           component: () => import('../views/orders/index.vue'),

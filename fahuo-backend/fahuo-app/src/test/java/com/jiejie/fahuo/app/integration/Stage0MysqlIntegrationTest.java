@@ -721,6 +721,23 @@ class Stage0MysqlIntegrationTest {
                 java.util.List.of(new ConsumerPriceQuoteService.QuoteItemCommand(skuId, 1, null)),
                 customerId, merchantId + 1));
 
+        jdbc.update("""
+                INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?,'customer-test-admin','test-only-hash','测试管理员',1,0,NOW(3))
+                """,merchantId);
+        long actor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='customer-test-admin'",Long.class,merchantId);
+        var customers=new com.jiejie.fahuo.app.service.AdminCustomerService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),new com.jiejie.fahuo.system.service.OperationLogService(jdbc));
+        var edited=customers.edit(merchantId,customerId,actor,new com.jiejie.fahuo.app.service.AdminCustomerService.ProfileCommand("常客A","VIP","内部备注",java.util.List.of("直播","直播","复购")));
+        assertEquals(java.util.List.of("直播","复购"),edited.tags());
+        assertTrue(edited.wechatBound());
+        assertEquals(1L,edited.activePriceCount());
+        assertEquals(1L,customers.list(merchantId,null,"常客",1,"VIP","复购",1,20).total());
+        assertEquals(0L,customers.list(merchantId+1,null,null,null,null,null,1,20).total());
+        assertThrows(BusinessException.class,()->customers.get(merchantId+1,customerId));
+        assertThrows(BusinessException.class,()->customers.edit(merchantId+1,customerId,actor,new com.jiejie.fahuo.app.service.AdminCustomerService.ProfileCommand(null,null,null,java.util.List.of())));
+        assertNull(customers.phone(merchantId,customerId,actor).phone());
+        assertEquals("微信用户",auth.profile(principal).displayName());
+        assertEquals(new BigDecimal("79.00"),quotes.quote(java.util.List.of(new ConsumerPriceQuoteService.QuoteItemCommand(skuId,1,null)),customerId,merchantId).items().get(0).unitPrice());
         // Refresh tokens are opaque, stored only as SHA-256 hashes, and rotate once.
         var refreshed = auth.refresh(firstLogin.refreshToken(), "127.0.0.1", "JUnit");
         assertNotEquals(firstLogin.refreshToken(), refreshed.refreshToken());
@@ -734,6 +751,24 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM customer_refresh_token
                 WHERE customer_id=? AND token_hash=?
                 """, Integer.class, customerId, refreshed.refreshToken()));
+        var filter=new com.jiejie.fahuo.auth.security.JwtAuthenticationFilter(jwt,jdbc);
+        assertTrue(filter.isCurrentConsumer(principal));
+        assertEquals(0,customers.status(merchantId,customerId,actor,0).status());
+        assertFalse(filter.isCurrentConsumer(principal));
+        assertThrows(BusinessException.class,()->auth.login("one-time-code-disabled",null,null));
+        assertThrows(BusinessException.class,()->auth.refresh(secondLogin.refreshToken(),null,null));
+        assertThrows(BusinessException.class,()->auth.profile(principal));
+        assertEquals(1,customers.status(merchantId,customerId,actor,1).status());
+        assertFalse(filter.isCurrentConsumer(principal));
+        assertThrows(BusinessException.class,()->auth.profile(principal));
+        assertThrows(BusinessException.class,()->auth.refresh(secondLogin.refreshToken(),null,null));
+        var afterEnable=auth.login("one-time-code-enabled",null,null);
+        var newPrincipal=(ConsumerPrincipal)jwt.parsePrincipal(afterEnable.accessToken());
+        assertEquals(customerId,newPrincipal.customerId());
+        assertEquals(2L,newPrincipal.authVersion());
+        assertTrue(filter.isCurrentConsumer(newPrincipal));
+        assertEquals(customerId,auth.profile(newPrincipal).customerId());
+        assertEquals(4,jdbc.queryForObject("SELECT COUNT(*) FROM sys_operation_log WHERE merchant_id=? AND module='CUSTOMER'",Integer.class,merchantId));
     }
 
     @Test
@@ -1290,6 +1325,14 @@ class Stage0MysqlIntegrationTest {
         assertEquals(pending.outRefundNo(),confirmed.outRefundNo());
         assertEquals("SUCCESS",confirmed.status());
         assertEquals(new BigDecimal("40.00"),adminOrders.detail(merchantId,order.orderNo()).order().refundedAmount());
+        var customerStats=new com.jiejie.fahuo.app.service.AdminCustomerService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),new com.jiejie.fahuo.system.service.OperationLogService(jdbc));
+        var stats=customerStats.get(merchantId,customerId);
+        assertEquals(1L,stats.orderCount());
+        assertEquals(1L,stats.paidOrderCount());
+        assertEquals(new BigDecimal("100.00"),stats.grossPaid());
+        assertEquals(new BigDecimal("40.00"),stats.refunded());
+        assertEquals(new BigDecimal("60.00"),stats.netPaid());
+        assertEquals(1,customerStats.orders(merchantId,customerId,1,20).size());
         assertNotNull(adminOrders.detail(merchantId,order.orderNo()).fulfillmentBlockReason());
         assertThrows(BusinessException.class,()->transaction.executeWithoutResult(s->adminOrders.requireFulfillable(merchantId,order.orderNo())));
         refunds.verifiedNotification(confirmed.outRefundNo());
