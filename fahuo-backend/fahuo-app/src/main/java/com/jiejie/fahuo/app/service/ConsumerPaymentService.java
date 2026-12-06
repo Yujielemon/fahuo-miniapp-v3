@@ -113,6 +113,18 @@ public class ConsumerPaymentService {
                 Transaction remote = wechat.query(attempt.outTradeNo());
                 if (isSuccess(remote)) {
                     settleSuccessfulTransaction(remote);
+                } else if (remote != null && remote.getTradeState() != null
+                        && (remote.getTradeState() == Transaction.TradeStateEnum.CLOSED
+                        || remote.getTradeState() == Transaction.TradeStateEnum.PAYERROR
+                        || remote.getTradeState() == Transaction.TradeStateEnum.REVOKED)) {
+                    markAttemptClosed(attempt.outTradeNo());
+                }
+            } catch (ServiceException exception) {
+                if (isOrderNotExist(exception)) {
+                    markAttemptClosed(attempt.outTradeNo());
+                } else {
+                    log.warn("微信支付查单暂不可用，订单号={}，错误码={}",
+                            orderNo, exception.getErrorCode());
                 }
             } catch (RuntimeException exception) {
                 log.warn("微信支付查单暂不可用，订单号={}", orderNo);
@@ -165,6 +177,13 @@ public class ConsumerPaymentService {
                         || remote.getTradeState() == Transaction.TradeStateEnum.PAYERROR
                         || remote.getTradeState() == Transaction.TradeStateEnum.REVOKED)) {
                     markAttemptClosed(candidate.outTradeNo());
+                }
+            } catch (ServiceException exception) {
+                if (isOrderNotExist(exception)) {
+                    markAttemptClosed(candidate.outTradeNo());
+                } else {
+                    log.warn("定时核实微信支付状态失败，订单号={}，错误码={}",
+                            candidate.orderNo(), exception.getErrorCode());
                 }
             } catch (RuntimeException exception) {
                 log.warn("定时核实微信支付状态失败，订单号={}", candidate.orderNo());
