@@ -14,6 +14,7 @@ CREATE TABLE product (
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     PRIMARY KEY (id),
     UNIQUE KEY uk_product_merchant_style (merchant_id, style_code),
+    UNIQUE KEY uk_product_merchant_id (merchant_id, id),
     KEY idx_product_merchant_status_sort (merchant_id, status, deleted, sort_order, id),
     CONSTRAINT fk_product_merchant FOREIGN KEY (merchant_id) REFERENCES sys_merchant (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品款式';
@@ -33,9 +34,10 @@ CREATE TABLE product_sku (
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     PRIMARY KEY (id),
     UNIQUE KEY uk_product_sku_merchant_code (merchant_id, sku_code),
+    UNIQUE KEY uk_product_sku_merchant_id (merchant_id, id),
     KEY idx_product_sku_product_status (merchant_id, product_id, status, sort_order, id),
     CONSTRAINT fk_product_sku_merchant FOREIGN KEY (merchant_id) REFERENCES sys_merchant (id),
-    CONSTRAINT fk_product_sku_product FOREIGN KEY (product_id) REFERENCES product (id)
+    CONSTRAINT fk_product_sku_product FOREIGN KEY (merchant_id, product_id) REFERENCES product (merchant_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品销售规格';
 
 CREATE TABLE product_image (
@@ -51,6 +53,6 @@ CREATE TABLE product_image (
     KEY idx_product_image_product_sort (merchant_id, product_id, image_type, sort_order, id),
     KEY idx_product_image_sku (sku_id),
     CONSTRAINT fk_product_image_merchant FOREIGN KEY (merchant_id) REFERENCES sys_merchant (id),
-    CONSTRAINT fk_product_image_product FOREIGN KEY (product_id) REFERENCES product (id),
-    CONSTRAINT fk_product_image_sku FOREIGN KEY (sku_id) REFERENCES product_sku (id)
+    CONSTRAINT fk_product_image_product FOREIGN KEY (merchant_id, product_id) REFERENCES product (merchant_id, id),
+    CONSTRAINT fk_product_image_sku FOREIGN KEY (merchant_id, sku_id) REFERENCES product_sku (merchant_id, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='商品图片';
