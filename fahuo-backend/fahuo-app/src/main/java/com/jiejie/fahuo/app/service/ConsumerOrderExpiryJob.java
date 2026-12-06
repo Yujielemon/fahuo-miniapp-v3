@@ -9,17 +9,18 @@ import org.springframework.stereotype.Component;
 public class ConsumerOrderExpiryJob {
     private static final Logger log = LoggerFactory.getLogger(ConsumerOrderExpiryJob.class);
 
-    private final ConsumerOrderService orders;
+    private final ConsumerPaymentService payments;
 
-    public ConsumerOrderExpiryJob(ConsumerOrderService orders) {
-        this.orders = orders;
+    public ConsumerOrderExpiryJob(ConsumerPaymentService payments) {
+        this.payments = payments;
     }
 
     @Scheduled(fixedDelayString = "${fahuo.order.expiry-scan-ms:30000}")
     public void closeExpiredOrders() {
-        int closed = orders.closeExpiredOrders();
+        int closed = payments.closeExpiredOrders();
         if (closed > 0) {
-            log.info("Closed {} expired unpaid consumer orders and released their stock reservations", closed);
+            log.info("Closed {} expired unpaid consumer orders after remote payment reconciliation",
+                    closed);
         }
     }
 }
