@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(18, jdbc.queryForObject(
+        assertEquals(19, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1454,5 +1454,54 @@ class Stage0MysqlIntegrationTest {
         assertTrue(exceptions.list(merchantId,"OPEN",1,100).items().stream().anyMatch(x->secondTradeNo.equals(x.referenceNo())&&"ORDER_PAYMENT_REVIEW".equals(x.code())));
     }
 
+
+    @Test
+    void warehouseOperationsProtectReservationsAndRequireIndependentReview(){
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('warehouse-test','仓库测试')");
+        long m=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='warehouse-test'",Long.class);
+        for(String name:java.util.List.of("wh-submit","wh-review"))jdbc.update("""
+            INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+            VALUES(?,?,'test-only-hash',?,1,0,NOW(3))
+            """,m,name,name);
+        long actor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='wh-submit'",Long.class,m);
+        long reviewer=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='wh-review'",Long.class,m);
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price) VALUES(?,'WH-STYLE','库存商品',1,0,10.00)",m);
+        long product=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='WH-STYLE'",Long.class,m);
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,status) VALUES(?,?,'WH-SKU',1)",m,product);
+        long sku=jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='WH-SKU'",Long.class,m);
+        var svc=new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),new com.jiejie.fahuo.system.service.OperationLogService(jdbc));
+        var a=svc.saveWarehouse(m,null,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("A","仓A",null,1,true,0));
+        var b=svc.saveWarehouse(m,null,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("B","仓B",null,1,true,1));
+        assertEquals(1L,svc.warehouses(m).stream().filter(w->w.isDefault()).count());
+        assertEquals(b.id(),svc.warehouses(m).get(0).id());
+        var inbound=new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-inbound-test-001","INBOUND",a.id(),null,sku,10L,"入库");
+        var first=svc.submit(m,actor,inbound);
+        assertEquals(first.id(),svc.submit(m,actor,inbound).id());
+        assertEquals(0L,svc.stocks(m,null,null,false,1,20).total());
+        assertThrows(BusinessException.class,()->svc.review(m,first.id(),actor,true,"自审"));
+        assertEquals("APPROVED",svc.review(m,first.id(),reviewer,true,"通过").status());
+        svc.review(m,first.id(),reviewer,true,"通过");
+        assertEquals(10L,svc.stocks(m,a.id(),sku,false,1,20).items().get(0).onHand());
+        jdbc.update("UPDATE inventory SET reserved_qty=4 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",m,a.id(),sku);
+        var outbound=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-outbound-test-01","OUTBOUND",a.id(),null,sku,7L,"非销售出库"));
+        assertThrows(BusinessException.class,()->svc.review(m,outbound.id(),reviewer,true,"通过"));
+        assertEquals("REJECTED",svc.review(m,outbound.id(),reviewer,false,"库存不足").status());
+        var transfer=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-transfer-test-01","TRANSFER",a.id(),b.id(),sku,5L,"调拨"));
+        svc.review(m,transfer.id(),reviewer,true,"通过");
+        assertEquals(5L,svc.stocks(m,a.id(),sku,false,1,20).items().get(0).onHand());
+        assertEquals(4L,svc.stocks(m,a.id(),sku,false,1,20).items().get(0).reserved());
+        assertEquals(5L,svc.stocks(m,b.id(),sku,false,1,20).items().get(0).onHand());
+        svc.warning(m,a.id(),sku,actor,1L);
+        assertEquals(1L,svc.stocks(m,null,null,true,1,20).total());
+        var count=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-count-test-0001","STOCKTAKE",a.id(),null,sku,4L,"盘点"));
+        jdbc.update("UPDATE inventory SET on_hand_qty=6 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",m,a.id(),sku);
+        assertThrows(BusinessException.class,()->svc.review(m,count.id(),reviewer,true,"通过"));
+        assertThrows(BusinessException.class,()->svc.saveWarehouse(m,a.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("A","仓A",null,0,false,0)));
+        assertEquals(3L,svc.flows(m,null,sku,1,20).total());
+        assertEquals(0L,svc.stocks(m+1,null,null,false,1,20).total());
+        assertThrows(BusinessException.class,()->svc.review(m+1,transfer.id(),reviewer,true,"越权"));
+    }
 
 }

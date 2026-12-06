@@ -106,9 +106,9 @@ async function handleLogout(): Promise<void> {
           <template #title>发货管理（待开发）</template>
         </el-menu-item>
 
-        <el-menu-item index="future-warehouse" disabled>
+        <el-menu-item v-if="auth.hasPermission('WAREHOUSE_READ')" index="/warehouse">
           <el-icon><Box /></el-icon>
-          <template #title>仓库库存（待开发）</template>
+          <template #title>仓库库存</template>
         </el-menu-item>
 
         <el-menu-item v-if="auth.hasPermission('PAYMENT_READ')" index="/payments">
