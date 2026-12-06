@@ -1181,6 +1181,12 @@ class Stage0MysqlIntegrationTest {
         paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
 
         paymentRemote.set(paid);
+        // A signed-query result with a mismatched amount cannot settle.
+        amount.setTotal(9999);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->payments.verifyExceptionPayment(merchantId,outTradeNo));
+        assertEquals("UNPAID",jdbc.queryForObject("SELECT payment_status FROM sales_order WHERE id=?",String.class,order.orderId()));
+        amount.setTotal(10000);
         // Lost notification: a merchant-scoped query recovers the normal transaction.
         assertEquals("SUCCESS:PAID",payments.verifyExceptionPayment(merchantId,outTradeNo));
         payments.handleVerifiedNotification(paid);
@@ -1348,6 +1354,24 @@ class Stage0MysqlIntegrationTest {
         assertEquals(8L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         assertEquals("OPEN",exceptions.reopen(merchantId,reviewCase.id(),2L,"重新核实").status());
         assertEquals(7,exceptions.events(merchantId,reviewCase.id()).size());
+
+        // Simulate a distinct second payment attempt confirmed by WeChat.
+        String secondTradeNo="22345678901234567890123456789012";
+        jdbc.update("""
+                INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
+                VALUES(?,?,?,'WECHAT',2,?,100.00,'CNY','PREPAY')
+                """,merchantId,order.orderId(),customerId,secondTradeNo);
+        paid.setOutTradeNo(secondTradeNo);
+        paid.setTransactionId("4200000000000000000000000000000002");
+        assertEquals("SUCCESS:PAYMENT_REVIEW",payments.verifyExceptionPayment(merchantId,secondTradeNo));
+        assertEquals("SUCCESS:PAYMENT_REVIEW",payments.verifyExceptionPayment(merchantId,secondTradeNo));
+        assertEquals(new BigDecimal("200.00"),jdbc.queryForObject("SELECT paid_amount FROM sales_order WHERE id=?",BigDecimal.class,order.orderId()));
+        assertEquals(8L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        paid.setTransactionId("4200000000000000000000000000000003");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->payments.verifyExceptionPayment(merchantId,secondTradeNo));
+        assertEquals(new BigDecimal("200.00"),jdbc.queryForObject("SELECT paid_amount FROM sales_order WHERE id=?",BigDecimal.class,order.orderId()));
+        exceptions.scan(merchantId);
+        assertTrue(exceptions.list(merchantId,"OPEN",1,100).items().stream().anyMatch(x->secondTradeNo.equals(x.referenceNo())&&"ORDER_PAYMENT_REVIEW".equals(x.code())));
     }
 
 

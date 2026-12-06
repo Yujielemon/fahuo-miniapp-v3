@@ -95,10 +95,11 @@ public class PaymentExceptionService {
             int changed=jdbc.update("""
                     UPDATE payment_exception_case SET last_sync_at=NOW(3),last_sync_result='QUERY_STARTED'
                     WHERE merchant_id=? AND id=? AND (last_sync_at IS NULL OR last_sync_at<DATE_SUB(NOW(3),INTERVAL 30 SECOND))
+                      AND (last_sync_result IS NULL OR last_sync_result<>'QUERY_STARTED' OR last_sync_at<DATE_SUB(NOW(3),INTERVAL 5 MINUTE))
                     """,m,id);
             if(changed!=1)throw BusinessException.conflict("EXCEPTION_SYNC_LIMIT","查单过于频繁");
             event(m,id,actor,"SYNC_START",null);
-            return current;
+            return require(m,id,false);
         });
         Objects.requireNonNull(c);
         String result;
@@ -108,8 +109,11 @@ public class PaymentExceptionService {
         String finalResult=result;
         return tx.execute(s->{
             // No financial conclusion is implied by a successful query.
-            jdbc.update("UPDATE payment_exception_case SET last_sync_result=? WHERE merchant_id=? AND id=?",finalResult,m,id);
-            event(m,id,actor,"SYNC_RESULT",finalResult);
+            int changed=jdbc.update("""
+                    UPDATE payment_exception_case SET last_sync_result=?
+                    WHERE merchant_id=? AND id=? AND last_sync_at=? AND last_sync_result='QUERY_STARTED'
+                    """,finalResult,m,id,c.lastSyncAt());
+            event(m,id,actor,changed==1?"SYNC_RESULT":"SYNC_LATE_RESULT",finalResult);
             return require(m,id,false);
         });
     }
@@ -119,7 +123,10 @@ public class PaymentExceptionService {
         return tx.execute(s->{
             CaseView c=require(m,id,true);
             if(!"OPEN".equals(c.status()))throw BusinessException.conflict("EXCEPTION_STATE","工单状态不允许提交");
-            if("QUERY_STARTED".equals(c.lastSyncResult())&&c.lastSyncAt()!=null&&c.lastSyncAt().isAfter(LocalDateTime.now().minusMinutes(5)))
+            if("QUERY_STARTED".equals(c.lastSyncResult()) && Objects.equals(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM payment_exception_case WHERE merchant_id=? AND id=?
+                      AND last_sync_at>=DATE_SUB(NOW(3),INTERVAL 5 MINUTE)
+                    """,Long.class,m,id),1L))
                 throw BusinessException.conflict("EXCEPTION_SYNC_RUNNING","查单尚未完成");
             jdbc.update("""
                     UPDATE payment_exception_case SET status='REVIEW_PENDING',submitter_id=?,reviewer_id=NULL,review_note=?
