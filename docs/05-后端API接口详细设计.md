@@ -360,7 +360,7 @@
 返回购物车明细及服务器重新计算的价格，主要字段：
 - `cartId`、`itemCount`、`selectedItemCount`、`totalQuantity`、`selectedQuantity`。
 - `items[]`：itemId、productId、skuId、商品名称、款式编号、规格编号、颜色、尺码、图片、quantity、selected、livestreamActivityId。
-- `unitPrice`、`lineAmount`、`priceSource`、`priceAvailable`、`unavailableReason)。
+- `unitPrice`、`lineAmount`、`priceSource`、`priceAvailable`、`unavailableReason`。
 - `selectedAmount)：当前已选商品合计；只要有任一已选商品缺少有效价格，该字段为 null，`selectedPriceAvailable=false`，`pricingStatus=PRICE_UNAVAILABLE`。
 - 无购物车时返回空 items、0 数量和 0.00 合计，不要求客户端先创建购物车。
 
