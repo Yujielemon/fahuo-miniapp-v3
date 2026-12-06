@@ -49,6 +49,11 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
+            <groupId>com.github.wechatpay-apiv3</groupId>
+            <artifactId>wechatpay-java</artifactId>
+            <version>0.2.17</version>
+        </dependency>
+        <dependency>
             <groupId>com.jiejie.fahuo</groupId>
             <artifactId>fahuo-warehouse</artifactId>
             <version>${project.version}</version>
