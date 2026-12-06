@@ -253,7 +253,7 @@ public class ConsumerPaymentService {
                     toFen(attempt.amount()),
                     attempt.openid(),
                     "发货小程序订单 " + attempt.orderNo(),
-                    attempt.paymentDeadlineAt().atOffset(CHINA_OFFSET).format(RFC3339)
+                    toWechatTimeExpire(attempt.paymentDeadlineAt())
             );
             String prepayId = extractPrepayId(invocation.packageValue());
             String payload = objectMapper.writeValueAsString(invocation);
@@ -839,6 +839,16 @@ public class ConsumerPaymentService {
     private boolean isSuccess(Transaction transaction) {
         return transaction != null
                 && transaction.getTradeState() == Transaction.TradeStateEnum.SUCCESS;
+    }
+
+    private String toWechatTimeExpire(LocalDateTime databaseDeadline) {
+        Integer offsetSeconds = jdbc.queryForObject(
+                "SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(3), NOW(3))", Integer.class);
+        ZoneOffset databaseOffset = ZoneOffset.ofTotalSeconds(
+                offsetSeconds == null ? CHINA_OFFSET.getTotalSeconds() : offsetSeconds);
+        return databaseDeadline.atOffset(databaseOffset)
+                .withOffsetSameInstant(CHINA_OFFSET)
+                .format(RFC3339);
     }
 
     private LocalDateTime parseSuccessTime(String successTime) {
