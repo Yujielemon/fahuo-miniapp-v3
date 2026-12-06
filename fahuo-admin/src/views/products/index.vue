@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { getErrorMessage } from '../../api/error'
+import ImageUpload from '../../components/ImageUpload.vue'
 import {
   productApi,
   type ProductCategory,
@@ -35,7 +36,7 @@ const productDialogVisible = ref(false)
 const productSaving = ref(false)
 const productFormRef = ref<FormInstance>()
 const editingProductId = ref<number | null>(null)
-const detailImagesText = ref('')
+const detailImageUrls = ref<string[]>([])
 const productForm = reactive<ProductSavePayload>({
   productName: '',
   styleCode: '',
@@ -139,7 +140,7 @@ function resetProductForm(): void {
     coverImageUrl: '',
     sortOrder: 0,
   })
-  detailImagesText.value = ''
+  detailImageUrls.value = []
 }
 
 function openCreateProduct(): void {
@@ -162,10 +163,9 @@ async function openEditProduct(row: ProductListItem): Promise<void> {
       coverImageUrl: detail.coverImageUrl || '',
       sortOrder: detail.sortOrder,
     })
-    detailImagesText.value = detail.images
+    detailImageUrls.value = detail.images
       .filter((image) => image.imageType === 'DETAIL')
       .map((image) => image.imageUrl)
-      .join('\n')
     productDialogVisible.value = true
   } catch (error) {
     ElMessage.error(errorText(error))
@@ -180,15 +180,7 @@ async function saveProduct(): Promise<void> {
     return
   }
 
-  const imageUrls = detailImagesText.value
-    .split('\n')
-    .map((url) => url.trim())
-    .filter(Boolean)
-
-  if (imageUrls.length > 30) {
-    ElMessage.warning('详情图片最多填写30个地址')
-    return
-  }
+  const imageUrls = detailImageUrls.value
 
   productSaving.value = true
   try {
@@ -534,8 +526,8 @@ onMounted(async () => {
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="封面图片 URL">
-              <el-input v-model="productForm.coverImageUrl" maxlength="512" placeholder="填写已上传图片的 HTTPS 地址" />
+            <el-form-item label="商品封面图片">
+              <ImageUpload v-model="productForm.coverImageUrl" usage="cover" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -549,18 +541,18 @@ onMounted(async () => {
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="详情图片 URL">
-              <el-input
-                v-model="detailImagesText"
-                type="textarea"
-                :rows="3"
-                placeholder="每行填写一张详情图片的 HTTPS 地址，最多30张"
+            <el-form-item label="商品详情图片">
+              <ImageUpload
+                v-model="detailImageUrls"
+                usage="detail"
+                multiple
+                :limit="30"
               />
             </el-form-item>
           </el-col>
         </el-row>
         <el-alert
-          title="当前版本使用图片 URL 方式维护图片；对象存储直传和图片管理组件将在后续接入。"
+          title="图片保存在测试服务器本地磁盘，支持 JPG、PNG、WebP，单张最大10MB；正式环境可切换阿里云 OSS。"
           type="info"
           :closable="false"
           show-icon
@@ -616,8 +608,8 @@ onMounted(async () => {
         <el-form-item label="尺码">
           <el-input v-model="skuForm.sizeName" maxlength="64" />
         </el-form-item>
-        <el-form-item label="规格图片 URL">
-          <el-input v-model="skuForm.imageUrl" maxlength="512" />
+        <el-form-item label="规格图片">
+          <ImageUpload v-model="skuForm.imageUrl" usage="sku" />
         </el-form-item>
         <el-form-item label="扩展规格 JSON">
           <el-input v-model="skuForm.specificationJson" type="textarea" :rows="4" />
