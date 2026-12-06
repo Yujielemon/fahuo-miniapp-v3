@@ -48,13 +48,12 @@ public class ConsumerOrderService {
             JdbcTemplate jdbc,
             ConsumerPriceQuoteService quotes,
             ConsumerAddressService addresses,
-            ObjectMapper objectMapper,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
     ) {
         this.jdbc = jdbc;
         this.quotes = quotes;
         this.addresses = addresses;
-        this.objectMapper = objectMapper;
+        this.objectMapper = new ObjectMapper();
         this.merchantCode = merchantCode;
     }
 
@@ -646,7 +645,7 @@ public class ConsumerOrderService {
         snapshot.put("unitPrice", quote.unitPrice());
         snapshot.put("lineAmount", quote.lineAmount());
         snapshot.put("priceSource", quote.priceSource());
-        snapshot.put("quotedAt", quote.quotedAt());
+        snapshot.put("quotedAt", LocalDateTime.now());
         return snapshot;
     }
 
