@@ -1,6 +1,6 @@
 const { getProduct } = require('../../api/product')
 const { quotePrices } = require('../../api/pricing')
-const { addCartItem } = require('../../api/cart')
+const { addCartItem, updateCartSelection } = require('../../api/cart')
 const { getAccessToken } = require('../../utils/request')
 
 function uniqueValues(items, key) {
@@ -329,21 +329,47 @@ Page({
     }
   },
 
-  buyNow() {
+  async buyNow() {
     const item = this.buildSelectedItem()
     if (!item) {
       wx.showToast({ title: '请先选择可用规格', icon: 'none' })
       return
     }
+    if (!getAccessToken()) {
+      wx.showModal({
+        title: '需要微信登录',
+        content: '登录后才能创建订单并使用客户专属价格。',
+        confirmText: '去登录',
+        success: (result) => {
+          if (result.confirm) wx.navigateTo({ url: '/pages/account/index' })
+        }
+      })
+      return
+    }
+    if (this.data.cartSubmitting) return
     if (this.data.priceLoading || !this.data.priceQuote || !this.data.priceQuote.priceAvailable) {
       wx.showToast({ title: '请等待有效价格计算完成', icon: 'none' })
       return
     }
-    wx.setStorageSync('consumerCheckoutDraft', item)
-    wx.showToast({
-      title: '已保存购买选择，确认订单功能随后接入',
-      icon: 'none'
-    })
+
+    this.setData({ cartSubmitting: true })
+    try {
+      // Buy-now first clears the previous selection, then adds/reselects this SKU.
+      await updateCartSelection(false)
+      const response = await addCartItem(
+        item.skuId,
+        item.quantity,
+        this.data.livestreamActivityId || null
+      )
+      if (!response || response.code !== 'SUCCESS') {
+        throw new Error((response && response.message) || '准备立即购买失败')
+      }
+      wx.navigateTo({ url: '/pages/checkout/index' })
+    } catch (error) {
+      wx.showToast({ title: error.message || '准备立即购买失败', icon: 'none' })
+    } finally {
+      this.setData({ cartSubmitting: false })
+    }
   },
 
   retry() {
