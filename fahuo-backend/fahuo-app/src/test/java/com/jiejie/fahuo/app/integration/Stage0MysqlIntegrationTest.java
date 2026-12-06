@@ -6,6 +6,7 @@ import com.jiejie.fahuo.product.ProductBasePriceService;
 import com.jiejie.fahuo.product.PriceRuleService;
 import com.jiejie.fahuo.product.PriceRuleService.PriceRuleCommand;
 import com.jiejie.fahuo.product.SchemeEPricingService;
+import com.jiejie.fahuo.product.SchemeEPriceManagementService;
 import java.math.BigDecimal;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -411,6 +412,66 @@ class Stage0MysqlIntegrationTest {
         assertThrows(RuntimeException.class, () -> pricing.quote(
                 merchantId, skuId, null, activityId,
                 java.time.LocalDateTime.parse("2026-12-06T11:00:00")));
+    }
+
+    @Test
+    void schemeECustomerPricesAndLivestreamActivitiesCanBeManagedSafely() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('manage-e','管理测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='manage-e'", Long.class);
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted)
+                VALUES(?, 'MANAGE-STYLE', '管理测试商品', 1, 0)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='MANAGE-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,status)
+                VALUES(?, ?, 'MANAGE-SKU', 1)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='MANAGE-SKU'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'manage-openid', '价格管理客户', 1)
+                """, merchantId);
+        Long customerId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='manage-openid'",
+                Long.class, merchantId);
+
+        SchemeEPriceManagementService management = new SchemeEPriceManagementService(jdbc);
+        var customerPrice = new SchemeEPriceManagementService.CustomerPriceCommand(
+                customerId, productId, skuId, new BigDecimal("88.00"), null, null, 1);
+        long customerPriceId = management.createCustomerPrice(merchantId, 1L, customerPrice);
+        assertEquals(1, management.listCustomerPrices(merchantId, customerId, productId, 1).size());
+        assertThrows(RuntimeException.class,
+                () -> management.createCustomerPrice(merchantId, 1L, customerPrice));
+        management.setCustomerPriceStatus(merchantId, 1L, customerPriceId, 0);
+        assertEquals(0, management.listCustomerPrices(merchantId, customerId, productId, 1).size());
+
+        java.time.LocalDateTime startsAt = java.time.LocalDateTime.now().plusHours(1);
+        java.time.LocalDateTime endsAt = startsAt.plusHours(2);
+        var item = new SchemeEPriceManagementService.LivestreamActivityItemCommand(
+                productId, skuId, new BigDecimal("79.00"));
+        var activity = new SchemeEPriceManagementService.LivestreamActivityCommand(
+                "MANAGE-LIVE-1", "管理测试直播", startsAt, endsAt, java.util.List.of(item));
+        long activityId = management.createLivestreamActivity(merchantId, 1L, activity);
+        assertEquals(1, management.getLivestreamActivity(merchantId, activityId).items().size());
+        management.setLivestreamActivityStatus(merchantId, 1L, activityId, 1);
+        assertEquals(1, management.listLivestreamActivities(merchantId, 1).size());
+
+        var overlapping = new SchemeEPriceManagementService.LivestreamActivityCommand(
+                "MANAGE-LIVE-2", "冲突直播", startsAt.plusMinutes(30), endsAt.plusMinutes(30),
+                java.util.List.of(item));
+        long conflictingActivityId = management.createLivestreamActivity(merchantId, 1L, overlapping);
+        assertThrows(RuntimeException.class,
+                () -> management.setLivestreamActivityStatus(merchantId, 1L, conflictingActivityId, 1));
     }
 
     @Test
