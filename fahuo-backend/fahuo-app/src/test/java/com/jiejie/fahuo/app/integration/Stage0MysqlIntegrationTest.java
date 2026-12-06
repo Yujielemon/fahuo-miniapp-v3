@@ -3,6 +3,8 @@ package com.jiejie.fahuo.app.integration;
 import com.jiejie.fahuo.app.bootstrap.AuthBootstrapRunner;
 import com.jiejie.fahuo.product.ProductManagementService;
 import com.jiejie.fahuo.product.ProductBasePriceService;
+import com.jiejie.fahuo.product.PriceRuleService;
+import com.jiejie.fahuo.product.PriceRuleService.PriceRuleCommand;
 import java.math.BigDecimal;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -160,6 +162,55 @@ class Stage0MysqlIntegrationTest {
         assertNull(jdbc.queryForObject(
                 "SELECT base_price FROM product WHERE merchant_id=? AND id=?",
                 BigDecimal.class, merchantId, productId));
+    }
+
+    @Test
+    void priceRuleCrudKeepsVersionedHistoryAndValidatesRuleJson() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
+                .load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('rule-test','规则测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='rule-test'", Long.class);
+        PriceRuleService service = new PriceRuleService(jdbc);
+
+        PriceRuleCommand first = new PriceRuleCommand(
+                "RULE-001", "测试规则", "TEST_RULE", "TEST_SCOPE",
+                "{\"productIds\":[1]}", "{\"minQuantity\":2}", "{\"price\":12.50}",
+                10, "EXCLUSIVE", null, null);
+        long ruleId = service.create(merchantId, 1L, first);
+        assertEquals(1, service.get(merchantId, ruleId).version());
+        assertEquals(0, service.get(merchantId, ruleId).status());
+
+        PriceRuleCommand changed = new PriceRuleCommand(
+                "RULE-001", "测试规则已修改", "TEST_RULE", "TEST_SCOPE",
+                "{\"productIds\":[1,2]}", "{\"minQuantity\":3}", "{\"price\":11.50}",
+                20, "STACKABLE", null, null);
+        service.update(merchantId, 1L, ruleId, changed);
+        service.setStatus(merchantId, 1L, ruleId, 1);
+
+        var current = service.get(merchantId, ruleId);
+        assertEquals(3, current.version());
+        assertEquals(1, current.status());
+        var history = service.history(merchantId, ruleId);
+        assertEquals(3, history.size());
+        assertEquals("ENABLE", history.get(0).changeType());
+        assertEquals("UPDATE", history.get(1).changeType());
+        assertEquals("CREATE", history.get(2).changeType());
+        assertNotNull(history.get(1).beforeSnapshot());
+        assertNotNull(history.get(1).afterSnapshot());
+
+        PriceRuleCommand invalidJson = new PriceRuleCommand(
+                "RULE-002", "错误 JSON", "TEST_RULE", "TEST_SCOPE",
+                "{bad-json}", "{}", "{}", 0, "EXCLUSIVE", null, null);
+        assertThrows(RuntimeException.class, () -> service.create(merchantId, 1L, invalidJson));
+
+        PriceRuleCommand invalidPeriod = new PriceRuleCommand(
+                "RULE-003", "错误时间", "TEST_RULE", "TEST_SCOPE",
+                "{}", "{}", "{}", 0, "EXCLUSIVE",
+                java.time.LocalDateTime.parse("2026-12-10T00:00:00"),
+                java.time.LocalDateTime.parse("2026-12-09T00:00:00"));
+        assertThrows(RuntimeException.class, () -> service.create(merchantId, 1L, invalidPeriod));
     }
 
     @Test
