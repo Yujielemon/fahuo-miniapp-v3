@@ -53,6 +53,8 @@ springdoc:
     path: /v3/api-docs
 
 fahuo:
+  consumer:
+    merchant-code: ${FAHUO_CONSUMER_MERCHANT_CODE:fahuo}
   jwt:
     secret-base64: ${FAHUO_JWT_SECRET_BASE64}
     issuer: ${FAHUO_JWT_ISSUER:fahuo-backend}
