@@ -1,6 +1,6 @@
 package com.jiejie.fahuo.app.web;
 
-import com.jiejie.fahuo.app.storage.LocalImageStorageService;
+import com.jiejie.fahuo.app.storage.ImageStorageService;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import org.springframework.http.MediaType;
@@ -15,9 +15,9 @@ import org.springframework.web.multipart.MultipartFile;
 @RestController
 @RequestMapping("/api/v1/admin/uploads")
 public class ImageUploadAdminController {
-    private final LocalImageStorageService storage;
+    private final ImageStorageService storage;
 
-    public ImageUploadAdminController(LocalImageStorageService storage) {
+    public ImageUploadAdminController(ImageStorageService storage) {
         this.storage = storage;
     }
 
@@ -28,7 +28,7 @@ public class ImageUploadAdminController {
             @RequestParam("usage") String usage,
             @RequestParam("file") MultipartFile file
     ) {
-        LocalImageStorageService.StoredImage stored =
+        ImageStorageService.StoredImage stored =
                 storage.store(principal.merchantId(), usage, file);
         return ApiResponse.success(new ImageUploadView(
                 stored.url(), stored.contentType(), stored.sizeBytes()
