@@ -25,6 +25,7 @@ class WechatPaymentPreflightTest {
         var report=new WechatPaymentPreflight(new MockEnvironment()).report();
         assertFalse(report.localChecksPassed());
         assertFalse(report.paymentEnabled());
+        assertFalse(report.newPaymentsEnabled());
     }
     @Test void publicKeyConfigurationAndPrivateKeyPermissions()throws Exception{
         var generator=KeyPairGenerator.getInstance("RSA");generator.initialize(2048);
@@ -43,6 +44,12 @@ class WechatPaymentPreflightTest {
             .withProperty(p+"verification-mode","PUBLIC_KEY").withProperty(p+"public-key-id","PUB_KEY_ID_123")
             .withProperty(p+"public-key-path",publicFile.toString());
         assertTrue(new WechatPaymentPreflight(env).report().localChecksPassed());
+        env.setProperty(p+"new-payments-enabled","true");
+        assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed());
+        env.setProperty(p+"enabled","true");
+        assertTrue(new WechatPaymentPreflight(env).report().newPaymentsEnabled());
+        env.setProperty(p+"enabled","false");
+        env.setProperty(p+"new-payments-enabled","false");
         env.setProperty(p+"refund-enabled","true");
         assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed());
         env.setProperty(p+"refund-enabled","false");

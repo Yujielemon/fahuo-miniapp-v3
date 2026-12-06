@@ -21,7 +21,7 @@ public class WechatPaymentPreflight {
         List<Check> checks=new ArrayList<>();
         String p="fahuo.payment.wechat.";
         String mode=env.getProperty(p+"verification-mode","AUTO_CERTIFICATE");
-        boolean pay=flag(p+"enabled"),refund=flag(p+"refund-enabled"),bill=flag(p+"bill-enabled");
+        boolean pay=flag(p+"enabled"),newPay=flag(p+"new-payments-enabled"),refund=flag(p+"refund-enabled"),bill=flag(p+"bill-enabled");
         String app=val(p+"app-id");
         add(checks,"MINIAPP_APP_ID",app.matches("wx[0-9a-fA-F]{16}"),true);
         add(checks,"MINIAPP_LOGIN_APP_ID",app.equals(val("fahuo.consumer.wechat.app-id"))&&!app.isBlank(),true);
@@ -37,8 +37,8 @@ public class WechatPaymentPreflight {
             add(checks,"WECHAT_PUBLIC_KEY_FILE",rsaFile(val(p+"public-key-path"),false),true);
         }
         add(checks,"REFUND_NOTIFY_URL",validCallback(val(p+"refund-notify-url"),"/api/v1/payments/wechat/refund-notify"),refund);
-        add(checks,"FEATURE_SWITCH_DEPENDENCIES",pay||(!refund&&!bill),true);
-        return new Report(checks.stream().noneMatch(x->x.required()&&!x.passed()),pay,refund,bill,
+        add(checks,"FEATURE_SWITCH_DEPENDENCIES",pay||(!newPay&&!refund&&!bill),true);
+        return new Report(checks.stream().noneMatch(x->x.required()&&!x.passed()),pay,newPay,refund,bill,
                 Set.of("AUTO_CERTIFICATE","PUBLIC_KEY").contains(mode)?mode:"INVALID",List.copyOf(checks));
     }
     private String val(String k){return env.getProperty(k,"");}
@@ -75,5 +75,5 @@ public class WechatPaymentPreflight {
         }catch(Exception e){return false;}
     }
     public record Check(String code,boolean passed,boolean required){}
-    public record Report(boolean localChecksPassed,boolean paymentEnabled,boolean refundEnabled,boolean billEnabled,String verificationMode,List<Check> checks){}
+    public record Report(boolean localChecksPassed,boolean paymentEnabled,boolean newPaymentsEnabled,boolean refundEnabled,boolean billEnabled,String verificationMode,List<Check> checks){}
 }

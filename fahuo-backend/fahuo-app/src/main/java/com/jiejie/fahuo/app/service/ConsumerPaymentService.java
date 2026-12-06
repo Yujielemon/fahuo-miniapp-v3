@@ -66,6 +66,7 @@ public class ConsumerPaymentService {
      */
     public PaymentLaunchView startWechatPayment(ConsumerPrincipal principal, String orderNo) {
         requireWechatEnabled();
+        if (!wechat.newPaymentsEnabled()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "新支付已暂停，请稍后再试");
         PreparedPayment prepared = inTransaction(() -> preparePayment(principal, orderNo));
 
         if (prepared.params() != null) {

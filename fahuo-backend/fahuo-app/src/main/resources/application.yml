@@ -84,6 +84,7 @@ fahuo:
   payment:
     wechat:
       enabled: ${WECHAT_PAY_ENABLED:false}
+      new-payments-enabled: ${WECHAT_NEW_PAYMENTS_ENABLED:false}
       app-id: ${WECHAT_MINIAPP_APP_ID:}
       merchant-id: ${WECHAT_PAY_MCH_ID:}
       merchant-serial-number: ${WECHAT_PAY_MCH_SERIAL_NO:}

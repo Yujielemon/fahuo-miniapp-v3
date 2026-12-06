@@ -53,6 +53,10 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
     private String publicKeyId;
     @Value("${fahuo.payment.wechat.public-key-path:}")
     private String publicKeyPath;
+    @Value("${fahuo.payment.wechat.new-payments-enabled:false}")
+    private boolean newPaymentsEnabled;
+    @Override
+    public boolean newPaymentsEnabled(){return enabled && newPaymentsEnabled;}
     private volatile RefundService refundService;
     private volatile JsapiServiceExtension service;
     private volatile NotificationParser notificationParser;
@@ -98,6 +102,7 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
             String description,
             String timeExpire
     ) {
+        if (!newPaymentsEnabled()) throw new IllegalStateException("新支付已暂停");
         PrepayRequest request = new PrepayRequest();
         request.setAppid(appId);
         request.setMchid(merchantId);

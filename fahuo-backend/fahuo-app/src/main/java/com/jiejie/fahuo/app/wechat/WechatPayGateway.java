@@ -10,6 +10,8 @@ import com.wechat.pay.java.service.payments.model.Transaction;
 public interface WechatPayGateway {
     boolean isEnabled();
 
+    default boolean newPaymentsEnabled() { return isEnabled(); }
+
     String appId();
 
     String merchantId();
