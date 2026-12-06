@@ -168,6 +168,8 @@ public class ConsumerPaymentService {
                 }
             } catch (RuntimeException exception) {
                 log.warn("定时核实微信支付状态失败，订单号={}", candidate.orderNo());
+            } finally {
+                touchAttempt(candidate.outTradeNo());
             }
         }
         return paidCount;
@@ -236,6 +238,8 @@ public class ConsumerPaymentService {
                 }
             } catch (RuntimeException exception) {
                 log.warn("微信支付查单异常，暂不释放库存，订单号={}", candidate.orderNo());
+            } finally {
+                touchAttempt(candidate.outTradeNo());
             }
         }
         return closed;
@@ -658,11 +662,23 @@ public class ConsumerPaymentService {
                 )
                 WHERE o.order_status='PENDING_PAYMENT'
                   AND o.payment_deadline_at<=NOW(3)
-                ORDER BY o.payment_deadline_at, o.id
+                ORDER BY COALESCE(p.updated_at, o.payment_deadline_at), o.payment_deadline_at, o.id
                 LIMIT 100
                 """, (rs, rowNum) -> new ExpiredCandidate(
                 rs.getLong("order_id"), rs.getString("order_no"),
                 rs.getString("out_trade_no"), rs.getString("payment_state")));
+    }
+
+    private void touchAttempt(String outTradeNo) {
+        if (outTradeNo == null) return;
+        inTransaction(() -> {
+            jdbc.update("""
+                    UPDATE payment_transaction
+                    SET updated_at=NOW(3)
+                    WHERE out_trade_no=? AND status IN ('PREPAY','UNKNOWN','CREATING')
+                    """, outTradeNo);
+            return null;
+        });
     }
 
     private void markAttemptUnknown(String outTradeNo, String reason) {
