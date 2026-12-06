@@ -1,0 +1,57 @@
+name: Consumer Mini Program and Backend CI
+
+on:
+  push:
+    branches:
+      - feature/consumer-miniapp-foundation
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  backend-build:
+    name: Backend Maven build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build backend
+        run: mvn -B -f fahuo-backend/pom.xml -DskipTests clean package
+
+  mini-program-static-check:
+    name: Mini Program static checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check JavaScript syntax
+        run: find miniprogram -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+      - name: Validate JSON configuration
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          files = [
+              Path("miniprogram/app.json"),
+              Path("miniprogram/project.config.json"),
+              Path("miniprogram/sitemap.json"),
+              *Path("miniprogram/pages").rglob("*.json"),
+          ]
+          for file in files:
+              json.loads(file.read_text(encoding="utf-8"))
+              print(f"JSON OK: {file}")
+          PY
