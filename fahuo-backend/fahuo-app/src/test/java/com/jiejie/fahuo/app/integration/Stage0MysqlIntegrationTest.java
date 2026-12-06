@@ -1,6 +1,11 @@
 package com.jiejie.fahuo.app.integration;
 
 import com.jiejie.fahuo.app.bootstrap.AuthBootstrapRunner;
+import com.jiejie.fahuo.app.service.WechatConsumerAuthService;
+import com.jiejie.fahuo.app.wechat.WechatCodeSessionClient;
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
+import com.jiejie.fahuo.auth.service.JwtTokenService;
+import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.product.ProductManagementService;
 import com.jiejie.fahuo.product.ProductBasePriceService;
 import com.jiejie.fahuo.product.PriceRuleService;
@@ -9,6 +14,7 @@ import com.jiejie.fahuo.product.SchemeEPricingService;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.SchemeEPriceManagementService;
 import java.math.BigDecimal;
+import java.util.Base64;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.DefaultApplicationArguments;
@@ -45,7 +51,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(8, jdbc.queryForObject(
+        assertEquals(9, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
@@ -583,6 +589,105 @@ class Stage0MysqlIntegrationTest {
 
         assertThrows(RuntimeException.class, () -> quotes.quote(java.util.List.of(
                 new ConsumerPriceQuoteService.QuoteItemCommand(liveSkuId, 1000, activityId))));
+    }
+
+    @Test
+    void wechatLoginBindsOpenIdCreatesCustomerAndRotatesRefreshTokens() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('wechat-auth-test','微信登录测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='wechat-auth-test'", Long.class);
+
+        JwtTokenService jwt = new JwtTokenService(
+                Base64.getEncoder().encodeToString(new byte[32]), "wechat-auth-test", 15, 7);
+        WechatCodeSessionClient wechat = code -> {
+            assertTrue(code.startsWith("one-time-code"));
+            return new WechatCodeSessionClient.WechatCodeSession(
+                    "openid-consumer-001", "session-key-must-not-leave-server", "unionid-consumer-001");
+        };
+        WechatConsumerAuthService auth = new WechatConsumerAuthService(
+                jdbc, jwt, wechat, "wechat-auth-test");
+
+        var firstLogin = auth.login("one-time-code-1", "127.0.0.1", "JUnit");
+        assertEquals("Bearer", firstLogin.tokenType());
+        assertEquals("微信用户", firstLogin.user().displayName());
+        assertNull(firstLogin.user().phone());
+        assertFalse(firstLogin.toString().contains("session-key-must-not-leave-server"));
+
+        Long customerId = firstLogin.user().customerId();
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM customer
+                WHERE merchant_id=? AND id=? AND wx_openid='openid-consumer-001'
+                  AND unionid='unionid-consumer-001' AND status=1
+                """, Integer.class, merchantId, customerId));
+
+        Object parsedPrincipal = jwt.parsePrincipal(firstLogin.accessToken());
+        assertInstanceOf(ConsumerPrincipal.class, parsedPrincipal);
+        ConsumerPrincipal principal = (ConsumerPrincipal) parsedPrincipal;
+        assertEquals(customerId, principal.customerId());
+        assertEquals(merchantId, principal.merchantId());
+        assertEquals(firstLogin.user(), auth.profile(principal));
+
+        // Repeated login for the same OpenID must reuse the same customer.
+        var secondLogin = auth.login("one-time-code-2", "127.0.0.1", "JUnit");
+        assertEquals(customerId, secondLogin.user().customerId());
+        assertEquals(1, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM customer
+                WHERE merchant_id=? AND wx_openid='openid-consumer-001'
+                """, Integer.class, merchantId));
+
+        // Authenticated quotes now pass the server-derived customer ID into Scheme E.
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?, 'WECHAT-STYLE', '微信身份专属价测试商品', 1, 0, 100.00)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='WECHAT-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,status,base_price)
+                VALUES(?, ?, 'WECHAT-SKU', 1, 110.00)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='WECHAT-SKU'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO customer_product_price
+                    (merchant_id,customer_id,product_id,sku_id,price,status)
+                VALUES (?, ?, ?, ?, 79.00, 1)
+                """, merchantId, customerId, productId, skuId);
+
+        ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
+                jdbc, new SchemeEPricingService(jdbc), "wechat-auth-test");
+        var anonymousQuote = quotes.quote(java.util.List.of(
+                new ConsumerPriceQuoteService.QuoteItemCommand(skuId, 1, null)));
+        var authenticatedQuote = quotes.quote(java.util.List.of(
+                new ConsumerPriceQuoteService.QuoteItemCommand(skuId, 1, null)
+                ), customerId, merchantId);
+        assertEquals(new BigDecimal("110.00"), anonymousQuote.items().get(0).unitPrice());
+        assertEquals(new BigDecimal("79.00"), authenticatedQuote.items().get(0).unitPrice());
+        assertEquals("CUSTOMER_SPECIAL", authenticatedQuote.items().get(0).priceSource());
+
+        assertThrows(BusinessException.class, () -> quotes.quote(
+                java.util.List.of(new ConsumerPriceQuoteService.QuoteItemCommand(skuId, 1, null)),
+                customerId, merchantId + 1));
+
+        // Refresh tokens are opaque, stored only as SHA-256 hashes, and rotate once.
+        var refreshed = auth.refresh(firstLogin.refreshToken(), "127.0.0.1", "JUnit");
+        assertNotEquals(firstLogin.refreshToken(), refreshed.refreshToken());
+        assertThrows(BusinessException.class,
+                () -> auth.refresh(firstLogin.refreshToken(), "127.0.0.1", "JUnit"));
+        auth.logout(refreshed.refreshToken(), principal);
+        assertThrows(BusinessException.class,
+                () -> auth.refresh(refreshed.refreshToken(), "127.0.0.1", "JUnit"));
+
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM customer_refresh_token
+                WHERE customer_id=? AND token_hash=?
+                """, Integer.class, customerId, refreshed.refreshToken()));
     }
 
     @Test
