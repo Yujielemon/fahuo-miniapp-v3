@@ -38,6 +38,18 @@ public class ConsumerPriceQuoteService {
     }
 
     public QuoteResult quote(List<QuoteItemCommand> commands) {
+        return quote(commands, null, null);
+    }
+
+    /**
+     * customerId and customerMerchantId must come from a verified ConsumerPrincipal,
+     * never from the request body.
+     */
+    public QuoteResult quote(
+            List<QuoteItemCommand> commands,
+            Long customerId,
+            Long customerMerchantId
+    ) {
         if (commands == null || commands.isEmpty() || commands.size() > MAX_ITEMS) {
             throw BusinessException.badRequest(
                     "PRICE_QUOTE_ITEMS_INVALID", "一次报价必须包含1至50个商品规格");
@@ -52,8 +64,12 @@ public class ConsumerPriceQuoteService {
                     "CONSUMER_MERCHANT_NOT_CONFIGURED", "消费者商城尚未配置有效商家");
         }
         long merchantId = merchantIds.get(0);
-        LocalDateTime quotedAt = LocalDateTime.now();
+        if (customerId != null && (customerMerchantId == null || customerMerchantId != merchantId)) {
+            throw BusinessException.forbidden(
+                    "CONSUMER_MERCHANT_MISMATCH", "当前消费者身份不属于本商城");
+        }
 
+        LocalDateTime quotedAt = LocalDateTime.now();
         List<QuoteLine> lines = new ArrayList<>();
         BigDecimal total = BigDecimal.ZERO;
         boolean allPricesAvailable = true;
@@ -66,10 +82,8 @@ public class ConsumerPriceQuoteService {
                         "PRICE_QUOTE_ITEM_INVALID", "商品规格、购买数量或直播活动参数不正确");
             }
 
-            // No client-supplied customerId: C is applied only after a verified
-            // consumer identity is available on the server.
             SchemeEPricingService.PriceQuote quote = pricing.quote(
-                    merchantId, command.skuId(), null,
+                    merchantId, command.skuId(), customerId,
                     command.livestreamActivityId(), quotedAt);
 
             BigDecimal unitPrice = quote.finalPrice();
