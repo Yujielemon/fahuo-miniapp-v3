@@ -20,21 +20,21 @@ class Stage0MysqlIntegrationTest {
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("fahuo_test").withUsername("test").withPassword("test");
 
-    private JdbcTemplate freshDatabase(String database) {
-        String adminUrl = MYSQL.getJdbcUrl().replace("/fahuo_test", "/");
-        JdbcTemplate admin = new JdbcTemplate(new DriverManagerDataSource(
-                adminUrl, MYSQL.getUsername(), MYSQL.getPassword()));
-        admin.execute("CREATE DATABASE IF NOT EXISTS " + database
-                + " CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci");
+    private JdbcTemplate freshDatabase() {
         JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(
-                MYSQL.getJdbcUrl().replace("/fahuo_test", "/" + database),
-                MYSQL.getUsername(), MYSQL.getPassword()));
+                MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
+        // Testcontainers 的应用用户只需要操作容器预建的测试库，不需要 CREATE DATABASE 权限。
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration")
+                .cleanDisabled(false)
+                .load()
+                .clean();
         return jdbc;
     }
 
     @Test
     void freshDatabaseMigratesAndBootstrapAssignsExpectedRoles() {
-        JdbcTemplate jdbc = freshDatabase("fahuo_fresh");
+        JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
@@ -67,7 +67,7 @@ class Stage0MysqlIntegrationTest {
 
     @Test
     void v5RepairsPermissionsForRolesCreatedAfterV4() {
-        JdbcTemplate jdbc = freshDatabase("fahuo_upgrade");
+        JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
                 .target(org.flywaydb.core.api.MigrationVersion.fromVersion("4")).load().migrate();
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('existing','已有商家')");
@@ -87,7 +87,7 @@ class Stage0MysqlIntegrationTest {
 
     @Test
     void publishedProductCannotLoseItsLastEnabledSku() {
-        JdbcTemplate jdbc = freshDatabase("fahuo_sku");
+        JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
                 .load().migrate();
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('sku-test','SKU测试商家')");
