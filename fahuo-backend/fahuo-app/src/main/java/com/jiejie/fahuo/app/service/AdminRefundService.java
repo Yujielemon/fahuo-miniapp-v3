@@ -59,6 +59,8 @@ public class AdminRefundService {
                     throw BusinessException.conflict("REFUND_IDEMPOTENCY_CONFLICT","退款幂等键已用于其他请求");
                 return existing;
             }
+            if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),merchantId,orderId).isEmpty())
+                throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","存在有效售后申请，须通过审批");
             if (order == null || !"PAID".equals(order.status()) || !"PAID".equals(order.paymentStatus())
                     || !"UNFULFILLED".equals(order.fulfillment()) || !"SUCCESS".equals(p.status())
                     || !"CNY".equals(p.currency()) || p.transactionId()==null || p.transactionId().isBlank())

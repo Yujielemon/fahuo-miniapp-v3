@@ -37,7 +37,12 @@ function getPaymentStatus(orderNo) {
   })
 }
 
+function aftersale(orderNo, method = 'GET', data, suffix = '') {
+  return request({ url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/aftersale' + suffix, method, data })
+}
+
 module.exports = {
+  aftersale,
   getOrderConfirmation,
   createOrder,
   getOrder,

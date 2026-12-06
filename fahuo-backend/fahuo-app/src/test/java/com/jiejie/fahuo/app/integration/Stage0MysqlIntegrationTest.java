@@ -1567,12 +1567,30 @@ class Stage0MysqlIntegrationTest {
             public String parseRefundNotification(String serial,String nonce,String signature,String timestamp,String signType,String body){throw new UnsupportedOperationException();}
         };
         var refundableService=new com.jiejie.fahuo.app.service.AdminRefundService(jdbc,refundGateway2,restockTm);
-        assertEquals("SUCCESS",refundableService.create(merchantId,actor,refundableTrade,new BigDecimal("50.00"),"全额退款测试","refund-key-restock-01").status());
+        var aftersale=new com.jiejie.fahuo.app.service.AdminAftersaleService(jdbc,restockTm);
+        assertThrows(BusinessException.class,()->refundableService.retryLegacy(merchantId,refundableTrade,new BigDecimal("50.00"),"新退款","new-legacy-key-001"));
+        var cancelled=aftersale.submit(principal,refundable.orderNo(),"撤销测试");
+        assertThrows(BusinessException.class,()->shipping.create(merchantId,refundable.orderNo(),actor));
+        assertEquals("CANCELLED",aftersale.cancel(principal,refundable.orderNo(),cancelled.id()).status());
+        var requested=aftersale.submit(principal,refundable.orderNo(),"整单退款");
+        assertEquals(requested.id(),aftersale.submit(principal,refundable.orderNo(),"整单退款").id());
+        assertThrows(BusinessException.class,()->aftersale.detail(otherMerchant,requested.id()));
+        assertNull(aftersale.consumerGet(new com.jiejie.fahuo.auth.model.ConsumerPrincipal(customerId+1,merchantId,"其他客户"),refundable.orderNo()));
+        assertThrows(BusinessException.class,()->refundableService.executeApproved(merchantId,requested.id()));
+        aftersale.review(merchantId,requested.id(),actor,true,"确认未发货",null);
+        assertThrows(BusinessException.class,()->aftersale.approve(merchantId,requested.id(),actor,"自审"));
+        assertThrows(BusinessException.class,()->refundableService.create(merchantId,actor,refundableTrade,new BigDecimal("50.00"),"绕过审批","refund-key-bypass-01"));
         jdbc.update("""
             INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
             VALUES(?,'restock-reviewer','test-only-hash','库存复核员',1,0,NOW(3))
             """,merchantId);
         long reviewer=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='restock-reviewer'",Long.class,merchantId);
+        var approved=aftersale.approve(merchantId,requested.id(),reviewer,"资金核实");
+        assertEquals("CREATING",approved.refundStatus());
+        assertEquals(approved.refundNo(),aftersale.approve(merchantId,requested.id(),reviewer,"资金核实").refundNo());
+        assertEquals("SUCCESS",refundableService.executeApproved(merchantId,requested.id()).status());
+        assertEquals("SUCCESS",refundableService.executeApproved(merchantId,requested.id()).status());
+        assertEquals("SUCCESS",aftersale.consumerGet(principal,refundable.orderNo()).refundStatus());
         var restock=restocks.submit(merchantId,actor,command);
         assertEquals(restock.id(),restocks.submit(merchantId,actor,command).id());
         assertEquals(5L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
@@ -1586,6 +1604,28 @@ class Stage0MysqlIntegrationTest {
         assertEquals("PAID",orders.getOrder(principal,refundable.orderNo()).paymentStatus());
         assertThrows(BusinessException.class,()->shipping.create(merchantId,refundable.orderNo(),actor));
         assertThrows(BusinessException.class,()->restocks.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(refundable.orderNo(),"restock-key-00002","重复恢复",true)));
+        var returned=aftersale.submit(principal,normal.orderNo(),"已发货整单退货");
+        assertEquals("RETURN_REFUND",returned.type());
+        aftersale.review(merchantId,returned.id(),actor,true,"同意退货","测试仓库退货指引");
+        assertThrows(BusinessException.class,()->aftersale.approve(merchantId,returned.id(),reviewer,"未验收"));
+        aftersale.sendReturn(principal,normal.orderNo(),returned.id(),"SF","RETURN12345");
+        assertThrows(BusinessException.class,()->aftersale.inspect(merchantId,returned.id(),actor,"SELLABLE",false,"未收到"));
+        aftersale.inspect(merchantId,returned.id(),actor,"SELLABLE",true,"全部收到可售");
+        aftersale.approve(merchantId,returned.id(),reviewer,"资金核实");
+        var shippedRefundGateway=new com.jiejie.fahuo.app.wechat.WechatRefundGateway(){
+            public boolean isEnabled(){return true;}
+            public boolean refundCreationEnabled(){return true;}
+            public RefundResult createRefund(String txn,String no,long fen,long total,String reason){return new RefundResult(no,normalTrade,txn,"refund-"+no,"SUCCESS",fen,total,"CNY");}
+            public RefundResult queryRefund(String no){throw new UnsupportedOperationException();}
+            public String parseRefundNotification(String serial,String nonce,String signature,String timestamp,String signType,String body){throw new UnsupportedOperationException();}
+        };
+        var shippedRefunds=new com.jiejie.fahuo.app.service.AdminRefundService(jdbc,shippedRefundGateway,restockTm);
+        assertEquals("SUCCESS",shippedRefunds.executeApproved(merchantId,returned.id()).status());
+        var returnedStock=restocks.submit(merchantId,actor,new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(normal.orderNo(),"restock-key-return-001","整单退回原仓",true));
+        restocks.review(merchantId,returnedStock.id(),reviewer,true,true,"独立实物核实");
+        assertEquals("REFUNDED",orders.getOrder(principal,normal.orderNo()).orderStatus());
+        assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
+        assertThrows(BusinessException.class,()->aftersale.closeQuarantine(merchantId,returned.id(),reviewer));
     }
 
 

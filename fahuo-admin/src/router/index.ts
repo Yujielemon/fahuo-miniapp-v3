@@ -86,6 +86,12 @@ const router = createRouter({
           meta: { title: '财务中心', permission: 'FINANCE_READ' },
         },
         {
+          path: 'aftersale-cases',
+          name: 'aftersale-cases',
+          component: () => import('../views/aftersale-cases/index.vue'),
+          meta: { title: '售后及退款审批', permission: 'AFTERSALE_CASE_READ' },
+        },
+        {
           path: 'aftersale',
           name: 'aftersale',
           component: () => import('../views/aftersale/index.vue'),

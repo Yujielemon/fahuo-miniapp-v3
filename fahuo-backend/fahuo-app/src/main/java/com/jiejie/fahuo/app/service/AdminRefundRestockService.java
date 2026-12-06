@@ -75,6 +75,7 @@ public class AdminRefundRestockService {
         }
         if(refunded.compareTo(o.payable())!=0)bad("RESTOCK_REFUND","须已核实全额退款成功");
         var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,n)->new Task(r.getLong(1),r.getString(2)),m,o.id());
+        if(shipped&&tasks.size()!=1)bad("RESTOCK_SHIPPING","发货记录不完整");
         for(Task t:tasks){
             if(shipped){if(!"SHIPPED".equals(t.status()))bad("RESTOCK_SHIPPING","发货记录不一致");continue;}
             if(!"CANCELLED".equals(t.status()))bad("RESTOCK_SHIPPING","须先取消未发货任务并核实实物");

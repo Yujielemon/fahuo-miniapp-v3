@@ -1,4 +1,4 @@
-const { getOrder, startWechatPayment, getPaymentStatus } = require('../../api/order')
+const { getOrder, startWechatPayment, getPaymentStatus, aftersale } = require('../../api/order')
 
 const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
@@ -10,6 +10,11 @@ const STATUS_LABELS = {
   SHIPPED: '已发货',
   COMPLETED: '已完成'
 }
+
+const CASE_LABELS = { PENDING:'待商家审核', ACCEPTED:'商家已同意', RETURN_SENT:'已登记退货物流', INSPECTED:'已验收，待财务审批', APPROVED:'退款已批准，待支付平台确认', REJECTED:'申请已驳回', CANCELLED:'已撤销' }
+const REFUND_LABELS = { CREATING:'待执行退款', UNKNOWN:'退款结果待核实', PROCESSING:'退款处理中', SUCCESS:'微信退款成功', CLOSED:'退款关闭，需联系商家', ABNORMAL:'退款异常，需联系商家' }
+const RETURN_CARRIERS = ['SF','ZTO','YTO','STO','YUNDA','JD','EMS','JT']
+const RETURN_NAMES = ['顺丰','中通','圆通','申通','韵达','京东','邮政EMS','极兔']
 
 function requestWechatPayment(params) {
   return new Promise((resolve, reject) => {
@@ -31,7 +36,14 @@ Page({
     error: '',
     order: null,
     statusLabel: '',
-    paying: false
+    paying: false,
+    aftersaleCase: null,
+    aftersaleError: '',
+    aftersaleBusy: false,
+    aftersaleLoaded: false,
+    returnNames: RETURN_NAMES,
+    returnIndex: 0,
+    returnTracking: ''
   },
 
   onLoad(options) {
@@ -68,6 +80,7 @@ Page({
         statusLabel: STATUS_LABELS[response.data.orderStatus] || response.data.orderStatus,
         loading: false
       })
+      await this.loadAftersale()
     } catch (error) {
       this.setData({ loading: false, error: error.message || '读取订单失败' })
     }
@@ -140,6 +153,58 @@ Page({
     } finally {
       this.setData({ paying: false })
     }
+  },
+
+  async loadAftersale() {
+    this.setData({ aftersaleLoaded: false, aftersaleError: '' })
+    try {
+      const r = await aftersale(this.orderNo)
+      if (!r || r.code !== 'SUCCESS') throw new Error((r && r.message) || '售后读取失败')
+      const c = r.data || null
+      if (c) {
+        c.statusLabel = CASE_LABELS[c.status] || c.status
+        c.refundLabel = REFUND_LABELS[c.refundStatus] || ''
+      }
+      this.setData({ aftersaleCase: c, aftersaleLoaded: true })
+    } catch (e) {
+      this.setData({ aftersaleCase: null, aftersaleError: e.message || '售后读取失败' })
+    }
+  },
+
+  async submitAftersale() {
+    if (this.data.aftersaleBusy || !this.data.aftersaleLoaded) return
+    this.setData({ aftersaleBusy: true })
+    try {
+      const r = await new Promise((resolve,reject) => wx.showModal({ title:'整单全额售后申请', editable:true, placeholderText:'请输入售后原因（最多255字）', success:resolve, fail:reject }))
+      if (!r.confirm) return
+      const reason = (r.content || '').trim()
+      if (!reason || reason.length > 255) throw new Error('请填写1至255字原因')
+      await this.aftersaleAction('', { reason })
+    } catch(e) { wx.showToast({title:e.message || '提交失败，请刷新核实',icon:'none'}) }
+    finally { this.setData({ aftersaleBusy:false }) }
+  },
+  async aftersaleAction(suffix,data) {
+    const r = await aftersale(this.orderNo,'POST',data,suffix)
+    if (!r || r.code !== 'SUCCESS') throw new Error((r && r.message) || '操作失败')
+    await this.loadAftersale()
+  },
+  async cancelAftersale() {
+    const c=this.data.aftersaleCase
+    if (!c || this.data.aftersaleBusy) return
+    this.setData({aftersaleBusy:true})
+    try { await this.aftersaleAction('/'+c.id+'/cancel',{}) }
+    catch(e) {wx.showToast({title:e.message||'撤销失败',icon:'none'})}
+    finally {this.setData({aftersaleBusy:false})}
+  },
+  changeReturnCarrier(e) {this.setData({returnIndex:Number(e.detail.value)})},
+  changeReturnTracking(e) {this.setData({returnTracking:e.detail.value})},
+  async sendReturn() {
+    const c=this.data.aftersaleCase
+    if(!c || this.data.aftersaleBusy)return
+    this.setData({aftersaleBusy:true})
+    try {await this.aftersaleAction('/'+c.id+'/return',{carrier:RETURN_CARRIERS[this.data.returnIndex],tracking:this.data.returnTracking.trim()})}
+    catch(e){wx.showToast({title:e.message||'登记失败',icon:'none'})}
+    finally{this.setData({aftersaleBusy:false})}
   },
 
   copyTracking() {
