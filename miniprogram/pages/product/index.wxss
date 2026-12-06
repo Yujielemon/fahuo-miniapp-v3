@@ -30,6 +30,14 @@
 .notice-card { background: #f0f5fb; }
 .notice-title { color: #3d5878; font-size: 25rpx; font-weight: 700; }
 .notice-text { margin-top: 12rpx; color: #687d96; font-size: 23rpx; line-height: 1.7; }
+.price-card { margin: 18rpx 22rpx 0; padding: 26rpx; border: 1rpx solid #e3ebf5; border-radius: 16rpx; background: #fff; }
+.price-heading { color: #68768a; font-size: 24rpx; }
+.price-value { margin-top: 8rpx; color: #d64a3a; font-size: 42rpx; font-weight: 700; }
+.price-loading { margin-top: 12rpx; color: #8a96a6; font-size: 25rpx; }
+.price-error { margin-top: 12rpx; color: #b45b4e; font-size: 24rpx; }
+.price-subtotal { margin-top: 12rpx; color: #35445a; font-size: 25rpx; font-weight: 600; }
+.price-source { margin-top: 8rpx; color: #7b8797; font-size: 21rpx; }
+.price-footnote { margin-top: 14rpx; color: #9aa3af; font-size: 20rpx; line-height: 1.6; }
 .quantity-card { display: flex; align-items: center; justify-content: space-between; gap: 20rpx; }
 .quantity-title { color: #35445a; font-size: 26rpx; font-weight: 600; }
 .quantity-hint { max-width: 420rpx; margin-top: 8rpx; color: #929cab; font-size: 20rpx; line-height: 1.5; }
