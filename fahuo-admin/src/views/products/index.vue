@@ -37,6 +37,13 @@ const productSaving = ref(false)
 const productFormRef = ref<FormInstance>()
 const editingProductId = ref<number | null>(null)
 const detailImageUrls = ref<string[]>([])
+
+const detailImageUrlsModel = computed<string | string[]>({
+  get: () => detailImageUrls.value,
+  set: (value) => {
+    detailImageUrls.value = Array.isArray(value) ? value : value ? [value] : []
+  },
+})
 const productForm = reactive<ProductSavePayload>({
   productName: '',
   styleCode: '',
@@ -557,7 +564,7 @@ onMounted(async () => {
           <el-col :span="24">
             <el-form-item label="商品详情图片">
               <ImageUpload
-                v-model="detailImageUrls"
+                v-model="detailImageUrlsModel"
                 usage="detail"
                 multiple
                 :limit="30"
