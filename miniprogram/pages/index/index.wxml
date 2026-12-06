@@ -25,6 +25,15 @@
     </view>
   </view>
 
+  <view class="account-entry" bindtap="goAccount">
+    <view class="account-entry-icon">我</view>
+    <view class="account-entry-content">
+      <view class="account-entry-title">我的账户 · 微信登录</view>
+      <view class="account-entry-desc">登录后识别客户身份，享受专属价格</view>
+    </view>
+    <view class="account-entry-arrow">›</view>
+  </view>
+
   <view class="notice">
     <view class="notice-title">购物提示</view>
     <view class="notice-text">商品价格、库存及订单金额以提交订单时服务端校验结果为准。</view>
