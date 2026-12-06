@@ -580,6 +580,9 @@ public class ConsumerPaymentService {
                 || !wechat.appId().equals(transaction.getAppid())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "微信支付商户号或小程序 AppID 不匹配");
         }
+        if (transaction.getTradeType() != Transaction.TradeTypeEnum.JSAPI) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "微信支付交易类型不是小程序 JSAPI");
+        }
         if (transaction.getAmount() == null
                 || transaction.getAmount().getTotal() == null
                 || !"CNY".equals(transaction.getAmount().getCurrency())) {
