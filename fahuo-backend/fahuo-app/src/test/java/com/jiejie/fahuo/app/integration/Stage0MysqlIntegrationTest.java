@@ -42,7 +42,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(7, jdbc.queryForObject(
+        assertEquals(8, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, new BCryptPasswordEncoder(),
@@ -253,6 +253,81 @@ class Stage0MysqlIntegrationTest {
                 java.time.LocalDateTime.parse("2026-12-10T00:00:00"),
                 java.time.LocalDateTime.parse("2026-12-09T00:00:00"));
         assertThrows(RuntimeException.class, () -> service.create(merchantId, 1L, invalidPeriod));
+    }
+
+    @Test
+    void schemeEStoresCustomerSpecificAndLivestreamPricesForProductAndSkuScopes() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('scheme-e','方案E测试商家')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='scheme-e'", Long.class);
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted)
+                VALUES(?, 'E-STYLE', '方案E商品', 1, 0)
+                """, merchantId);
+        Long productId = jdbc.queryForObject(
+                "SELECT id FROM product WHERE merchant_id=? AND style_code='E-STYLE'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,color_name,size_name,status)
+                VALUES(?, ?, 'E-SKU-XL', '黑色', 'XL', 1)
+                """, merchantId, productId);
+        Long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='E-SKU-XL'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'scheme-e-openid', '方案E专属客户', 1)
+                """, merchantId);
+        Long customerId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='scheme-e-openid'",
+                Long.class, merchantId);
+
+        jdbc.update("""
+                INSERT INTO customer_product_price
+                  (merchant_id,customer_id,product_id,sku_id,price,status)
+                VALUES (?, ?, ?, NULL, 99.00, 1), (?, ?, ?, ?, 109.00, 1)
+                """, merchantId, customerId, productId,
+                merchantId, customerId, productId, skuId);
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM customer_product_price
+                WHERE merchant_id=? AND customer_id=? AND product_id=? AND status=1
+                """, Integer.class, merchantId, customerId, productId));
+
+        jdbc.update("""
+                INSERT INTO livestream_price_activity
+                  (merchant_id,activity_code,activity_name,starts_at,ends_at,status)
+                VALUES (?, 'LIVE-001', '方案E直播活动',
+                        '2026-12-06 10:00:00.000', '2026-12-06 11:00:00.000', 1)
+                """, merchantId);
+        Long activityId = jdbc.queryForObject(
+                "SELECT id FROM livestream_price_activity WHERE merchant_id=? AND activity_code='LIVE-001'",
+                Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO livestream_price_activity_item
+                  (merchant_id,activity_id,product_id,sku_id,activity_price)
+                VALUES (?, ?, ?, NULL, 89.00), (?, ?, ?, ?, 95.00)
+                """, merchantId, activityId, productId,
+                merchantId, activityId, productId, skuId);
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM livestream_price_activity_item
+                WHERE merchant_id=? AND activity_id=?
+                """, Integer.class, merchantId, activityId));
+
+        assertThrows(RuntimeException.class, () -> jdbc.update("""
+                INSERT INTO livestream_price_activity_item
+                  (merchant_id,activity_id,product_id,sku_id,activity_price)
+                VALUES (?, ?, ?, NULL, 88.00)
+                """, merchantId, activityId, productId));
+        assertThrows(RuntimeException.class, () -> jdbc.update("""
+                INSERT INTO livestream_price_activity
+                  (merchant_id,activity_code,activity_name,starts_at,ends_at,status)
+                VALUES (?, 'LIVE-BAD', '无效时间活动',
+                        '2026-12-06 12:00:00.000', '2026-12-06 11:00:00.000', 1)
+                """, merchantId));
     }
 
     @Test
