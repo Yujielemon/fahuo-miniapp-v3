@@ -499,10 +499,11 @@ public class ConsumerPaymentService {
                 jdbc.update("""
                         UPDATE sales_order
                         SET order_status='PAYMENT_REVIEW',
+                            paid_amount=paid_amount+?,
                             payment_review_reason='同一订单出现多笔成功支付，请核实并处理重复收款',
                             updated_at=NOW(3)
                         WHERE merchant_id=? AND id=?
-                        """, payment.merchantId(), payment.orderId());
+                        """, payment.amount(), payment.merchantId(), payment.orderId());
                 return null;
             }
 
