@@ -961,8 +961,10 @@ class Stage0MysqlIntegrationTest {
                 SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
                 WHERE merchant_id=? AND id=?
                 """, merchantId, order.orderId());
-        assertEquals(1, transaction.execute(status -> orders.closeExpiredOrders()));
-        assertEquals(0, transaction.execute(status -> orders.closeExpiredOrders()));
+        Integer firstExpiryBatch = transaction.execute(status -> orders.closeExpiredOrders());
+        Integer secondExpiryBatch = transaction.execute(status -> orders.closeExpiredOrders());
+        assertEquals(Integer.valueOf(1), firstExpiryBatch);
+        assertEquals(Integer.valueOf(0), secondExpiryBatch);
         assertEquals("CLOSED", orders.getOrder(principal, order.orderNo()).orderStatus());
         assertEquals(0L, jdbc.queryForObject(
                 "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
