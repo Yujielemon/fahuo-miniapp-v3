@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { getErrorMessage } from '../../api/error'
 import ImageUpload from '../../components/ImageUpload.vue'
+import { useAuthStore } from '../../stores/auth'
 import {
   productApi,
   type ProductCategory,
@@ -14,6 +15,10 @@ import {
   type ProductSku,
   type SkuSavePayload,
 } from '../../api/products'
+
+const auth = useAuthStore()
+const canReadPrice = computed(() => auth.hasPermission('PRICE_READ'))
+const canAdjustPrice = computed(() => auth.hasPermission('PRICE_ADJUST'))
 
 const loading = ref(false)
 const rows = ref<ProductListItem[]>([])
@@ -44,8 +49,9 @@ const detailImageUrlsModel = computed<string | string[]>({
     detailImageUrls.value = Array.isArray(value) ? value : value ? [value] : []
   },
 })
-const productForm = reactive<ProductSavePayload>({
+const productForm = reactive<ProductSavePayload & { basePrice: string }>({
   productName: '',
+  basePrice: '',
   styleCode: '',
   categoryId: null,
   subtitle: '',
@@ -75,8 +81,9 @@ const skuDialogVisible = ref(false)
 const skuSaving = ref(false)
 const skuFormRef = ref<FormInstance>()
 const editingSkuId = ref<number | null>(null)
-const skuForm = reactive<SkuSavePayload>({
+const skuForm = reactive<SkuSavePayload & { basePrice: string }>({
   skuCode: '',
+  basePrice: '',
   colorName: '',
   sizeName: '',
   specificationJson: '{}',
@@ -159,6 +166,7 @@ function resetProductForm(): void {
     description: '',
     detailContent: '',
     coverImageUrl: '',
+    basePrice: '',
     sortOrder: 0,
   })
   detailImageUrls.value = []
@@ -182,6 +190,7 @@ async function openEditProduct(row: ProductListItem): Promise<void> {
       description: detail.description || '',
       detailContent: detail.detailContent || '',
       coverImageUrl: detail.coverImageUrl || '',
+      basePrice: detail.basePrice == null ? '' : detail.basePrice.toFixed(2),
       sortOrder: detail.sortOrder,
     })
     detailImageUrls.value = detail.images
@@ -205,8 +214,9 @@ async function saveProduct(): Promise<void> {
 
   productSaving.value = true
   try {
+    const { basePrice, ...productFields } = productForm
     const payload: ProductSavePayload = {
-      ...productForm,
+      ...productFields,
       categoryId: productForm.categoryId || null,
       sortOrder: Number(productForm.sortOrder) || 0,
     }
@@ -216,6 +226,10 @@ async function saveProduct(): Promise<void> {
       await productApi.update(productId, payload)
     } else {
       productId = await productApi.create(payload)
+    }
+
+    if (canAdjustPrice.value) {
+      await productApi.setProductBasePrice(productId, basePrice.trim() || null)
     }
 
     await productApi.replaceImages(
@@ -275,6 +289,7 @@ function openCreateSku(): void {
   editingSkuId.value = null
   Object.assign(skuForm, {
     skuCode: '',
+    basePrice: '',
     colorName: '',
     sizeName: '',
     specificationJson: '{}',
@@ -289,6 +304,7 @@ function openEditSku(row: ProductSku): void {
   editingSkuId.value = row.id
   Object.assign(skuForm, {
     skuCode: row.skuCode,
+    basePrice: row.basePrice == null ? '' : row.basePrice.toFixed(2),
     colorName: row.colorName || '',
     sizeName: row.sizeName || '',
     specificationJson: row.specificationJson || '{}',
@@ -316,14 +332,20 @@ async function saveSku(): Promise<void> {
 
   skuSaving.value = true
   try {
+    const { basePrice, ...skuFields } = skuForm
     const payload: SkuSavePayload = {
-      ...skuForm,
+      ...skuFields,
       sortOrder: Number(skuForm.sortOrder) || 0,
     }
+    let skuId: number
     if (editingSkuId.value) {
-      await productApi.updateSku(editingSkuId.value, payload)
+      skuId = editingSkuId.value
+      await productApi.updateSku(skuId, payload)
     } else {
-      await productApi.createSku(currentProduct.value.id, payload)
+      skuId = await productApi.createSku(currentProduct.value.id, payload)
+    }
+    if (canAdjustPrice.value) {
+      await productApi.setSkuBasePrice(skuId, basePrice.trim() || null)
     }
     currentProduct.value = await productApi.get(currentProduct.value.id)
     skuRows.value = currentProduct.value.skus
@@ -368,6 +390,10 @@ async function saveCategory(): Promise<void> {
   } finally {
     categorySaving.value = false
   }
+}
+
+function formatPrice(value: number | null): string {
+  return value == null ? '未设置' : `¥${value.toFixed(2)}`
 }
 
 function formatDate(value: string): string {
@@ -450,6 +476,9 @@ onMounted(async () => {
               </div>
             </div>
           </template>
+        </el-table-column>
+        <el-table-column v-if="canReadPrice" label="商品基础价" width="120" align="right">
+          <template #default="{ row }">{{ formatPrice(row.basePrice) }}</template>
         </el-table-column>
         <el-table-column label="分类" prop="categoryName" width="130">
           <template #default="{ row }">{{ row.categoryName || '未分类' }}</template>
@@ -541,6 +570,11 @@ onMounted(async () => {
               <el-input-number v-model="productForm.sortOrder" :min="0" :max="999999" />
             </el-form-item>
           </el-col>
+          <el-col v-if="canAdjustPrice" :xs="24" :sm="12">
+            <el-form-item label="商品基础价格">
+              <el-input v-model="productForm.basePrice" placeholder="选填，最多两位小数" />
+            </el-form-item>
+          </el-col>
           <el-col :span="24">
             <el-form-item label="商品副标题">
               <el-input v-model="productForm.subtitle" maxlength="255" />
@@ -573,7 +607,7 @@ onMounted(async () => {
           </el-col>
         </el-row>
         <el-alert
-          title="图片保存在测试服务器本地磁盘，支持 JPG、PNG、WebP，单张最大10MB；正式环境可切换阿里云 OSS。"
+          title="商品/规格基础价格仅作为价格引擎的基础数据，不代表最终成交价；最终成交价由后端统一价格规则计算。图片保存在测试服务器本地磁盘，支持 JPG、PNG、WebP，单张最大10MB；正式环境可切换阿里云 OSS。"
           type="info"
           :closable="false"
           show-icon
@@ -602,6 +636,9 @@ onMounted(async () => {
         <el-table-column prop="skuCode" label="规格编号" min-width="150" />
         <el-table-column prop="colorName" label="颜色" width="100" />
         <el-table-column prop="sizeName" label="尺码" width="100" />
+        <el-table-column v-if="canReadPrice" label="规格基础价" width="120" align="right">
+          <template #default="{ row }">{{ formatPrice(row.basePrice) }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
             <el-tag :type="row.status === 1 ? 'success' : 'info'">
@@ -628,6 +665,9 @@ onMounted(async () => {
         </el-form-item>
         <el-form-item label="尺码">
           <el-input v-model="skuForm.sizeName" maxlength="64" />
+        </el-form-item>
+        <el-form-item v-if="canAdjustPrice" label="规格基础价格">
+          <el-input v-model="skuForm.basePrice" placeholder="选填，最多两位小数" />
         </el-form-item>
         <el-form-item label="规格图片">
           <ImageUpload v-model="skuImageModel" usage="sku" />
