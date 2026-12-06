@@ -1,5 +1,7 @@
 const { getProduct } = require('../../api/product')
 const { quotePrices } = require('../../api/pricing')
+const { addCartItem } = require('../../api/cart')
+const { getAccessToken } = require('../../utils/request')
 
 function uniqueValues(items, key) {
   const values = []
@@ -75,7 +77,8 @@ Page({
     livestreamActivityId: '',
     priceLoading: false,
     priceQuote: null,
-    priceError: ''
+    priceError: '',
+    cartSubmitting: false
   },
 
   onLoad(options) {
@@ -267,10 +270,22 @@ Page({
     }
   },
 
-  addToCart() {
+  async addToCart() {
     const item = this.buildSelectedItem()
     if (!item) {
       wx.showToast({ title: '请先选择可用规格', icon: 'none' })
+      return
+    }
+    if (this.data.cartSubmitting) return
+    if (!getAccessToken()) {
+      wx.showModal({
+        title: '需要微信登录',
+        content: '登录后才能使用云端购物车，并同步客户专属价格。',
+        confirmText: '去登录',
+        success: (result) => {
+          if (result.confirm) wx.navigateTo({ url: '/pages/account/index' })
+        }
+      })
       return
     }
     if (this.data.priceLoading || !this.data.priceQuote || !this.data.priceQuote.priceAvailable) {
@@ -278,15 +293,33 @@ Page({
       return
     }
 
-    const cart = wx.getStorageSync('consumerCartDraft') || []
-    const existing = cart.find((entry) => String(entry.skuId) === String(item.skuId))
-    if (existing) {
-      existing.quantity += item.quantity
-    } else {
-      cart.push(item)
+    this.setData({ cartSubmitting: true })
+    try {
+      const response = await addCartItem(
+        item.skuId,
+        item.quantity,
+        this.data.livestreamActivityId || null
+      )
+      if (!response || response.code !== 'SUCCESS') {
+        throw new Error((response && response.message) || '加入购物车失败')
+      }
+      wx.showToast({ title: '已加入购物车', icon: 'success' })
+    } catch (error) {
+      if (error.statusCode === 401) {
+        wx.showModal({
+          title: '登录状态已失效',
+          content: '请重新登录后再加入购物车。',
+          confirmText: '去登录',
+          success: (result) => {
+            if (result.confirm) wx.navigateTo({ url: '/pages/account/index' })
+          }
+        })
+      } else {
+        wx.showToast({ title: error.message || '加入购物车失败', icon: 'none' })
+      }
+    } finally {
+      this.setData({ cartSubmitting: false })
     }
-    wx.setStorageSync('consumerCartDraft', cart)
-    wx.showToast({ title: '已加入购物车', icon: 'success' })
   },
 
   buyNow() {
