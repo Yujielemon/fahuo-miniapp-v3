@@ -63,9 +63,57 @@ test('catalog refresh invalidates stale responses, load more deduplicates and qu
 })
 test('detail honors requested SKU and never falls back when it is unavailable',async()=>{
  const api=require(root+'/api/product'),price=require(root+'/api/pricing')
- api.getProduct=()=>Promise.resolve(ok({id:1,skus:[{id:5,colorName:'黑',sizeName:'S'},{id:6,colorName:'白',sizeName:'M'}]}))
- price.quotePrices=()=>Promise.resolve(ok({items:[{priceAvailable:true,unitPrice:12}]}))
+ api.getProduct=()=>Promise.resolve(ok({id:1,skus:[{id:5,colorName:'黑',sizeName:'S',availableQuantity:2},{id:6,colorName:'白',sizeName:'M',availableQuantity:3}]}))
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:3}))
+ price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:12,lineAmount:12}]}))
  const p=page('/pages/product/index.js')
  p._requestedSkuId='6';await p.loadProduct(1);assert.equal(p.data.selectedSku.id,6)
  p._requestedSkuId='99';await p.loadProduct(1);assert.equal(p.data.selectedSku,null);assert.match(p.data.error,/已停用/)
+})
+
+test('duplicate color/size requires exact SKU, missing combinations cannot match, blank is not wildcard',()=>{
+ const s=require(root+'/utils/product-selection')
+ const skus=[{id:1,colorName:'黑',sizeName:'M',availableQuantity:3},{id:2,colorName:'黑',sizeName:'M',availableQuantity:2},{id:3,colorName:'白',sizeName:'L',availableQuantity:0},{id:4,colorName:'',sizeName:'M',availableQuantity:1}]
+ assert.equal(s.initial(skus).selectedSku,null)
+ assert.equal(s.selection(skus,'黑','M',2).selectedSku.id,2)
+ assert.equal(s.selection(skus,'黑','L',null).selectedSku,null)
+ assert.equal(s.selection(skus,'黑','M',null).sizeOptions.find(x=>x.value==='L').disabled,true)
+ assert.equal(s.selection(skus,'白','L',null).colorOptions.find(x=>x.value==='白').soldOut,true)
+ assert.equal(s.selection(skus,'','M',null).selectedSku.id,4)
+})
+test('late quote cannot enable another SKU, current stock constrains quantity, quote scope must match',async()=>{
+ const api=require(root+'/api/product'),price=require(root+'/api/pricing')
+ const a=deferred(),b=deferred()
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:1}))
+ price.quotePrices=items=>items[0].skuId===1?a.promise:b.promise
+ const p=page('/pages/product/index.js')
+ p.data.product={id:1,images:[]};p.data.skus=[{id:1,colorName:'红',sizeName:'M',availableQuantity:3},{id:2,colorName:'白',sizeName:'M',availableQuantity:3}]
+ const first=p.selectSku({currentTarget:{dataset:{id:1}}})
+ const second=p.selectSku({currentTarget:{dataset:{id:2}}})
+ b.resolve(ok({items:[{productId:1,skuId:2,quantity:1,priceAvailable:true,unitPrice:30,lineAmount:30}]}));await second
+ a.resolve(ok({items:[{productId:1,skuId:1,quantity:1,priceAvailable:true,unitPrice:10,lineAmount:10}]}));await first
+ assert.equal(p.data.selectedSku.id,2);assert.equal(p.data.priceQuote.unitPriceText,'30.00');assert.equal(p.data.canBuy,true)
+ p.changeQuantity({currentTarget:{dataset:{delta:1}}});assert.equal(p.data.quantity,1)
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:0}))
+ price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:1,priceAvailable:true,unitPrice:30,lineAmount:30}]}))
+ // Page captures API functions on load; use a new page instance for new responses.
+ const empty=page('/pages/product/index.js');empty.data.product=p.data.product;empty.data.skus=p.data.skus
+ await empty.selectSku({currentTarget:{dataset:{id:2}}});assert.equal(empty.data.availableQuantity,0);assert.equal(empty.data.canBuy,false)
+ price.quotePrices=()=>Promise.resolve(ok({items:[{productId:1,skuId:99,quantity:1,priceAvailable:true,unitPrice:1,lineAmount:1}]}))
+ const wrong=page('/pages/product/index.js');wrong.data.product=p.data.product;wrong.data.skus=p.data.skus
+ await wrong.selectSku({currentTarget:{dataset:{id:2}}});assert.equal(wrong.data.priceQuote,null);assert.equal(wrong.data.canBuy,false)
+})
+test('buy now calls the atomic endpoint once and navigates only for exact selected line',async()=>{
+ storage.set('fahuo_consumer_access_token','test-token')
+ const api=require(root+'/api/product'),price=require(root+'/api/pricing'),cart=require(root+'/api/cart')
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:5}))
+ price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:8,lineAmount:8}]}))
+ let calls=0;const wait=deferred()
+ cart.prepareBuyNow=(id,qty)=>{calls++;assert.equal(id,3);assert.equal(qty,1);return wait.promise}
+ const p=page('/pages/product/index.js');p.data.product={id:1};p.data.skus=[{id:3,colorName:'红',sizeName:'S',availableQuantity:5}]
+ await p.selectSku({currentTarget:{dataset:{id:3}}})
+ const first=p.buyNow();await p.buyNow();assert.equal(calls,1)
+ wait.resolve(ok({items:[{skuId:3,quantity:1,selected:true,livestreamActivityId:null}]}));await first
+ assert.equal(nav,'/pages/checkout/index')
+ storage.delete('fahuo_consumer_access_token')
 })

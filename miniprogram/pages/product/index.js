@@ -14,9 +14,9 @@ Page({
   this.setData({productId:o.id,livestreamActivityId:Number.isSafeInteger(a)&&a>0?String(a):''})
   this.loadProduct(o.id)
  },
- onShow(){if(this.data.selectedSku&&!this.data.loading&&!this.data.cartSubmitting)this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
- onHide(){this._quoteSeq=(this._quoteSeq||0)+1;this.setData({canBuy:false,priceQuote:null,priceLoading:false})},
- onUnload(){this._detailSeq=(this._detailSeq||0)+1;this._quoteSeq=(this._quoteSeq||0)+1},
+ onShow(){this._hidden=false;if(this.data.selectedSku&&!this.data.loading&&!this.data.cartSubmitting)this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
+ onHide(){this._hidden=true;this._quoteSeq=(this._quoteSeq||0)+1;this.setData({canBuy:false,priceQuote:null,priceLoading:false})},
+ onUnload(){this._hidden=true;this._detailSeq=(this._detailSeq||0)+1;this._quoteSeq=(this._quoteSeq||0)+1},
  async loadProduct(id){
   const seq=(this._detailSeq||0)+1;this._detailSeq=seq;this._quoteSeq=(this._quoteSeq||0)+1
   this.setData({loading:true,error:'',product:null,selectedSku:null,canBuy:false,priceQuote:null,priceLoading:false})
@@ -35,7 +35,7 @@ Page({
   const sku=s.selectedSku
   const max=stock(sku)
   quantity=Math.max(1,Math.min(999,Number(quantity)||1,max>0?max:999))
-  this.setData({...s,extraSpecs:extra(sku&&sku.specificationJson),gallery:gallery(this.data.product,sku),galleryIndex:0,quantity,availableQuantity:max,canBuy:false,priceQuote:null,priceError:'',stockError:''})
+  this.setData({...s,extraSpecs:extra(sku&&sku.specificationJson),gallery:gallery(this.data.product,sku),galleryIndex:0,failedImages:{},quantity,availableQuantity:max,canBuy:false,priceQuote:null,priceError:'',stockError:''})
   return this.loadPriceQuote(sku&&sku.id,quantity)
  },
  selectColor(e){
@@ -72,7 +72,7 @@ Page({
   const seq=(this._quoteSeq||0)+1;this._quoteSeq=seq
   this._quoteToken=null
   this.setData({priceLoading:!!skuId,priceQuote:null,priceError:'',stockError:'',canBuy:false})
-  if(!skuId){this.setData({availableQuantity:null});return}
+  if(!skuId||this._hidden){this.setData({availableQuantity:skuId?stock(this.data.selectedSku):null,priceLoading:false});return}
   const token=getAccessToken(),productId=this.data.product.id,activity=this.data.livestreamActivityId
   const item={skuId:Number(skuId),quantity}
   if(activity)item.livestreamActivityId=Number(activity)
@@ -130,7 +130,7 @@ Page({
   }catch(e){
    if(e.code==='BUY_NOW_CART_QUANTITY_CONFLICT')wx.showModal({title:'购物车已有该规格',content:'已有数量与本次不同，请在购物车确认数量后结算。',confirmText:'去购物车',success:r=>{if(r.confirm)this.goCart()}})
    else wx.showModal({title:'未能确认操作结果',content:(e.message||'操作失败')+'。请先检查购物车，避免重复加入。',showCancel:false})
-  }finally{this.setData({cartSubmitting:false});this.refreshQuote()}
+  }finally{this.setData({cartSubmitting:false});if(!this._hidden&&!buyNow)this.refreshQuote()}
  },
  addToCart(){return this.submit(false)},
  buyNow(){return this.submit(true)}
