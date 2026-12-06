@@ -15,8 +15,6 @@ import org.springframework.util.StringUtils;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.sql.PreparedStatement;
-import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.util.Base64;
@@ -45,7 +43,8 @@ public class WechatConsumerAuthService {
         this.merchantCode = merchantCode;
     }
 
-    @Transactional
+    // Exchange the one-time code before touching the database so the remote
+    // WeChat call never holds a database transaction open.
     public ConsumerAuthTokenResponse login(String code, String ipAddress, String userAgent) {
         if (!StringUtils.hasText(code) || code.length() > 128) {
             throw BusinessException.badRequest("WECHAT_CODE_INVALID", "微信登录凭证不能为空或长度不正确");
@@ -182,7 +181,6 @@ public class WechatConsumerAuthService {
                 FROM customer
                 WHERE merchant_id=? AND wx_openid=?
                 LIMIT 1
-                FOR UPDATE
                 """, this::mapCustomer, merchantId, openId);
         return rows.isEmpty() ? null : rows.get(0);
     }
