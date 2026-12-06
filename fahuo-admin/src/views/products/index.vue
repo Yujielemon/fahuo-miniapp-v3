@@ -48,6 +48,13 @@ const productForm = reactive<ProductSavePayload>({
   sortOrder: 0,
 })
 
+const coverImageModel = computed<string | string[]>({
+  get: () => productForm.coverImageUrl,
+  set: (value) => {
+    productForm.coverImageUrl = Array.isArray(value) ? value[0] || '' : value
+  },
+})
+
 const productRules: FormRules = {
   productName: [{ required: true, message: '请输入商品名称', trigger: 'blur' }],
   styleCode: [{ required: true, message: '请输入款式编号', trigger: 'blur' }],
@@ -69,6 +76,13 @@ const skuForm = reactive<SkuSavePayload>({
   imageUrl: '',
   status: 1,
   sortOrder: 0,
+})
+
+const skuImageModel = computed<string | string[]>({
+  get: () => skuForm.imageUrl,
+  set: (value) => {
+    skuForm.imageUrl = Array.isArray(value) ? value[0] || '' : value
+  },
 })
 
 const skuRules: FormRules = {
@@ -527,7 +541,7 @@ onMounted(async () => {
           </el-col>
           <el-col :span="24">
             <el-form-item label="商品封面图片">
-              <ImageUpload v-model="productForm.coverImageUrl" usage="cover" />
+              <ImageUpload v-model="coverImageModel" usage="cover" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
@@ -609,7 +623,7 @@ onMounted(async () => {
           <el-input v-model="skuForm.sizeName" maxlength="64" />
         </el-form-item>
         <el-form-item label="规格图片">
-          <ImageUpload v-model="skuForm.imageUrl" usage="sku" />
+          <ImageUpload v-model="skuImageModel" usage="sku" />
         </el-form-item>
         <el-form-item label="扩展规格 JSON">
           <el-input v-model="skuForm.specificationJson" type="textarea" :rows="4" />
