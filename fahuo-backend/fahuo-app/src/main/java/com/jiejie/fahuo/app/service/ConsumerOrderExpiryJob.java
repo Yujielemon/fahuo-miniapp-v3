@@ -16,11 +16,12 @@ public class ConsumerOrderExpiryJob {
     }
 
     @Scheduled(fixedDelayString = "${fahuo.order.expiry-scan-ms:30000}")
-    public void closeExpiredOrders() {
+    public void reconcileAndCloseOrders() {
+        int paid = payments.reconcilePendingPayments();
         int closed = payments.closeExpiredOrders();
-        if (closed > 0) {
-            log.info("Closed {} expired unpaid consumer orders after remote payment reconciliation",
-                    closed);
+        if (paid > 0 || closed > 0) {
+            log.info("Payment reconciliation completed: {} orders marked paid, {} expired orders closed",
+                    paid, closed);
         }
     }
 }
