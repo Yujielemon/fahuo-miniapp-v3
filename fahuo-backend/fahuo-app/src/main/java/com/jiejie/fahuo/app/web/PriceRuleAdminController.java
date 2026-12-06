@@ -68,7 +68,7 @@ public class PriceRuleAdminController {
     }
 
     @PostMapping
-    @PreAuthorize("hasAuthority('PRICE_RULE_MANAGE')")
+    @PreAuthorize("hasAuthority('PRICE_RULE_MANAGE') and hasAuthority('PRICE_READ')")
     public ApiResponse<Long> create(
             @Valid @RequestBody PriceRuleRequest request,
             @AuthenticationPrincipal StaffPrincipal principal,
