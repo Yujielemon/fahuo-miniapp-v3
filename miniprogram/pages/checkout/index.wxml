@@ -62,7 +62,7 @@
         <view class="bottom-label">应付金额</view>
         <view class="bottom-price">{{confirmation.payableAmount !== null ? '¥' + confirmation.payableAmount : '待确认'}}</view>
       </view>
-      <button class="submit-button" loading="{{submitting}}" disabled="{{submitting || !confirmation.canCreateOrder}}" bindtap="submitOrder">提交订单</button>
+      <button class="submit-button ui-primary ui-action" loading="{{submitting}}" disabled="{{submitting || !confirmation.canCreateOrder}}" bindtap="submitOrder">提交订单</button>
     </view>
   </block>
 </view>

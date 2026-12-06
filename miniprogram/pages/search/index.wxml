@@ -9,7 +9,7 @@
       bindinput="onInput"
       bindconfirm="onSearch"
     />
-    <button class="search-button" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button>
+    <button class="search-button ui-primary ui-action" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button>
   </view>
 
   <view class="helper">支持款式编号和规格编号精确搜索</view>

@@ -15,12 +15,12 @@
         <text class="profile-value">{{profile.phone || '尚未绑定'}}</text>
       </view>
       <view class="profile-hint">微信身份已与当前客户账户绑定。手机号授权将在后续收货地址功能中接入。</view>
-      <button class="logout-button" loading="{{loading}}" disabled="{{loading}}" bindtap="logout">退出登录</button>
+      <button class="logout-button ui-quiet ui-action" loading="{{loading}}" disabled="{{loading}}" bindtap="logout">退出登录</button>
     </view>
 
     <view wx:else class="login-panel">
       <view class="login-hint">使用当前微信账号安全登录，无需设置额外密码。</view>
-      <button class="login-button" loading="{{loading}}" disabled="{{loading}}" bindtap="login">微信一键登录</button>
+      <button class="login-button ui-primary ui-action" loading="{{loading}}" disabled="{{loading}}" bindtap="login">微信一键登录</button>
     </view>
 
     <view wx:if="{{error}}" class="error-text">{{error}}</view>

@@ -4,13 +4,13 @@
   <view wx:elif="{{loginRequired}}" class="state-card">
     <view class="state-title">登录后查看购物车</view>
     <view class="state-desc">购物车与微信客户身份绑定，登录后可在不同设备间同步。</view>
-    <button class="primary-button" bindtap="goLogin">微信登录</button>
+    <button class="primary-button ui-primary ui-action" bindtap="goLogin">微信登录</button>
   </view>
 
   <view wx:elif="{{error && !cart}}" class="state-card">
     <view class="state-title">购物车暂时无法打开</view>
     <view class="state-desc">{{error}}</view>
-    <button class="primary-button" bindtap="loadCart">重新加载</button>
+    <button class="primary-button ui-primary ui-action" bindtap="loadCart">重新加载</button>
   </view>
 
   <block wx:elif="{{cart}}">
@@ -26,7 +26,7 @@
       <view class="empty-icon">🛒</view>
       <view class="state-title">购物车还是空的</view>
       <view class="state-desc">去商品列表挑选喜欢的商品吧。</view>
-      <button class="primary-button" bindtap="goSearch">去选商品</button>
+      <button class="primary-button ui-primary ui-action" bindtap="goSearch">去选商品</button>
     </view>
 
     <block wx:else>
@@ -71,7 +71,7 @@
           <view wx:if="{{cart.selectedPriceAvailable}}" class="total-price">合计：¥{{cart.selectedAmount}}</view>
           <view wx:else class="total-unavailable">部分商品价格暂不可用</view>
         </view>
-        <button class="checkout-button" loading="{{mutating}}" disabled="{{mutating || !cart.selectedItemCount || !cart.selectedPriceAvailable}}" bindtap="checkout">确认购买</button>
+        <button class="checkout-button ui-primary ui-action" loading="{{mutating}}" disabled="{{mutating || !cart.selectedItemCount || !cart.selectedPriceAvailable}}" bindtap="checkout">确认购买</button>
       </view>
     </block>
   </block>

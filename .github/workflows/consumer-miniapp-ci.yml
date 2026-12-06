@@ -63,3 +63,5 @@ jobs:
               json.loads(file.read_text(encoding="utf-8"))
               print(f"JSON OK: {file}")
           PY
+      - name: Validate UI foundation contracts
+        run: python scripts/check-miniapp-ui.py

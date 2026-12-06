@@ -22,7 +22,7 @@
   </view>
 
   <view wx:if="{{!formVisible}}" class="add-button-wrap">
-    <button class="add-button" bindtap="showCreateForm">＋ 新增收货地址</button>
+    <button class="add-button ui-primary ui-action" bindtap="showCreateForm">＋ 新增收货地址</button>
   </view>
 
   <view wx:if="{{formVisible}}" class="form-card">
@@ -41,8 +41,8 @@
       <switch checked="{{form.isDefault}}" color="#2868ad" bindchange="toggleDefault" />
     </view>
     <view class="form-actions">
-      <button class="cancel-button" disabled="{{saving}}" bindtap="cancelForm">取消</button>
-      <button class="save-button" loading="{{saving}}" disabled="{{saving}}" bindtap="saveAddress">保存地址</button>
+      <button class="cancel-button ui-quiet ui-action" disabled="{{saving}}" bindtap="cancelForm">取消</button>
+      <button class="save-button ui-primary ui-action" loading="{{saving}}" disabled="{{saving}}" bindtap="saveAddress">保存地址</button>
     </view>
   </view>
 </view>
