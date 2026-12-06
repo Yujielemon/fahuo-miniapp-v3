@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(12, jdbc.queryForObject(
+        assertEquals(13, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -1186,6 +1186,25 @@ class Stage0MysqlIntegrationTest {
                 SELECT status FROM payment_transaction
                 WHERE merchant_id=? AND out_trade_no=?
                 """, String.class, merchantId, outTradeNo));
+
+        var adminPayments = new com.jiejie.fahuo.app.service.AdminPaymentQueryService(jdbc);
+        var page = adminPayments.list(merchantId, null, "SUCCESS", false, 1, 20);
+        assertEquals(1L, page.total());
+        assertEquals(outTradeNo, page.items().get(0).outTradeNo());
+        assertEquals(new BigDecimal("100.00"), page.items().get(0).paidAmount());
+        assertEquals(0L, adminPayments.list(merchantId, null, null, true, 1, 20).total());
+        assertEquals(0L, adminPayments.list(merchantId, "missing-order", null, false, 1, 20).total());
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('payment-other','其他商家')");
+        Long otherMerchant = jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='payment-other'", Long.class);
+        assertEquals(0L, adminPayments.list(otherMerchant, null, null, false, 1, 20).total());
+        assertThrows(com.jiejie.fahuo.common.exception.BusinessException.class,
+                () -> adminPayments.list(merchantId, null, "INVALID", false, 1, 20));
+        // Simulate an exception queue entry, not a real payment state transition.
+        jdbc.update("UPDATE sales_order SET order_status='PAYMENT_REVIEW',payment_review_reason='test review' WHERE id=?", order.orderId());
+        var review = adminPayments.list(merchantId, null, null, true, 1, 20);
+        assertEquals(1L, review.total());
+        assertEquals("test review", review.items().get(0).reviewReason());
+        assertEquals(0L, adminPayments.list(otherMerchant, null, null, true, 1, 20).total());
     }
 
 
