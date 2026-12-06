@@ -65,3 +65,5 @@ jobs:
           PY
       - name: Validate UI foundation contracts
         run: python scripts/check-miniapp-ui.py
+      - name: Test catalog and search page behavior
+        run: node --test scripts/test-miniapp-catalog.cjs

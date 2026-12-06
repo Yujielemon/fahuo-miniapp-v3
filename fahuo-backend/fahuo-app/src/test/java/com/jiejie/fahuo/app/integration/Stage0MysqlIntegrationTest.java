@@ -1938,4 +1938,36 @@ class Stage0MysqlIntegrationTest {
         assertTrue(filter.isCurrentStaff(jwt.parseAccessToken(auth.login(new com.jiejie.fahuo.auth.dto.LoginRequest("system-test","root-admin","Test-Only-Password-789"),null,null).accessToken())));
     }
 
+    @Test
+    void publicCatalogPaginatesOnlyPublishedMerchantProductsAndMatchesEnabledSkus(){
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('catalog-test','目录测试'),('catalog-other','其他商家')");
+        long m=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='catalog-test'",Long.class);
+        long other=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='catalog-other'",Long.class);
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted,sort_order) VALUES(?, 'A','A',1,0,10),(?, 'B','B',1,0,10),(?, 'C','C',1,0,5),(?, 'HIDDEN','隐藏',0,0,20),(?, 'DELETED','删除',1,1,30),(?, 'OTHER','其他商家',1,0,99)",m,m,m,m,m,other);
+        long a=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='A'",Long.class,m);
+        long b=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='B'",Long.class,m);
+        long c=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='C'",Long.class,m);
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,status,sort_order,color_name,size_name) VALUES(?,?,'A-DISABLED',0,0,'黑','S'),(?,?,'A-SECOND',1,2,'白','L'),(?,?,'A-FIRST',1,1,'绿','M')",m,a,m,a,m,a);
+        var catalog=new com.jiejie.fahuo.product.ProductCatalogService(jdbc,"catalog-test");
+        var first=catalog.catalog(null,null,2);
+        assertEquals(java.util.List.of(b,a),first.items().stream().map(x->x.id()).toList());
+        assertTrue(first.hasMore());
+        assertNull(first.items().get(0).representativeSku());
+        assertEquals(2L,first.items().get(1).skuCount());
+        assertEquals("A-FIRST",first.items().get(1).representativeSku().skuCode());
+        var next=catalog.catalog(first.nextSort(),first.nextId(),2);
+        assertEquals(java.util.List.of(c),next.items().stream().map(x->x.id()).toList());
+        assertFalse(next.hasMore());
+        assertNull(next.nextId());
+        assertEquals("STYLE_CODE",catalog.search(" A ").get(0).matchedBy());
+        assertEquals("A-SECOND",catalog.search("A-SECOND").get(0).matchedSku().skuCode());
+        assertTrue(catalog.search("A-DISABLED").isEmpty());
+        assertTrue(catalog.search("HIDDEN").isEmpty());
+        assertTrue(catalog.search("OTHER").isEmpty());
+        assertThrows(BusinessException.class,()->catalog.catalog(null,1L,12));
+        assertThrows(BusinessException.class,()->catalog.catalog(null,null,21));
+    }
+
 }
