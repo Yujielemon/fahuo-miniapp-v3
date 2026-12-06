@@ -1153,6 +1153,7 @@ class Stage0MysqlIntegrationTest {
         paid.setOutTradeNo(outTradeNo);
         paid.setTransactionId("4200000000000000000000000000000001");
         paid.setTradeState(Transaction.TradeStateEnum.SUCCESS);
+        paid.setTradeType(Transaction.TradeTypeEnum.JSAPI);
         paid.setAmount(amount);
         paid.setPayer(payer);
         paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
