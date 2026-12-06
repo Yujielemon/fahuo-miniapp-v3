@@ -110,6 +110,27 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
+    void v14UpgradesV13AndGrantsRefundPermissionsToExistingSuperAdmin() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("13")).load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('refund-upgrade','退款升级测试')");
+        Long id=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='refund-upgrade'",Long.class);
+        jdbc.update("INSERT INTO sys_role(merchant_id,role_code,role_name) VALUES(?,'SUPER_ADMIN','超级管理员'),(?,'PRODUCT_MANAGER','商品管理员')",id,id);
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sys_role_permission rp JOIN sys_role r ON r.id=rp.role_id
+                JOIN sys_permission p ON p.id=rp.permission_id
+                WHERE r.merchant_id=? AND r.role_code='SUPER_ADMIN' AND p.permission_code IN ('REFUND_READ','REFUND_MANAGE')
+                """,Integer.class,id));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sys_role_permission rp JOIN sys_role r ON r.id=rp.role_id
+                JOIN sys_permission p ON p.id=rp.permission_id
+                WHERE r.merchant_id=? AND r.role_code='PRODUCT_MANAGER' AND p.permission_code IN ('REFUND_READ','REFUND_MANAGE')
+                """,Integer.class,id));
+    }
+
+    @Test
     void priceCenterMigrationAddsNullableBasePricesAndRuleHistory() {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
@@ -1040,7 +1061,7 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
-    void verifiedWechatPaymentDeductsReservedInventoryExactlyOnce() {
+    void verifiedWechatPaymentDeductsReservedInventoryExactlyOnce() throws Exception {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
@@ -1234,6 +1255,28 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1,refunds.list(merchantId,outTradeNo,50).size());
         assertEquals(8L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT paid_amount FROM sales_order WHERE id=?",BigDecimal.class,order.orderId()));
+        // Two concurrent requests compete for the remaining 60.00.
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.Callable<String> first = () -> {
+                start.await();
+                try { return refunds.create(merchantId,1L,outTradeNo,new BigDecimal("60.00"),"剩余退款","refund-key-race-001").status(); }
+                catch (BusinessException e) { return e.getCode(); }
+            };
+            java.util.concurrent.Callable<String> second = () -> {
+                start.await();
+                try { return refunds.create(merchantId,1L,outTradeNo,new BigDecimal("60.00"),"剩余退款","refund-key-race-002").status(); }
+                catch (BusinessException e) { return e.getCode(); }
+            };
+            var a = executor.submit(first);
+            var b = executor.submit(second);
+            start.countDown();
+            var results = java.util.List.of(a.get(20,java.util.concurrent.TimeUnit.SECONDS),b.get(20,java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(results.contains("SUCCESS"));
+            assertTrue(results.contains("REFUND_AMOUNT_EXCEEDED"));
+        }
+        assertEquals(new BigDecimal("100.00"),jdbc.queryForObject("SELECT SUM(amount) FROM payment_refund WHERE merchant_id=?",BigDecimal.class,merchantId));
+        assertEquals(2,refunds.list(merchantId,outTradeNo,50).size());
         // Simulate an exception queue entry, not a real payment state transition.
         jdbc.update("UPDATE sales_order SET order_status='PAYMENT_REVIEW',payment_review_reason='test review' WHERE id=?", order.orderId());
         var review = adminPayments.list(merchantId, null, null, true, 1, 20);
