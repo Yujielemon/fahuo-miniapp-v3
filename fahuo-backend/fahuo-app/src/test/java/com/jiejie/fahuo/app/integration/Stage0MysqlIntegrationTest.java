@@ -1126,7 +1126,7 @@ class Stage0MysqlIntegrationTest {
             @Override public boolean isEnabled() { return true; }
             @Override public String appId() { return "wx-payment-test"; }
             @Override public String merchantId() { return "1900000001"; }
-            @Override public PaymentInvocation createPrepay(
+            @Override public WechatPayGateway.PaymentInvocation createPrepay(
                     String no, int fen, String openid, String description, String timeExpire) {
                 throw new UnsupportedOperationException();
             }
