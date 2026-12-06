@@ -339,10 +339,13 @@ public class SchemeEPriceManagementService {
 
     private void ensureNoCustomerPriceOverlap(long merchantId, CustomerPriceCommand command, Long excludedId) {
         String excluded = excludedId == null ? "" : " AND id<>?";
-        List<Object> args = new ArrayList<>(List.of(
-                merchantId, command.customerId(), command.productId(), command.skuId(),
-                command.effectiveTo(), command.effectiveTo(),
-                command.effectiveFrom(), command.effectiveFrom()));
+        List<Object> args = new ArrayList<>();
+        args.add(merchantId);
+        args.add(command.customerId());
+        args.add(command.productId());
+        args.add(command.skuId());
+        args.add(command.effectiveTo());
+        args.add(command.effectiveFrom());
         if (excludedId != null) args.add(excludedId);
         Integer count = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM customer_product_price
