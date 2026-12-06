@@ -62,23 +62,14 @@ public class ProductCatalogService {
                    AND matched_sku.sku_code = ?
                    AND matched_sku.status = 1
                 WHERE m.merchant_code = ?
-                  AND p.style_code = ? OR (
-                      m.merchant_code = ?
-                      AND p.status = 1
-                      AND p.deleted = 0
-                      AND matched_sku.id IS NOT NULL
-                  )
+                  AND p.status = 1
+                  AND p.deleted = 0
+                  AND (p.style_code = ? OR matched_sku.id IS NOT NULL)
                 ORDER BY p.sort_order DESC, p.id DESC
                 LIMIT 30
                 """;
 
-        // 显式分组，确保款式编号命中也必须是当前商家已上架商品。
-        String normalizedSql = sql.replace(
-                "WHERE m.merchant_code = ?\n                  AND p.style_code = ? OR (\n                      m.merchant_code = ?\n                      AND p.status = 1\n                      AND p.deleted = 0\n                      AND matched_sku.id IS NOT NULL\n                  )",
-                "WHERE m.merchant_code = ?\n                  AND p.status = 1\n                  AND p.deleted = 0\n                  AND (p.style_code = ? OR matched_sku.id IS NOT NULL)"
-        );
-
-        return jdbcTemplate.query(normalizedSql, (rs, rowNum) -> {
+        return jdbcTemplate.query(sql, (rs, rowNum) -> {
             long matchedSkuId = rs.getLong("matched_sku_id");
             MatchedSku matchedSku = rs.wasNull() ? null : new MatchedSku(
                     matchedSkuId,
@@ -95,7 +86,7 @@ public class ProductCatalogService {
                     matchedSku,
                     rs.getBoolean("has_available_sku")
             );
-        }, keyword, keyword, merchantCode, keyword, merchantCode);
+        }, keyword, keyword, merchantCode, keyword);
     }
 
     public ProductDetail getProduct(long productId) {
