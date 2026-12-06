@@ -3,6 +3,10 @@ Page({
     wx.navigateTo({ url: '/pages/search/index' })
   },
 
+  goCart() {
+    wx.navigateTo({ url: '/pages/cart/index' })
+  },
+
   goAccount() {
     wx.navigateTo({ url: '/pages/account/index' })
   },
