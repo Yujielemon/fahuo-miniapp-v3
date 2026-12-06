@@ -6,7 +6,8 @@
       <view class="status-title">{{statusLabel}}</view>
       <view class="order-no">订单编号：{{order.orderNo}}</view>
       <view class="deadline">付款截止：{{order.paymentDeadlineAt}}</view>
-      <view wx:if="{{order.orderStatus === 'PENDING_PAYMENT'}}" class="payment-hint">微信支付将在下一阶段接入，请勿重复提交订单。</view>
+      <view wx:if="{{order.orderStatus === 'PENDING_PAYMENT'}}" class="payment-hint">请在付款期限内完成支付。支付结果以服务器查询和微信支付回调为准。</view>
+      <view wx:if="{{order.orderStatus === 'PAYMENT_REVIEW'}}" class="payment-hint">微信支付已确认收款，订单库存或付款时效需要商家人工核实，请联系商家。</view>
       <view wx:if="{{order.orderStatus === 'CLOSED'}}" class="payment-hint">订单已关闭，预占库存已释放。</view>
     </view>
 
@@ -34,6 +35,12 @@
       <view class="amount-row"><text>商品金额</text><text>¥{{order.itemAmount}}</text></view>
       <view class="amount-row"><text>运费</text><text>¥{{order.shippingFee}}</text></view>
       <view class="amount-row payable"><text>应付金额</text><text>¥{{order.payableAmount}}</text></view>
+      <view wx:if="{{order.paymentStatus === 'PAID'}}" class="paid-row">实付金额：¥{{order.paidAmount}}</view>
+    </view>
+
+    <view wx:if="{{order.orderStatus === 'PENDING_PAYMENT'}}" class="payment-actions">
+      <button class="pay-button" loading="{{paying}}" disabled="{{paying}}" bindtap="payNow">微信支付　¥{{order.payableAmount}}</button>
+      <view class="payment-footnote">请勿重复付款；如遇网络异常，可稍后刷新订单状态。</view>
     </view>
     <button wx:if="{{order.orderStatus === 'CLOSED'}}" class="cart-button" bindtap="goCart">返回购物车</button>
   </block>
