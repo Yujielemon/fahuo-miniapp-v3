@@ -43,6 +43,12 @@ const router = createRouter({
           component: () => import('../views/products/index.vue'),
           meta: { title: '商品管理', permission: 'PRODUCT_READ' },
         },
+        {
+          path: 'price-center',
+          name: 'price-center',
+          component: () => import('../views/price-center/index.vue'),
+          meta: { title: '商品价格中心', permission: 'PRICE_READ' },
+        },
       ],
     },
 
