@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.auth.security;
 
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
 import io.jsonwebtoken.JwtException;
@@ -33,10 +34,17 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             try {
-                StaffPrincipal principal = jwtTokenService.parseAccessToken(header.substring(7).trim());
+                Object principal = jwtTokenService.parsePrincipal(header.substring(7).trim());
                 List<SimpleGrantedAuthority> authorities = new ArrayList<>();
-                principal.roles().forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
-                principal.permissions().forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));
+                if (principal instanceof StaffPrincipal staff) {
+                    authorities.add(new SimpleGrantedAuthority("ROLE_STAFF"));
+                    staff.roles().forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
+                    staff.permissions().forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));
+                } else if (principal instanceof ConsumerPrincipal) {
+                    authorities.add(new SimpleGrantedAuthority("ROLE_CONSUMER"));
+                } else {
+                    throw new IllegalArgumentException("未知的登录主体");
+                }
 
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(principal, null, authorities);
