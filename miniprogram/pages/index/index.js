@@ -22,6 +22,7 @@ Page({
     wx.navigateTo({url:'/pages/search/index' + (q ? '?q=' + encodeURIComponent(q) : '')})
   },
   goCart() { wx.navigateTo({url:'/pages/cart/index'}) },
+  goOrders() { wx.navigateTo({url:'/pages/orders/index'}) },
   goAccount() { wx.navigateTo({url:'/pages/account/index'}) },
   openProduct(e) { const id=e.currentTarget.dataset.id; if(id) wx.navigateTo({url:productUrl(id)}) },
   imageError(e) {

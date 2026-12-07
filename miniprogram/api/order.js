@@ -45,7 +45,14 @@ function aftersale(orderNo, method = 'GET', data, suffix = '') {
 function findOrderByRequest(key) {
   return request({url:'/consumer/orders/by-request/'+encodeURIComponent(key),method:'GET',skipAuthRefresh:true})
 }
+function listOrders(filter='ALL',beforeId=null){
+  const data={filter,size:15}
+  if(beforeId)data.beforeId=beforeId
+  return request({url:'/consumer/orders',method:'GET',data})
+}
+function getOrderSummary(){return request({url:'/consumer/orders/summary',method:'GET'})}
 module.exports = {
+  listOrders,getOrderSummary,
   findOrderByRequest,
   aftersale,
   getOrderConfirmation,

@@ -1,33 +1,8 @@
 <view class="page">
-  <view class="account-card">
-    <view class="account-avatar">微</view>
-    <view class="account-title">发货小程序账户</view>
-    <view class="account-subtitle">登录后可使用客户专属价格、购物车和订单服务</view>
-
-    <view wx:if="{{loggedIn && profile}}" class="profile">
-      <view class="profile-name">{{profile.displayName || '微信用户'}}</view>
-      <view class="profile-row">
-        <text class="profile-label">客户编号</text>
-        <text class="profile-value">{{profile.customerId}}</text>
-      </view>
-      <view class="profile-row">
-        <text class="profile-label">手机号</text>
-        <text class="profile-value">{{profile.phone || '尚未绑定'}}</text>
-      </view>
-      <view class="profile-hint">微信身份已与当前客户账户绑定。手机号授权将在后续收货地址功能中接入。</view>
-      <button class="logout-button ui-quiet ui-action" loading="{{loading}}" disabled="{{loading}}" bindtap="logout">退出登录</button>
-    </view>
-
-    <view wx:else class="login-panel">
-      <view class="login-hint">使用当前微信账号安全登录，无需设置额外密码。</view>
-      <button class="login-button ui-primary ui-action" loading="{{loading}}" disabled="{{loading}}" bindtap="login">微信一键登录</button>
-    </view>
-
-    <view wx:if="{{error}}" class="error-text">{{error}}</view>
-  </view>
-
-  <view class="security-note">
-    <view class="security-title">账户安全说明</view>
-    <view class="security-text">微信登录凭证由服务器向微信官方接口验证。小程序不会接触 AppSecret 或微信 session_key，客户编号由服务器分配，不能由客户端自行指定。</view>
-  </view>
+ <view class="profile-card"><view class="profile-head"><view class="avatar">微</view><view class="profile-body"><view class="name">{{loggedIn&&profile?profile.displayName||'微信用户':'欢迎使用发货小程序'}}</view><view class="hint-light">{{loggedIn&&profile?'客户编号 '+profile.customerId:'微信登录后同步购物车及订单'}}</view><view wx:if="{{loggedIn&&profile}}" class="hint-light">手机号 {{profile.phoneMasked}}</view></view></view>
+ <button wx:if="{{!loggedIn}}" class="login" loading="{{loading||busy}}" disabled="{{loading||busy}}" bindtap="login">微信一键登录</button><view wx:if="{{error}}" class="profile-error">{{error}}</view><button wx:if="{{error}}" class="login" disabled="{{busy||loading}}" bindtap="loadProfile">刷新账户</button></view>
+ <view class="card"><view class="heading"><text>我的订单</text><text class="link" data-filter="ALL" bindtap="goOrders">全部订单 ›</text></view>
+ <view class="order-grid"><view wx:for="{{counts}}" wx:key="key" wx:if="{{item.key==='UNPAID'||item.key==='WAIT_SHIP'||item.key==='SHIPPED'||item.key==='AFTERSALE'}}" class="order-entry" data-filter="{{item.key}}" bindtap="goOrders"><view class="count">{{item.count===null?'—':item.count}}</view><view>{{item.label}}</view></view></view><view wx:if="{{summaryError}}" class="hint">{{summaryError}}</view></view>
+ <view class="card"><view class="entry" bindtap="goAddress"><text>收货地址</text><text>›</text></view><view class="entry" bindtap="goCart"><text>购物车</text><text>›</text></view><view class="entry" bindtap="goHome"><text>返回首页继续选购</text><text>›</text></view></view>
+ <view class="card"><view class="heading">账户安全</view><view class="hint">订单和客户专属价格以服务端绑定身份为准。退出登录后需重新验证微信身份。</view><button wx:if="{{loggedIn}}" class="logout" disabled="{{busy||loading}}" bindtap="logout">退出登录</button></view>
 </view>

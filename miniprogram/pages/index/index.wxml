@@ -36,6 +36,7 @@
   <view class="bottom-nav">
     <view class="nav-item active"><text class="nav-icon">⌂</text><text>首页</text></view>
     <view class="nav-item" bindtap="goCart"><view class="cart-icon"><text class="nav-icon">▱</text><text wx:if="{{cartCount>0}}" class="cart-badge">{{cartCount>99?'99+':cartCount}}</text></view><text>购物车</text></view>
+    <view class="nav-item" bindtap="goOrders"><text class="nav-icon">▤</text><text>订单</text></view>
     <view class="nav-item" bindtap="goAccount"><text class="nav-icon">◎</text><text>我的</text></view>
   </view>
 </view>

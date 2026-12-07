@@ -1,119 +1,48 @@
-const {
-  loginWithWechatCode,
-  logoutWechatSession,
-  getConsumerProfile
-} = require('../../api/auth')
-const {
-  storeAuthSession,
-  clearAuthSession,
-  getAccessToken,
-  getRefreshToken
-} = require('../../utils/request')
-
-function getLoginCode() {
-  return new Promise((resolve, reject) => {
-    wx.login({
-      timeout: 10000,
-      success(result) {
-        if (result && result.code) {
-          resolve(result.code)
-        } else {
-          reject(new Error('微信未返回登录凭证，请重试'))
-        }
-      },
-      fail(error) {
-        reject(new Error(error.errMsg || '调用微信登录失败'))
-      }
-    })
-  })
-}
-
+const {loginWithWechatCode,logoutWechatSession,getConsumerProfile}=require('../../api/auth')
+const {getOrderSummary}=require('../../api/order')
+const {storeAuthSession,clearAuthSession,getAccessToken,getRefreshToken}=require('../../utils/request')
+const {payload}=require('../../utils/catalog')
+const {summary,filter}=require('../../utils/order-list')
+function loginCode(){return new Promise((resolve,reject)=>wx.login({timeout:10000,success:r=>r?.code?resolve(r.code):reject(Error('微信未返回登录凭证')),fail:e=>reject(Error(e.errMsg||'微信登录失败'))}))}
+const mask=v=>typeof v==='string'&&v.length>=7?v.slice(0,3)+'****'+v.slice(-4):'未绑定或不可显示'
 Page({
-  data: {
-    loading: false,
-    loggedIn: false,
-    profile: null,
-    error: ''
-  },
-
-  onShow() {
-    this.loadProfile()
-  },
-
-  async loadProfile() {
-    if (!getAccessToken()) {
-      this.setData({ loggedIn: false, profile: null, error: '' })
-      return
-    }
-
-    this.setData({ loading: true, error: '' })
-    try {
-      const response = await getConsumerProfile()
-      if (response.code !== 'SUCCESS') {
-        throw new Error(response.message || '读取账户信息失败')
-      }
-      this.setData({
-        loggedIn: true,
-        profile: response.data,
-        loading: false
-      })
-    } catch (error) {
-      this.setData({
-        loggedIn: false,
-        profile: null,
-        loading: false,
-        error: error.message || '登录状态已失效，请重新登录'
-      })
-    }
-  },
-
-  async login() {
-    if (this.data.loading) return
-    this.setData({ loading: true, error: '' })
-    try {
-      const code = await getLoginCode()
-      const response = await loginWithWechatCode(code)
-      if (response.code !== 'SUCCESS' || !response.data) {
-        throw new Error(response.message || '微信登录失败')
-      }
-      storeAuthSession(response.data)
-      this.setData({
-        loggedIn: true,
-        profile: response.data.user,
-        loading: false,
-        error: ''
-      })
-      wx.showToast({ title: '登录成功', icon: 'success' })
-    } catch (error) {
-      this.setData({
-        loading: false,
-        error: error.message || '微信登录失败，请稍后重试'
-      })
-    }
-  },
-
-  async logout() {
-    if (this.data.loading) return
-    this.setData({ loading: true, error: '' })
-    try {
-      // Read the profile first; request.js refreshes an expired access token
-      // and rotates the refresh token before we read the latest token below.
-      if (getAccessToken()) {
-        await getConsumerProfile()
-        const refreshToken = getRefreshToken()
-        if (refreshToken) await logoutWechatSession(refreshToken)
-      }
-    } catch (error) {
-      // Local logout must still complete if the network is unavailable.
-    } finally {
-      clearAuthSession()
-      this.setData({
-        loading: false,
-        loggedIn: false,
-        profile: null,
-        error: ''
-      })
-      wx.showToast({ title: '已退出登录', icon: 'success' })
-    }
-  }
+ data:{loading:false,busy:false,loggedIn:false,profile:null,error:'',summaryError:'',counts:summary(null)},
+ onShow(){this._hidden=false;return this.loadProfile()},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.setData({profile:null,loggedIn:false,counts:summary(null)})},
+ onUnload(){this.onHide()},
+ onPullDownRefresh(){this.loadProfile().finally(()=>wx.stopPullDownRefresh())},
+ async loadProfile(){
+  if(this.data.busy)return
+  const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
+  this.setData({loading:!!token,loggedIn:false,profile:null,counts:summary(null),error:'',summaryError:''})
+  if(!token)return
+  try{const profile=payload(await getConsumerProfile());if(seq!==this._seq||this._hidden)return
+   if(token!==getAccessToken())throw Error('登录状态已更新，请刷新')
+   this.setData({loggedIn:true,profile:{displayName:profile.displayName,customerId:profile.customerId,phoneMasked:mask(profile.phone)},loading:false})
+   try{const r=payload(await getOrderSummary());if(seq===this._seq&&!this._hidden&&token===getAccessToken())this.setData({counts:summary(r.counts)})}
+   catch(e){if(seq===this._seq)this.setData({summaryError:'订单数量暂不可用，可进入订单列表查看'})}
+  }catch(e){if(seq===this._seq)this.setData({loading:false,error:e.message||'读取账号失败',loggedIn:false,profile:null})}
+ },
+ async login(){
+  if(this.data.busy||this.data.loading)return
+  const seq=(this._seq||0)+1;this._seq=seq;this.setData({busy:true,error:''})
+  try{const session=payload(await loginWithWechatCode(await loginCode()));if(seq!==this._seq||this._hidden)return;storeAuthSession(session);wx.showToast({title:'登录成功',icon:'success'})}
+  catch(e){if(seq===this._seq)this.setData({error:e.message||'登录失败'})}
+  finally{this.setData({busy:false});if(!this._hidden&&getAccessToken())this.loadProfile()}
+ },
+ logout(){
+  if(this.data.busy||this.data.loading)return
+  wx.showModal({title:'退出登录',content:'退出后本机不再显示当前客户的订单和地址。',success:r=>{if(r.confirm)this.doLogout()}})
+ },
+ async doLogout(){
+  if(this.data.busy)return
+  this._seq=(this._seq||0)+1;const refresh=getRefreshToken();clearAuthSession()
+  this.setData({busy:true,loggedIn:false,profile:null,counts:summary(null),error:'',summaryError:''})
+  try{if(refresh)await logoutWechatSession(refresh)}catch(_){}
+  finally{this.setData({busy:false});wx.showToast({title:'已退出本机登录',icon:'success'})}
+ },
+ goOrders(e){wx.navigateTo({url:'/pages/orders/index?filter='+filter(e?.currentTarget?.dataset?.filter)})},
+ goAddress(){wx.navigateTo({url:'/pages/address/index'})},
+ goCart(){wx.navigateTo({url:'/pages/cart/index'})},
+ goHome(){wx.reLaunch({url:'/pages/index/index'})}
 })
