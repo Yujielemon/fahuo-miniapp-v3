@@ -11,6 +11,8 @@
   </view>
   <view class="card summary">
    <view wx:if="{{priceLoading}}" class="hint">正在获取当前规格报价及库存…</view>
+   <view wx:if="{{priceIdentityNotice}}" class="identity-hint">{{priceIdentityNotice}}</view>
+   <view wx:if="{{activityNotice}}" class="activity-notice">{{activityNotice}}</view>
    <view wx:elif="{{priceQuote}}" class="price-row"><text class="price">¥{{priceQuote.unitPriceText}}</text><text class="tag">{{priceQuote.priceSourceLabel}}</text></view>
    <view wx:elif="{{priceError}}" class="error">{{priceError}}</view>
    <view wx:else class="hint">请选择具体规格查看价格</view>
@@ -40,6 +42,6 @@
   </view>
   <view class="card notice">库存为单仓可售数量参考，非库存锁定。价格、库存及运费以订单确认时后端校验为准。</view>
   <view wx:if="{{product.detailContent||product.images.length}}" class="card detail"><view class="section-title">商品详情</view><rich-text wx:if="{{product.detailContent}}" nodes="{{product.detailContent}}"/><image wx:for="{{product.images}}" wx:key="id" class="detail-photo" src="{{item.imageUrl}}" mode="widthFix" lazy-load="{{true}}" data-url="{{item.imageUrl}}" bindtap="previewImage"/></view>
-  <view class="bottom-actions"><button class="go-cart" disabled="{{cartSubmitting}}" bindtap="goCart">购物车</button><button class="add" disabled="{{!canBuy||priceLoading||cartSubmitting}}" loading="{{cartSubmitting}}" bindtap="addToCart">加入购物车</button><button class="buy" disabled="{{!canBuy||priceLoading||cartSubmitting}}" bindtap="buyNow">立即购买</button></view>
+  <view class="bottom-actions"><button class="go-cart" disabled="{{cartSubmitting}}" bindtap="goCart">购物车</button><button class="share" open-type="share">分享</button><button class="add" disabled="{{!canBuy||priceLoading||cartSubmitting}}" loading="{{cartSubmitting}}" bindtap="addToCart">加入购物车</button><button class="buy" disabled="{{!canBuy||priceLoading||cartSubmitting}}" bindtap="buyNow">立即购买</button></view>
  </block>
 </view>

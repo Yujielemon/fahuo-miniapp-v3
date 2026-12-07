@@ -4,16 +4,22 @@ const {addCartItem,prepareBuyNow}=require('../../api/cart')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {requestKey}=require('../../utils/cart-safety')
+const {recordShareEvent}=require('../../api/share')
+const {createTrackingId,isTrackingId,buildShareQuery}=require('../../utils/share-tracking')
 const {norm,stock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
 const labels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
 Page({
- data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',stockError:'',availableQuantity:null,canBuy:false,cartSubmitting:false},
+ data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',activityNotice:'',priceIdentityNotice:'',stockError:'',availableQuantity:null,canBuy:false,cartSubmitting:false},
  onLoad(o){
   if(!o.id){this.setData({loading:false,error:'缺少商品编号'});return}
   const a=Number(o.livestreamActivityId)
+  const activityId=Number.isSafeInteger(a)&&a>0?String(a):''
   this._requestedSkuId=o.skuId?String(o.skuId):''
-  this.setData({productId:o.id,livestreamActivityId:Number.isSafeInteger(a)&&a>0?String(a):''})
-  this.loadProduct(o.id)
+  const source=o.shareSource==='LIVESTREAM'&&activityId?'LIVESTREAM':'PRODUCT_DETAIL'
+  const channel=['FRIEND','TIMELINE','LIVE_ROOM'].includes(o.shareChannel)?o.shareChannel:'FRIEND'
+  this._shareContext={shareId:isTrackingId(o.shareId)?o.shareId:'',shareSource:source,shareChannel:channel,activityId}
+  this.setData({productId:o.id,livestreamActivityId:activityId})
+  return this.loadProduct(o.id)
  },
  onShow(){this._hidden=false;if(this.data.selectedSku&&!this.data.loading&&!this.data.cartSubmitting)this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
  onHide(){this._hidden=true;this._quoteSeq=(this._quoteSeq||0)+1;this.setData({canBuy:false,priceQuote:null,priceLoading:false})},
@@ -29,6 +35,7 @@ Page({
    const requested=this._requestedSkuId?skus.find(s=>String(s.id)===this._requestedSkuId):null
    if(this._requestedSkuId&&!requested)throw Error('该规格已停用或不属于此商品，请返回重新搜索编号')
    this.setData({product,skus,loading:false,failedImages:{}})
+   this.trackSharedOpen(product,requested)
    await this.applySelection(initial(skus,requested),1)
   }catch(e){if(seq===this._detailSeq)this.setData({loading:false,error:e.message||'商品详情读取失败',selectedSku:null,canBuy:false})}
  },
@@ -77,8 +84,16 @@ Page({
   const token=getAccessToken(),productId=this.data.product.id,activity=this.data.livestreamActivityId
   const item={skuId:Number(skuId),quantity}
   if(activity)item.livestreamActivityId=Number(activity)
+  this.setData({priceIdentityNotice:token?'当前报价已按登录客户身份计算':'当前显示公开价格，登录后可获取客户专属价格',activityNotice:''})
   try{
-   const [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
+   let [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
+   let quoteActivity=activity
+   if(q.status==='rejected'&&activity&&q.reason&&q.reason.code==='LIVESTREAM_ACTIVITY_NOT_FOUND'){
+    quoteActivity=''
+    q=await Promise.resolve(quotePrices([{skuId:Number(skuId),quantity}]))
+      .then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason}))
+    this.setData({livestreamActivityId:'',activityNotice:'分享的直播活动链接已失效，已自动切换为当前商品及客户价格'})
+   }
    if(seq!==this._quoteSeq)return
    if(token!==getAccessToken()){this.setData({priceError:'登录状态已变化，请刷新报价',availableQuantity:null});return}
    let max=null
@@ -95,10 +110,13 @@ Page({
    try{
     if(q.status!=='fulfilled')throw q.reason
     const data=payload(q.value);line=Array.isArray(data.items)?data.items[0]:null
-    if(!quoteMatches(line,productId,skuId,quantity,activity))throw Error('报价与当前规格不匹配，请刷新')
+    if(!quoteMatches(line,productId,skuId,quantity,quoteActivity))throw Error('报价与当前规格不匹配，请刷新')
     if(line.priceAvailable!==true||!money(line.unitPrice)||!money(line.lineAmount))throw Error('该规格暂未配置有效价格')
     this._quoteToken=token
-    this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},canBuy:max!==null&&max>=quantity})
+    const activityNotice=activity&&quoteActivity===activity&&line.livestreamPrice==null
+      ?'直播活动已结束或当前规格不参与活动，已按现行客户/商品价格报价'
+      :activity&&line.livestreamPrice!=null?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':''
+    this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},activityNotice,canBuy:max!==null&&max>=quantity})
    }catch(e){this.setData({priceQuote:null,priceError:e.message||'报价失败，请刷新',canBuy:false})}
   }finally{if(seq===this._quoteSeq)this.setData({priceLoading:false})}
  },
@@ -107,6 +125,36 @@ Page({
  imageError(e){const index=String(e.currentTarget.dataset.index);const url=e.currentTarget.dataset.url;if(this.data.gallery[Number(index)]===url)this.setData({failedImages:{...this.data.failedImages,[index]:true}})},
  previewImage(e){const url=e.currentTarget.dataset.url;const urls=this.data.gallery.filter((_,i)=>!this.data.failedImages[String(i)]);if(url&&urls.includes(url))wx.previewImage({current:url,urls})},
  copyCode(e){const value=e.currentTarget.dataset.code;if(value)wx.setClipboardData({data:String(value)})},
+ trackSharedOpen(product,sku){
+  const context=this._shareContext
+  if(!context||!context.shareId||this._openTracked)return
+  this._openTracked=true
+  void recordShareEvent({eventId:createTrackingId(),shareId:context.shareId,eventType:'PRODUCT_OPEN',
+   shareSource:context.shareSource,shareChannel:context.shareChannel,productId:Number(product.id),
+   skuId:sku?Number(sku.id):null,livestreamActivityId:context.activityId?Number(context.activityId):null}).catch(()=>{})
+ },
+ createShare(channel){
+  const product=this.data.product
+  if(!product)return null
+  const liveApplied=!!(this.data.livestreamActivityId&&this.data.priceQuote&&this.data.priceQuote.livestreamPrice!=null)
+  const activityId=liveApplied?this.data.livestreamActivityId:''
+  const shareSource=activityId?'LIVESTREAM':'PRODUCT_DETAIL'
+  const shareId=createTrackingId()
+  const skuId=this.data.selectedSku?Number(this.data.selectedSku.id):null
+  const query=buildShareQuery({productId:product.id,skuId,livestreamActivityId:activityId,shareId,shareSource,shareChannel:channel})
+  void recordShareEvent({eventId:createTrackingId(),shareId,eventType:'SHARE_INITIATED',shareSource,shareChannel:channel,
+   productId:Number(product.id),skuId,livestreamActivityId:activityId?Number(activityId):null}).catch(()=>{})
+  const title=((shareSource==='LIVESTREAM'?'直播活动 · ':'')+product.productName+(product.styleCode?'（'+product.styleCode+'）':'')).slice(0,32)
+  return {query,title,imageUrl:(this.data.selectedSku&&this.data.selectedSku.imageUrl)||product.coverImage||''}
+ },
+ onShareAppMessage(){
+  const share=this.createShare('FRIEND')
+  return share?{title:share.title,path:'pages/product/index?'+share.query,imageUrl:share.imageUrl}:{title:'商品分享',path:'pages/index/index'}
+ },
+ onShareTimeline(){
+  const share=this.createShare('TIMELINE')
+  return share?{title:share.title,query:share.query,imageUrl:share.imageUrl}:{title:'商品分享',query:''}
+ },
  goCart(){if(!this.data.cartSubmitting)wx.navigateTo({url:'/pages/cart/index'})},
  retry(){if(this.data.productId)this.loadProduct(this.data.productId);else wx.navigateBack()},
  async submit(buyNow){

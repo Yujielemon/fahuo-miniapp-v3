@@ -307,3 +307,57 @@ test('aftersale UI reflects server decisions and only permits eligible retries',
  assert.equal(events[0].actionLabel,'商家同意申请')
  assert.equal(events[0].actorLabel,'商家处理')
 })
+
+test('share links carry only product context and source attribution, never prices or customer IDs',()=>{
+ const u=require(root+'/utils/share-tracking')
+ const id=u.createTrackingId()
+ assert.match(id,/^[A-Za-z0-9_-]{16,64}$/)
+ assert.equal(u.isTrackingId(id),true)
+ const query=u.buildShareQuery({productId:12,skuId:34,livestreamActivityId:56,shareId:id,shareSource:'LIVESTREAM',shareChannel:'LIVE_ROOM'})
+ assert.match(query,/id=12/)
+ assert.match(query,/skuId=34/)
+ assert.match(query,/livestreamActivityId=56/)
+ assert.match(query,/shareSource=LIVESTREAM/)
+ assert.match(query,/shareChannel=LIVE_ROOM/)
+ assert.doesNotMatch(query,/price|customerId|unitPrice/i)
+ assert.equal(u.isTrackingId('bad'),false)
+})
+test('product detail builds friend and timeline share entries and logs share intents',()=>{
+ const api=require(root+'/api/share')
+ const events=[]
+ api.recordShareEvent=event=>{events.push(event);return Promise.resolve(ok({inserted:true}))}
+ const p=page('/pages/product/index.js')
+ p.data.product={id:12,productName:'分享商品',styleCode:'S-12',coverImage:'https://example.test/cover.jpg'}
+ p.data.selectedSku={id:34,imageUrl:'https://example.test/sku.jpg'}
+ p.data.livestreamActivityId='56'
+ p.data.priceQuote={livestreamPrice:19.9}
+ const friend=p.onShareAppMessage()
+ assert.match(friend.path,/pages\/product\/index\?/)
+ assert.match(friend.path,/livestreamActivityId=56/)
+ assert.match(friend.path,/shareChannel=FRIEND/)
+ const timeline=p.onShareTimeline()
+ assert.match(timeline.query,/shareChannel=TIMELINE/)
+ assert.equal(events.length,2)
+ assert.equal(events[0].eventType,'SHARE_INITIATED')
+ assert.equal(events[0].shareSource,'LIVESTREAM')
+ assert.equal(events[0].shareChannel,'FRIEND')
+ assert.equal(events[1].shareChannel,'TIMELINE')
+})
+test('expired livestream activity falls back to a fresh non-activity quote',async()=>{
+ const productApi=require(root+'/api/product'),pricing=require(root+'/api/pricing')
+ productApi.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:3}))
+ let calls=0
+ pricing.quotePrices=items=>{
+  calls++
+  if(calls===1){const e=Error('活动不存在');e.code='LIVESTREAM_ACTIVITY_NOT_FOUND';return Promise.reject(e)}
+  return Promise.resolve(ok({items:[{productId:1,skuId:5,quantity:1,livestreamActivityId:null,priceAvailable:true,unitPrice:10,lineAmount:10,priceSource:'PRODUCT_BASE',livestreamPrice:null}]}))
+ }
+ const p=page('/pages/product/index.js')
+ p.data.product={id:1,images:[]};p.data.skus=[{id:5,colorName:'黑',sizeName:'M',availableQuantity:3}]
+ p.data.selectedSku=p.data.skus[0];p.data.selectedColor='黑';p.data.selectedSize='M';p.data.livestreamActivityId='99'
+ await p.loadPriceQuote(5,1)
+ assert.equal(calls,2)
+ assert.equal(p.data.livestreamActivityId,'')
+ assert.equal(p.data.priceQuote.unitPriceText,'10.00')
+ assert.match(p.data.activityNotice,/链接已失效/)
+})
