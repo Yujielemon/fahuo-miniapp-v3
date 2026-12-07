@@ -1,5 +1,8 @@
 {
   "navigationBarTitleText": "我的订单",
   "enablePullDownRefresh": true,
-  "onReachBottomDistance": 100
+  "onReachBottomDistance": 100,
+  "usingComponents": {
+    "bottom-nav": "/components/bottom-nav/index"
+  }
 }

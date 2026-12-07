@@ -36,4 +36,5 @@
    </block>
   </scroll-view><button class="primary-button" disabled="{{mutating||editLoading||!editSelection||!editSelection.selectedSku||editSelection.selectedSku.availableQuantity<editItem.quantity}}" bindtap="saveEdit">确认修改</button>
  </view></view>
+ <bottom-nav current="cart" />
 </view>

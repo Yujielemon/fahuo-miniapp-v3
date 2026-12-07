@@ -13,4 +13,5 @@
   <view class="actions"><button class="detail-btn" data-no="{{item.orderNo}}" catchtap="openOrder">{{item.category==='UNPAID'&&!item.deadlineElapsed?'查看并付款':item.category==='SHIPPED'?'查看物流及详情':'查看详情'}}</button></view>
  </view>
  <view wx:if="{{items.length}}" class="footer"><view wx:if="{{loading}}">加载中…</view><view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view><button wx:elif="{{hasMore}}" class="more" bindtap="loadMore">加载更多</button><view wx:else>已显示当前分类全部订单</view></view>
+ <bottom-nav current="orders" />
 </view>

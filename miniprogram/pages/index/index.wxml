@@ -33,10 +33,5 @@
     <view wx:else>已展示全部当前商品</view>
     <view class="price-note">报价对应参考规格，实际价格与库存以选购及结算时服务端校验为准。</view>
   </view>
-  <view class="bottom-nav">
-    <view class="nav-item active"><text class="nav-icon">⌂</text><text>首页</text></view>
-    <view class="nav-item" bindtap="goCart"><view class="cart-icon"><text class="nav-icon">▱</text><text wx:if="{{cartCount>0}}" class="cart-badge">{{cartCount>99?'99+':cartCount}}</text></view><text>购物车</text></view>
-    <view class="nav-item" bindtap="goOrders"><text class="nav-icon">▤</text><text>订单</text></view>
-    <view class="nav-item" bindtap="goAccount"><text class="nav-icon">◎</text><text>我的</text></view>
-  </view>
+  <bottom-nav current="home" />
 </view>
