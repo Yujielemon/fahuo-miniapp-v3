@@ -1,10 +1,13 @@
 package com.jiejie.fahuo.app.wechat;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
@@ -53,7 +56,7 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
                     503);
         }
 
-        WechatCodeSessionResponse response;
+        ResponseEntity<byte[]> httpResponse;
         try {
             response = restClient.get()
                     .uri(uriBuilder -> uriBuilder
@@ -66,14 +69,19 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
                             .queryParam("grant_type", "authorization_code")
                             .build())
                     .retrieve()
-                    .body(WechatCodeSessionResponse.class);
+                    // Read raw bytes first: WeChat or an upstream gateway may label JSON
+                    // with a non-JSON Content-Type. Jackson parses the payload explicitly below.
+                    .toEntity(byte[].class);
         } catch (RestClientResponseException ex) {
             // WeChat may return a non-2xx HTTP response. Parse only its documented
             // error fields; never log the raw body or request URI (both may contain secrets).
-            WechatErrorDetails details = parseErrorDetails(objectMapper, ex.getResponseBodyAsByteArray());
+            byte[] errorBody = ex.getResponseBodyAsByteArray();
+            WechatErrorDetails details = parseErrorDetails(objectMapper, errorBody);
             log.warn(
-                    "WeChat code2Session HTTP error: httpStatus={}, errcode={}, errmsg={}",
+                    "WeChat code2Session HTTP error: httpStatus={}, contentType={}, bodyBytes={}, errcode={}, errmsg={}",
                     ex.getStatusCode().value(),
+                    contentType(ex.getResponseHeaders()),
+                    errorBody == null ? 0 : errorBody.length,
                     details.errCode(),
                     sanitizeErrorMessage(details.errMsg(), appSecret, code));
             throw new BusinessException(
@@ -90,6 +98,34 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
             throw new BusinessException(
                     "WECHAT_SERVICE_UNAVAILABLE",
                     "微信登录服务暂时不可用，请稍后重试",
+                    502);
+        }
+
+        byte[] responseBody = httpResponse.getBody();
+        if (responseBody == null || responseBody.length == 0) {
+            log.warn(
+                    "WeChat code2Session empty response: httpStatus={}, contentType={}, bodyBytes=0",
+                    httpResponse.getStatusCode().value(),
+                    contentType(httpResponse.getHeaders()));
+            throw new BusinessException(
+                    "WECHAT_RESPONSE_INVALID",
+                    "微信登录服务返回异常，请稍后重试",
+                    502);
+        }
+
+        WechatCodeSessionResponse response;
+        try {
+            response = parseWechatResponse(objectMapper, responseBody);
+        } catch (JsonProcessingException ex) {
+            log.warn(
+                    "WeChat code2Session response parse error: httpStatus={}, contentType={}, bodyBytes={}, exceptionType={}",
+                    httpResponse.getStatusCode().value(),
+                    contentType(httpResponse.getHeaders()),
+                    responseBody.length,
+                    ex.getClass().getSimpleName());
+            throw new BusinessException(
+                    "WECHAT_RESPONSE_INVALID",
+                    "微信登录服务返回异常，请稍后重试",
                     502);
         }
 
@@ -129,6 +165,21 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
                 response.openId(),
                 response.sessionKey(),
                 response.unionId());
+    }
+
+    private static String contentType(HttpHeaders headers) {
+        if (headers == null || headers.getContentType() == null) {
+            return "unknown";
+        }
+        return headers.getContentType().toString();
+    }
+
+    static WechatCodeSessionResponse parseWechatResponse(ObjectMapper mapper, byte[] responseBody)
+            throws JsonProcessingException {
+        if (responseBody == null || responseBody.length == 0) {
+            return null;
+        }
+        return mapper.readValue(responseBody, WechatCodeSessionResponse.class);
     }
 
     private static Throwable rootCause(Throwable throwable) {
@@ -183,7 +234,7 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
     record WechatErrorDetails(Integer errCode, String errMsg) {
     }
 
-    private record WechatCodeSessionResponse(
+    record WechatCodeSessionResponse(
             String openid,
             @JsonProperty("session_key") String sessionKey,
             String unionid,

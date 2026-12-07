@@ -11,6 +11,42 @@ class WechatCodeSessionHttpClientTest {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Test
+    void parsesWechatSessionJsonFromRawBytesWithoutDependingOnContentType() throws Exception {
+        String body = """
+                {"openid":"wx-open-id","session_key":"session-key-value","unionid":"union-id"}
+                """;
+
+        var response = WechatCodeSessionHttpClient.parseWechatResponse(
+                mapper, body.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals("wx-open-id", response.openId());
+        assertEquals("session-key-value", response.sessionKey());
+        assertEquals("union-id", response.unionId());
+        assertNull(response.errCode());
+    }
+
+    @Test
+    void parsesWechatBusinessErrorFromRawBytes() throws Exception {
+        String body = """
+                {"errcode":40125,"errmsg":"invalid appsecret"}
+                """;
+
+        var response = WechatCodeSessionHttpClient.parseWechatResponse(
+                mapper, body.getBytes(StandardCharsets.UTF_8));
+
+        assertEquals(40125, response.errCode());
+        assertEquals("invalid appsecret", response.errmsg());
+    }
+
+    @Test
+    void rejectsNonJsonSuccessfulResponseBody() {
+        assertThrows(
+                com.fasterxml.jackson.core.JsonProcessingException.class,
+                () -> WechatCodeSessionHttpClient.parseWechatResponse(
+                        mapper, "<html>gateway error</html>".getBytes(StandardCharsets.UTF_8)));
+    }
+
+    @Test
     void extractsOnlyWechatErrorFieldsFromHttpErrorBody() {
         String body = """
                 {"errcode":40125,"errmsg":"invalid appsecret"}
