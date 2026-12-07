@@ -1,6 +1,5 @@
-// 开发前请配置当前环境的 HTTPS API 根地址，格式示例：
-// https://test-api.example.com/api/v1
+// 当前开发/测试环境 API 根地址（正式发布前应切换并重新验收）。
 // 不要在此文件中放置支付密钥、微信密钥或其他服务端凭证。
 module.exports = {
-  apiBaseUrl: ''
+  apiBaseUrl: 'https://test-api.jiejie.website:30001/api/v1'
 }
