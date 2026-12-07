@@ -361,3 +361,23 @@ test('expired livestream activity falls back to a fresh non-activity quote',asyn
  assert.equal(p.data.priceQuote.unitPriceText,'10.00')
  assert.match(p.data.activityNotice,/链接已失效/)
 })
+
+test('share links opened from live room are attributed once without storing visitor identity',()=>{
+ const api=require(root+'/api/share')
+ const events=[]
+ api.recordShareEvent=event=>{events.push(event);return Promise.resolve(ok({inserted:true}))}
+ const p=page('/pages/product/index.js')
+ p._shareContext={shareId:'share_1234567890123456',shareSource:'LIVESTREAM',shareChannel:'LIVE_ROOM',activityId:'56'}
+ p.trackSharedOpen({id:12},{id:34})
+ p.trackSharedOpen({id:12},{id:34})
+ assert.equal(events.length,1)
+ assert.equal(events[0].eventType,'PRODUCT_OPEN')
+ assert.equal(events[0].shareSource,'LIVESTREAM')
+ assert.equal(events[0].shareChannel,'LIVE_ROOM')
+ assert.equal(events[0].livestreamActivityId,56)
+ assert.equal(Object.hasOwn(events[0],'customerId'),false)
+})
+test('product detail page enables WeChat Moments sharing',()=>{
+ const config=JSON.parse(require('fs').readFileSync(root+'/pages/product/index.json','utf8'))
+ assert.equal(config.enableShareTimeline,true)
+})

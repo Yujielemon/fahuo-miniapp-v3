@@ -116,7 +116,7 @@ Page({
     if(line.priceAvailable!==true||!money(line.unitPrice)||!money(line.lineAmount))throw Error('该规格暂未配置有效价格')
     this._quoteToken=token
     const activityNotice=activityFallbackNotice||(activity&&quoteActivity===activity&&line.livestreamPrice==null
-      ?'直播活动已结束或当前规格不参与活动，已按现行客户/商品价格报价'
+      ?'直播活动尚未开始、已结束或当前规格未配置活动价，已按现行客户/商品价格报价'
       :activity&&line.livestreamPrice!=null?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':'')
     this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},activityNotice,canBuy:max!==null&&max>=quantity})
    }catch(e){this.setData({priceQuote:null,priceError:e.message||'报价失败，请刷新',canBuy:false})}
