@@ -213,6 +213,12 @@ Page({
     finally{this.setData({aftersaleBusy:false})}
   },
 
+  goLogistics() {
+    if(this.data.order?.shipment)wx.navigateTo({url:'/pages/logistics/index?orderNo='+encodeURIComponent(this.orderNo)})
+  },
+  goAftersale() {
+    if(this.data.order?.paymentStatus==='PAID')wx.navigateTo({url:'/pages/aftersale/index?orderNo='+encodeURIComponent(this.orderNo)})
+  },
   copyTracking() {
     const shipment = this.data.order && this.data.order.shipment
     if (shipment && shipment.trackingNo) wx.setClipboardData({ data: shipment.trackingNo })

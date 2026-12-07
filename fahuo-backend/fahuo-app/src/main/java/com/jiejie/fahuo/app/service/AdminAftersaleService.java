@@ -177,7 +177,7 @@ public class AdminAftersaleService {
         if(c==null)missing();return c;
     }
     private Case map(java.sql.ResultSet r)throws java.sql.SQLException{return new Case(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getBigDecimal(8),r.getObject(9,Long.class),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getObject(14,Long.class),r.getString(15),r.getString(16),r.getObject(17,Long.class),r.getString(18),r.getString(19),r.getString(20),r.getObject(21,LocalDateTime.class),r.getString(22));}
-    private ConsumerView consumer(Case c){return new ConsumerView(c.id(),c.type(),c.status(),c.amount(),c.reason(),c.returnInstruction(),c.returnCarrier(),c.returnTracking(),c.refundStatus(),c.orderStatus());}
+    private ConsumerView consumer(Case c){return new ConsumerView(c.id(),c.type(),c.status(),c.amount(),c.reason(),c.reviewNote(),c.returnInstruction(),c.returnCarrier(),c.returnTracking(),c.refundStatus(),c.orderStatus(),c.createdAt());}
     private String note(String s,int max){if(s==null||s.isBlank()||s.length()>max)bad("AFTERSALE_NOTE","请填写有效业务说明");return s.trim();}
     private void event(long m,long id,String type,long actor,String action){jdbc.update("INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action) VALUES(?,?,?,?,?)",m,id,type,actor,action);}
     private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
@@ -186,7 +186,7 @@ public class AdminAftersaleService {
     private record Payment(long id,String status,BigDecimal amount,String currency,String channel,String transaction){}
     private record Task(long id,String status){}
     public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus){}
-    public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus){}
+    public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus,LocalDateTime createdAt){}
     // Public timeline deliberately omits staff/customer actor IDs and internal notes.
     public record ConsumerEvent(String actorType,String action,LocalDateTime createdAt){}
     public record Event(String actorType,long actorId,String action,LocalDateTime createdAt){}

@@ -42,6 +42,12 @@ function aftersale(orderNo, method = 'GET', data, suffix = '') {
   return request({ url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/aftersale' + suffix, method, data })
 }
 
+function refreshShipment(orderNo) {
+  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/shipment/refresh',method:'POST',data:{}})
+}
+function getAftersaleEvents(orderNo,caseId) {
+  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/aftersale/'+encodeURIComponent(caseId)+'/events',method:'GET'})
+}
 function findOrderByRequest(key) {
   return request({url:'/consumer/orders/by-request/'+encodeURIComponent(key),method:'GET',skipAuthRefresh:true})
 }
@@ -52,7 +58,7 @@ function listOrders(filter='ALL',beforeId=null){
 }
 function getOrderSummary(){return request({url:'/consumer/orders/summary',method:'GET'})}
 module.exports = {
-  listOrders,getOrderSummary,
+  listOrders,getOrderSummary,refreshShipment,getAftersaleEvents,
   findOrderByRequest,
   aftersale,
   getOrderConfirmation,

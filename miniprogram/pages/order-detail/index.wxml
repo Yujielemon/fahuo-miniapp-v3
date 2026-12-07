@@ -19,35 +19,24 @@
     </view>
 
     <view wx:if="{{order.shipment}}" class="section-card">
-      <view class="section-title">发货信息</view>
+      <view class="section-title">物流信息</view>
       <view>物流公司：{{order.shipment.carrierName}}</view>
-      <view>物流单号：{{order.shipment.trackingNo}}</view>
+      <view>物流单号：{{order.shipment.trackingNo}} <text class="copy-link" bindtap="copyTracking">复制</text></view>
       <view>商家确认发货：{{order.shipment.shippedAt}}</view>
-      <button size="mini" bindtap="copyTracking">复制物流单号</button>
-      <view wx:if="{{order.shipment.trackAt}}" class="payment-hint">物流轨迹更新时间：{{order.shipment.trackAt}}</view>
-      <view wx:for="{{order.shipment.tracks}}" wx:key="key" class="payment-hint">{{item.displayTime}}　{{item.description}}</view>
-      <view wx:if="{{!order.shipment.tracks.length}}" class="payment-hint">暂无已同步轨迹。发货登记不代表快递已揽收。</view>
+      <view wx:if="{{order.shipment.tracks.length}}" class="payment-hint">最新动态：{{order.shipment.tracks[0].description}}</view>
+      <view wx:else class="payment-hint">物流轨迹尚未同步。商家登记发货不代表快递已揽收。</view>
+      <button size="mini" bindtap="goLogistics">查看物流详情 ›</button>
     </view>
 
     <view class="section-card" wx:if="{{order.paymentStatus === 'PAID'}}">
       <view class="section-title">售后服务</view>
-      <view wx:if="{{aftersaleError}}" class="payment-hint">{{aftersaleError}}，请刷新订单。</view>
+      <view wx:if="{{aftersaleError}}" class="payment-hint">{{aftersaleError}}，请刷新订单后重试。</view>
       <block wx:if="{{aftersaleLoaded}}">
-        <block wx:if="{{aftersaleCase}}">
-          <view>{{aftersaleCase.type === 'RETURN_REFUND' ? '退货退款' : '仅退款'}} · {{aftersaleCase.statusLabel}}</view>
-          <view>申请金额：¥{{aftersaleCase.amount}}</view>
-          <view wx:if="{{aftersaleCase.refundLabel}}">{{aftersaleCase.refundLabel}}</view>
-          <view wx:if="{{aftersaleCase.returnInstruction}}">商家退货指引：{{aftersaleCase.returnInstruction}}</view>
-          <view wx:if="{{aftersaleCase.returnTracking}}">退货物流：{{aftersaleCase.returnCarrier}} {{aftersaleCase.returnTracking}}</view>
-          <button wx:if="{{aftersaleCase.status === 'PENDING'}}" size="mini" disabled="{{aftersaleBusy}}" bindtap="cancelAftersale">撤销售后申请</button>
-          <block wx:if="{{aftersaleCase.type === 'RETURN_REFUND' && aftersaleCase.status === 'ACCEPTED'}}">
-            <picker range="{{returnNames}}" value="{{returnIndex}}" bindchange="changeReturnCarrier"><view>选择退货快递：{{returnNames[returnIndex]}}</view></picker>
-            <input placeholder="已寄回的真实物流单号" maxlength="64" value="{{returnTracking}}" bindinput="changeReturnTracking"/>
-            <button size="mini" disabled="{{aftersaleBusy}}" bindtap="sendReturn">登记退货物流</button>
-          </block>
-        </block>
-        <button wx:if="{{(order.orderStatus === 'PAID' || order.orderStatus === 'SHIPPED') && (!aftersaleCase || aftersaleCase.status === 'REJECTED' || aftersaleCase.status === 'CANCELLED')}}" size="mini" disabled="{{aftersaleBusy}}" bindtap="submitAftersale">申请整单售后</button>
-        <view class="payment-hint">整单售后须商家核实；申请不等于已退款。退货请先等待商家指引。</view>
+        <view wx:if="{{aftersaleCase}}">{{aftersaleCase.type === 'RETURN_REFUND' ? '退货退款' : '仅退款'}} · {{aftersaleCase.statusLabel}}</view>
+        <view wx:if="{{aftersaleCase && aftersaleCase.refundLabel}}" class="payment-hint">{{aftersaleCase.refundLabel}}</view>
+        <view wx:elif="{{!aftersaleCase}}">当前订单暂无售后申请</view>
+        <button size="mini" bindtap="goAftersale">{{aftersaleCase ? '查看售后进度 ›' : '申请售后 ›'}}</button>
+        <view class="payment-hint">未发货订单申请仅退款；已发货订单申请退货退款。提交申请不等于退款成功。</view>
       </block>
     </view>
 

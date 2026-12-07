@@ -284,3 +284,26 @@ test('account ignores a profile response after the page is hidden',async()=>{
  assert.equal(p.data.profile,null);assert.equal(p.data.loggedIn,false)
  storage.delete('fahuo_consumer_access_token')
 })
+
+test('shipment timeline keeps provider states honest and formats server epoch seconds',()=>{
+ const u=require(root+'/utils/shipment')
+ const rows=u.decorateTracks([{time:1700000000,type:100001,description:'已揽收'},{time:1700000100,type:200001,description:'运输中'}])
+ assert.equal(rows[0].description,'运输中')
+ assert.equal(rows[1].displayTime,'2023-11-15 06:13:20')
+ assert.equal(u.providerLabel('EXTERNAL'),'外部物流平台')
+ assert.equal(u.syncLabel('FAILED'),'上次查询失败')
+ assert.equal(u.decorateTracks(null).length,0)
+})
+test('aftersale UI reflects server decisions and only permits eligible retries',()=>{
+ const u=require(root+'/utils/aftersale')
+ const order={paymentStatus:'PAID',orderStatus:'SHIPPED'}
+ const c=u.decorateCase({id:1,type:'RETURN_REFUND',status:'APPROVED',amount:'50.00',refundStatus:'UNKNOWN',createdAt:'2026-12-07T12:00:00'})
+ assert.equal(c.typeLabel,'退货退款')
+ assert.equal(c.refundLabel,'退款结果待核实')
+ assert.equal(u.canApply(order,c),false)
+ assert.equal(u.canApply(order,{status:'REJECTED'}),true)
+ assert.equal(u.applyLabel(order),'提交退货退款申请')
+ const events=u.decorateEvents([{actorType:'STAFF',action:'ACCEPT',createdAt:'2026-12-07T12:00:00'}])
+ assert.equal(events[0].actionLabel,'商家同意申请')
+ assert.equal(events[0].actorLabel,'商家处理')
+})

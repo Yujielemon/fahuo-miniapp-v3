@@ -8,7 +8,9 @@
     "pages/address/index",
     "pages/checkout/index",
     "pages/order-detail/index",
-    "pages/orders/index"
+    "pages/orders/index",
+    "pages/logistics/index",
+    "pages/aftersale/index"
   ],
   "window": {
     "navigationBarTitleText": "发货小程序",
