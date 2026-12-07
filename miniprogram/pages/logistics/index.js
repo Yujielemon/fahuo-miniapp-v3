@@ -16,7 +16,8 @@ Page({
  async load(silent){
   const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
   if(!this.orderNo||!token){this.setData({loading:false,error:!token?'请先微信登录':'缺少订单编号'});return}
-  this.setData({loading:!silent,error:'',refreshError:''})
+  const quiet=silent===true
+  this.setData({loading:!quiet,error:'',refreshError:''})
   try{
    const order=payload(await getOrder(this.orderNo))
    if(seq!==this._seq||this._hidden)return
@@ -37,7 +38,10 @@ Page({
   try{
    const result=payload(await refreshShipment(this.orderNo))
    if(this._hidden||token!==getAccessToken())return
-   if(result.syncStatus!=='SUCCESS')throw Error(result.syncStatus==='SUPERSEDED'?'物流查询已被更新，请刷新页面':'物流平台暂未返回有效轨迹，请稍后重试')
+   if(result.syncStatus!=='SUCCESS'){
+    await this.load(true)
+    throw Error(result.syncStatus==='SUPERSEDED'?'物流查询已被更新，请刷新页面':'物流平台暂未返回有效轨迹，请稍后重试')
+   }
    await this.load(true)
    if(!this._hidden)wx.showToast({title:'物流信息已更新',icon:'success'})
   }catch(e){
@@ -48,6 +52,7 @@ Page({
   }finally{if(!this._hidden)this.setData({refreshing:false})}
  },
  copyTracking(){if(this.data.shipment?.trackingNo)wx.setClipboardData({data:this.data.shipment.trackingNo})},
+ retryLoad(){return this.load(false)},
  goOrder(){wx.navigateBack({delta:1,fail:()=>wx.redirectTo({url:'/pages/order-detail/index?orderNo='+encodeURIComponent(this.orderNo)})})},
  goLogin(){wx.navigateTo({url:'/pages/account/index'})}
 })

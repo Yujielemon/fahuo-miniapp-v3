@@ -15,7 +15,8 @@ Page({
  async load(silent){
   const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
   if(!this.orderNo||!token){this.setData({loading:false,error:!token?'请先微信登录':'缺少订单编号'});return}
-  this.setData({loading:!silent,error:'',timelineError:''})
+  const quiet=silent===true
+  this.setData({loading:!quiet,error:'',timelineError:''})
   try{
    const order=payload(await getOrder(this.orderNo))
    if(seq!==this._seq||this._hidden)return
@@ -74,6 +75,7 @@ Page({
   await this.action('/'+c.id+'/return',{carrier:RETURN_CODES[this.data.returnIndex],tracking:t},'退货物流已登记')
  },
  copyReturnTracking(){if(this.data.caseData?.returnTracking)wx.setClipboardData({data:this.data.caseData.returnTracking})},
+ retryLoad(){return this.load(false)},
  goOrder(){wx.navigateBack({delta:1,fail:()=>wx.redirectTo({url:'/pages/order-detail/index?orderNo='+encodeURIComponent(this.orderNo)})})},
  goLogin(){wx.navigateTo({url:'/pages/account/index'})}
 })

@@ -1,6 +1,6 @@
 <view class="page">
  <view wx:if="{{loading}}" class="state-card">正在读取售后信息…</view>
- <view wx:elif="{{error}}" class="state-card error">{{error}}<button class="action" bindtap="load">重新读取</button><button class="action" bindtap="goLogin">微信登录</button></view>
+ <view wx:elif="{{error}}" class="state-card error">{{error}}<button class="action" bindtap="retryLoad">重新读取</button><button class="action" bindtap="goLogin">微信登录</button></view>
  <block wx:elif="{{order}}">
   <view class="summary-card">
    <view class="summary-title">订单售后</view>

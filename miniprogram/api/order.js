@@ -43,7 +43,7 @@ function aftersale(orderNo, method = 'GET', data, suffix = '') {
 }
 
 function refreshShipment(orderNo) {
-  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/shipment/refresh',method:'POST',data:{}})
+  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/shipment/refresh',method:'POST',data:{},skipAuthRefresh:true})
 }
 function getAftersaleEvents(orderNo,caseId) {
   return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/aftersale/'+encodeURIComponent(caseId)+'/events',method:'GET'})
