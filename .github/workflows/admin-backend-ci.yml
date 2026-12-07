@@ -47,6 +47,13 @@ jobs:
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
+      - name: Upload backend JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahuo-backend-${{ github.sha }}
+          path: fahuo-backend/fahuo-app/target/fahuo-app-1.0.0-SNAPSHOT.jar
+          if-no-files-found: error
+          retention-days: 7
 
   admin-build:
     name: Admin Vue production build
