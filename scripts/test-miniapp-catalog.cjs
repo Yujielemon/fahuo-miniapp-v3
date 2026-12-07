@@ -381,3 +381,16 @@ test('product detail page enables WeChat Moments sharing',()=>{
  const config=JSON.parse(require('fs').readFileSync(root+'/pages/product/index.json','utf8'))
  assert.equal(config.enableShareTimeline,true)
 })
+
+test('pre-start livestream share retains the activity context for recipients opening later',()=>{
+ const api=require(root+'/api/share')
+ api.recordShareEvent=()=>Promise.resolve(ok({inserted:true}))
+ const p=page('/pages/product/index.js')
+ p.data.product={id:12,productName:'直播商品',styleCode:'LIVE-12',coverImage:''}
+ p.data.selectedSku={id:34}
+ p.data.livestreamActivityId='56'
+ p.data.priceQuote={livestreamPrice:null,unitPrice:20}
+ const share=p.onShareAppMessage()
+ assert.match(share.path,/livestreamActivityId=56/)
+ assert.match(share.path,/shareSource=LIVESTREAM/)
+})

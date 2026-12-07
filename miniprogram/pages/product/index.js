@@ -138,8 +138,7 @@ Page({
  createShare(channel){
   const product=this.data.product
   if(!product)return null
-  const liveApplied=!!(this.data.livestreamActivityId&&this.data.priceQuote&&this.data.priceQuote.livestreamPrice!=null)
-  const activityId=liveApplied?this.data.livestreamActivityId:''
+  const activityId=this.data.livestreamActivityId||''
   const shareSource=activityId?'LIVESTREAM':'PRODUCT_DETAIL'
   const shareId=createTrackingId()
   const skuId=this.data.selectedSku?Number(this.data.selectedSku.id):null
