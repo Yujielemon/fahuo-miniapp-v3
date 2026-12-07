@@ -4,8 +4,9 @@
 
 ## 本地运行
 1. 微信开发者工具打开 miniprogram 目录。
-2. config/env.js 设置测试 HTTPS API 根地址（以 /api/v1 结尾）。
-3. 微信公众平台配置 request 合法域名及正式 AppID；当前 touristappid 为占位。
+2. config/env.js 当前测试 API 根地址为 `https://test-api.jiejie.website:30001/api/v1`。
+3. project.config.json 使用当前小程序正式 AppID：`wx1a2522904deccc75`；微信公众平台已配置 request、uploadFile、downloadFile 合法域名 `https://test-api.jiejie.website:30001`。
+4. 当前配置仅用于测试环境；正式发布前需切换生产 API 域名并重新验收。
 4. 编译并测试11个页面，不使用生产凭证进行开发。
 
 ## UI 规范（7.1）
