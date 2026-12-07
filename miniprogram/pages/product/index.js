@@ -88,11 +88,13 @@ Page({
   try{
    let [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
    let quoteActivity=activity
+   let activityFallbackNotice=''
    if(q.status==='rejected'&&activity&&q.reason&&q.reason.code==='LIVESTREAM_ACTIVITY_NOT_FOUND'){
     quoteActivity=''
     q=await Promise.resolve(quotePrices([{skuId:Number(skuId),quantity}]))
       .then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason}))
-    this.setData({livestreamActivityId:'',activityNotice:'分享的直播活动链接已失效，已自动切换为当前商品及客户价格'})
+    activityFallbackNotice='分享的直播活动链接已失效，已自动切换为当前商品及客户价格'
+    this.setData({livestreamActivityId:'',activityNotice:activityFallbackNotice})
    }
    if(seq!==this._quoteSeq)return
    if(token!==getAccessToken()){this.setData({priceError:'登录状态已变化，请刷新报价',availableQuantity:null});return}
@@ -113,9 +115,9 @@ Page({
     if(!quoteMatches(line,productId,skuId,quantity,quoteActivity))throw Error('报价与当前规格不匹配，请刷新')
     if(line.priceAvailable!==true||!money(line.unitPrice)||!money(line.lineAmount))throw Error('该规格暂未配置有效价格')
     this._quoteToken=token
-    const activityNotice=activity&&quoteActivity===activity&&line.livestreamPrice==null
+    const activityNotice=activityFallbackNotice||(activity&&quoteActivity===activity&&line.livestreamPrice==null
       ?'直播活动已结束或当前规格不参与活动，已按现行客户/商品价格报价'
-      :activity&&line.livestreamPrice!=null?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':''
+      :activity&&line.livestreamPrice!=null?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':'')
     this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},activityNotice,canBuy:max!==null&&max>=quantity})
    }catch(e){this.setData({priceQuote:null,priceError:e.message||'报价失败，请刷新',canBuy:false})}
   }finally{if(seq===this._quoteSeq)this.setData({priceLoading:false})}
