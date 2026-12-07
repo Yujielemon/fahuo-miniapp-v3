@@ -1655,6 +1655,17 @@ class Stage0MysqlIntegrationTest {
         };
         assertEquals("FAILED",logistics.sync(merchantId,wxBill.id(),actor,failedGateway,"payment-test").syncStatus());
         assertEquals(1,orders.getOrder(principal,next.orderNo()).shipment().tracks().size());
+        // Consumers can refresh only their own shipped WECHAT waybill; the same
+        // 60-second server-side cooldown is shared with merchant-side queries.
+        jdbc.update("INSERT INTO customer(merchant_id,wx_openid,display_name,status) VALUES(?,'payment-other-openid','其他客户',1)",merchantId);
+        long otherCustomerId=jdbc.queryForObject("SELECT id FROM customer WHERE merchant_id=? AND wx_openid='payment-other-openid'",Long.class,merchantId);
+        var otherCustomerPrincipal=new ConsumerPrincipal(otherCustomerId,merchantId,"其他客户");
+        var consumerLogistics=new com.jiejie.fahuo.app.service.ConsumerLogisticsService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()));
+        jdbc.update("UPDATE logistics_waybill SET sync_at=DATE_SUB(NOW(3),INTERVAL 2 MINUTE) WHERE id=?",wxBill.id());
+        assertEquals("SUCCESS",consumerLogistics.refresh(principal,next.orderNo(),trackGateway,"payment-test").syncStatus());
+        assertEquals(1,orders.getOrder(principal,next.orderNo()).shipment().tracks().size());
+        assertThrows(BusinessException.class,()->consumerLogistics.refresh(otherCustomerPrincipal,next.orderNo(),trackGateway,"payment-test"));
+        assertThrows(BusinessException.class,()->consumerLogistics.refresh(principal,next.orderNo(),trackGateway,"payment-test"));
         assertEquals(6L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         var restockLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
         var restockTm=new DataSourceTransactionManager(jdbc.getDataSource());
@@ -1736,6 +1747,10 @@ class Stage0MysqlIntegrationTest {
         assertEquals(7L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",Long.class,merchantId,warehouseId,skuId));
         assertThrows(BusinessException.class,()->aftersale.closeQuarantine(merchantId,returned.id(),reviewer));
         assertEquals(5,aftersale.events(merchantId,returned.id()).size());
+        var publicTimeline=aftersale.consumerEvents(principal,normal.orderNo(),returned.id());
+        assertEquals(java.util.List.of("SUBMIT","ACCEPT","RETURN_SENT","INSPECT","FINANCE_APPROVE"),
+                publicTimeline.stream().map(com.jiejie.fahuo.app.service.AdminAftersaleService.ConsumerEvent::action).toList());
+        assertThrows(BusinessException.class,()->aftersale.consumerEvents(otherCustomerPrincipal,normal.orderNo(),returned.id()));
         assertThrows(BusinessException.class,()->aftersale.events(otherMerchant,returned.id()));
         var isolated=aftersale.submit(principal,next.orderNo(),"整单隔离退货");
         aftersale.review(merchantId,isolated.id(),actor,true,"同意退货","测试退货指引");

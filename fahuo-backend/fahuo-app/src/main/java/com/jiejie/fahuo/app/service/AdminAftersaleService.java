@@ -23,6 +23,19 @@ public class AdminAftersaleService {
         Case c=jdbc.query(SELECT+" WHERE c.merchant_id=? AND o.order_no=? AND c.customer_id=? ORDER BY c.id DESC LIMIT 1",r->r.next()?map(r):null,p.merchantId(),no,p.customerId());
         return c==null?null:consumer(c);
     }
+    public List<ConsumerEvent> consumerEvents(ConsumerPrincipal p,String no,long caseId){
+        if(p==null)throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED","请先登录");
+        Integer owned=jdbc.queryForObject("""
+            SELECT COUNT(*) FROM aftersale_case c
+            JOIN sales_order o ON o.merchant_id=c.merchant_id AND o.id=c.order_id
+            WHERE c.merchant_id=? AND c.id=? AND c.customer_id=? AND o.customer_id=? AND o.order_no=?
+            """,Integer.class,p.merchantId(),caseId,p.customerId(),p.customerId(),no);
+        if(owned==null||owned!=1)missing();
+        return jdbc.query("""
+            SELECT actor_type,action,created_at FROM aftersale_event
+            WHERE merchant_id=? AND case_id=? ORDER BY id ASC LIMIT 100
+            """,(r,n)->new ConsumerEvent(r.getString(1),r.getString(2),r.getObject(3,LocalDateTime.class)),p.merchantId(),caseId);
+    }
     public ConsumerView submit(ConsumerPrincipal p,String no,String reason){
         String n=note(reason,255);long m=p.merchantId();
         return tx.execute(s->{
@@ -174,6 +187,8 @@ public class AdminAftersaleService {
     private record Task(long id,String status){}
     public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus){}
     public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus){}
+    // Public timeline deliberately omits staff/customer actor IDs and internal notes.
+    public record ConsumerEvent(String actorType,String action,LocalDateTime createdAt){}
     public record Event(String actorType,long actorId,String action,LocalDateTime createdAt){}
     public record Page(List<Case> items,long total){}
 }

@@ -818,13 +818,17 @@ public class ConsumerOrderService {
         ), principal.merchantId(), orderId);
 
         ShipmentView shipment=jdbc.query("""
-                SELECT t.carrier_code,t.tracking_no,t.shipped_at,CAST(l.track_json AS CHAR),l.track_at FROM shipping_task t
+                SELECT t.carrier_code,t.tracking_no,t.shipped_at,CAST(l.track_json AS CHAR),l.track_at,
+                       l.provider,l.sync_status,
+                       GREATEST(0,COALESCE(TIMESTAMPDIFF(SECOND,NOW(3),DATE_ADD(l.sync_at,INTERVAL 60 SECOND)),0)) AS refresh_remaining_seconds
+                FROM shipping_task t
                 LEFT JOIN logistics_waybill l ON l.merchant_id=t.merchant_id AND l.task_id=t.id AND l.status='ACTIVE'
                     AND l.carrier_code=t.carrier_code AND l.tracking_no=t.tracking_no
                 WHERE t.merchant_id=? AND t.order_id=? AND t.status='SHIPPED'
                 """,r->r.next()?new ShipmentView(
                     AdminShippingService.CARRIERS.getOrDefault(r.getString(1),r.getString(1)),
-                    r.getString(2),r.getObject(3,LocalDateTime.class),readTracks(r.getString(4)),r.getObject(5,LocalDateTime.class)):null,principal.merchantId(),orderId);
+                    r.getString(2),r.getObject(3,LocalDateTime.class),readTracks(r.getString(4)),r.getObject(5,LocalDateTime.class),
+                    r.getString(6),r.getString(7),r.getInt(8)):null,principal.merchantId(),orderId);
 
         return new OrderView(
                 order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
@@ -927,7 +931,8 @@ public class ConsumerOrderService {
         try{return objectMapper.readValue(data,new TypeReference<>(){});}catch(Exception e){throw new IllegalStateException("物流轨迹无法读取");}
     }
     public record ShipmentView(String carrierName,String trackingNo,LocalDateTime shippedAt,
-        List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt){}
+        List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
+        String provider,String syncStatus,int refreshRemainingSeconds){}
 
     public record OrderView(
             long orderId, String orderNo, String orderStatus, String paymentStatus,
