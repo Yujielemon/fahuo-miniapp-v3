@@ -2,7 +2,7 @@
   "description": "发货小程序 V3.0 消费者端",
   "compileType": "miniprogram",
   "libVersion": "3.8.8",
-  "appid": "touristappid",
+  "appid": "wx1a2522904deccc75",
   "projectname": "fahuo-miniapp-v3",
   "setting": {
     "urlCheck": true,
