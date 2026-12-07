@@ -37,6 +37,7 @@ const visitRatio = computed(() => report.value && report.value.shareCount
   ? (report.value.openCount / report.value.shareCount * 100).toFixed(1) + '%'
   : '—')
 const sourceLabel = (value: string) => value === 'LIVESTREAM' ? '直播活动' : '商品详情'
+const rowKey = (row: ShareRow) => row.productId + ':' + row.shareSource + ':' + row.shareChannel
 const channelLabel = (value: string) => ({
   FRIEND: '微信好友/群',
   TIMELINE: '朋友圈',
@@ -104,7 +105,7 @@ onMounted(() => { void load() })
 
     <el-card shadow="never">
       <template #header><strong>商品及渠道明细</strong></template>
-      <el-table v-loading="loading" :data="report?.rows || []" row-key="productId">
+      <el-table v-loading="loading" :data="report?.rows || []" :row-key="rowKey">
         <el-table-column prop="productName" label="商品名称" min-width="160" />
         <el-table-column prop="styleCode" label="款号" min-width="120" />
         <el-table-column label="分享来源" width="110">
