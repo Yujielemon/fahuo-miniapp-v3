@@ -1,7 +1,6 @@
 package com.jiejie.fahuo.app.wechat;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.common.exception.BusinessException;
@@ -17,6 +16,7 @@ import org.springframework.web.client.RestClientResponseException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 
 /**
@@ -116,7 +116,7 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
         WechatCodeSessionResponse response;
         try {
             response = parseWechatResponse(objectMapper, responseBody);
-        } catch (JsonProcessingException ex) {
+        } catch (IOException ex) {
             log.warn(
                     "WeChat code2Session response parse error: httpStatus={}, contentType={}, bodyBytes={}, exceptionType={}",
                     httpResponse.getStatusCode().value(),
@@ -175,7 +175,7 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
     }
 
     static WechatCodeSessionResponse parseWechatResponse(ObjectMapper mapper, byte[] responseBody)
-            throws JsonProcessingException {
+            throws IOException {
         if (responseBody == null || responseBody.length == 0) {
             return null;
         }
