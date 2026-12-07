@@ -209,3 +209,43 @@ test('not-found recovery permits explicit same-key retry, never auto-submits',as
  try{const p=page('/pages/checkout/index.js');await p.loadConfirmation();assert.equal(count,0);assert.equal(p.data.retryReady,true);await p.submitOrder();assert.equal(count,1);assert.equal(u.readPending(owner),null)}
  finally{wx.redirectTo=prev;storage.delete('fahuo_consumer_access_token')}
 })
+
+test('payment display relies on server, expired or unknown never enables payment',()=>{
+ const u=require(root+'/utils/payment-state')
+ const p={orderStatus:'PENDING_PAYMENT',paymentStatus:'UNPAID',paymentEnabled:true,canStartPayment:true,payableAmount:10}
+ assert.equal(u.view(p,899).canPay,true)
+ assert.equal(u.view(p,0).canPay,false)
+ assert.equal(u.view(p,0).label,'付款期限已到')
+ assert.equal(u.view({...p,canStartPayment:false},50).poll,true)
+ assert.equal(u.view({...p,paymentEnabled:false},50).canPay,false)
+ assert.equal(u.view({...p,orderStatus:'PAYMENT_REVIEW',paymentStatus:'PAID'},50).label,'付款待商家核实')
+ assert.equal(u.view({...p,orderStatus:'REFUNDED',paymentStatus:'PAID'},50).label,'已全额退款')
+ assert.equal(u.remaining(900,10000),890)
+ assert.equal(u.remaining(1,2000),0)
+ assert.equal(u.countdown(900),'15:00')
+ const params={orderNo:'ORDER-1',paymentReady:true,orderStatus:'PENDING_PAYMENT',paymentStatus:'UNPAID',timeStamp:'12345',nonceStr:'nonce',package:'prepay_id=test',signType:'RSA',paySign:'signature'}
+ assert.equal(u.validLaunch(params,'ORDER-1'),true)
+ assert.equal(u.validLaunch(params,'ORDER-2'),false)
+ assert.equal(u.validLaunch({...params,paymentStatus:'PAID'},'ORDER-1'),false)
+ assert.equal(u.validLaunch({...params,package:'invalid'},'ORDER-1'),false)
+})
+test('cashier success does not mark order paid; page refreshes server and stops timers on hide',async()=>{
+ storage.set('fahuo_consumer_access_token','payment-test-token')
+ const api=require(root+'/api/order')
+ const no='ORDER-1'
+ const pending={orderNo:no,orderStatus:'PENDING_PAYMENT',paymentStatus:'UNPAID',payableAmount:10,paidAmount:0,remainingSeconds:600,paymentEnabled:true,canStartPayment:true}
+ api.getOrder=()=>Promise.resolve(ok({...pending,items:[]}))
+ let checks=0
+ api.getPaymentStatus=()=>Promise.resolve(ok({...pending,canStartPayment:++checks<=2}))
+ let launches=0
+ api.startWechatPayment=()=>{launches++;return Promise.resolve(ok({...pending,paymentReady:true,timeStamp:'1234',nonceStr:'n',package:'prepay_id=test',signType:'RSA',paySign:'s'}))}
+ const prev=wx.requestPayment;wx.requestPayment=o=>o.success()
+ const p=page('/pages/order-detail/index.js');p.onLoad({orderNo:no});p._hidden=false
+ try{
+  await p.loadOrder();assert.equal(p.data.paymentView.canPay,true)
+  await p.payNow()
+  assert.equal(launches,1);assert.equal(p.data.order.paymentStatus,'UNPAID')
+  assert.equal(p.data.paymentView.canPay,false);assert.equal(p.data.paymentView.poll,true)
+  p.onHide();assert.equal(p._ticker,null);assert.equal(p._pollTimer,null)
+ }finally{p.onUnload();wx.requestPayment=prev;storage.delete('fahuo_consumer_access_token')}
+})

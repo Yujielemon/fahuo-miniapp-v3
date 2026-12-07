@@ -1298,6 +1298,23 @@ class Stage0MysqlIntegrationTest {
         paid.setPayer(payer);
         paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
 
+        // A missing or mismatched remote result must never enable a second payment.
+        var unverified=payments.getPaymentStatus(principal,order.orderNo());
+        assertFalse(unverified.canStartPayment());
+        assertTrue(unverified.remainingSeconds()>0&&unverified.remainingSeconds()<=900);
+        Transaction unpaid=new Transaction();
+        unpaid.setAppid("wx-payment-test");unpaid.setMchid("1900000001");
+        unpaid.setOutTradeNo("WRONG-TRADE");unpaid.setTradeState(Transaction.TradeStateEnum.CLOSED);
+        paymentRemote.set(unpaid);
+        assertFalse(payments.getPaymentStatus(principal,order.orderNo()).canStartPayment());
+        assertEquals("PREPAY",jdbc.queryForObject("SELECT status FROM payment_transaction WHERE out_trade_no=?",String.class,outTradeNo));
+        unpaid.setOutTradeNo(outTradeNo);unpaid.setTradeState(Transaction.TradeStateEnum.USERPAYING);
+        assertFalse(payments.getPaymentStatus(principal,order.orderNo()).canStartPayment());
+        unpaid.setTradeState(Transaction.TradeStateEnum.NOTPAY);
+        assertTrue(payments.getPaymentStatus(principal,order.orderNo()).canStartPayment());
+        jdbc.update("UPDATE payment_transaction SET status='CREATING' WHERE out_trade_no=?",outTradeNo);
+        assertFalse(payments.getPaymentStatus(principal,order.orderNo()).canStartPayment());
+        jdbc.update("UPDATE payment_transaction SET status='PREPAY' WHERE out_trade_no=?",outTradeNo);
         paymentRemote.set(paid);
         // A signed-query result with a mismatched amount cannot settle.
         amount.setTotal(9999);
@@ -1309,6 +1326,7 @@ class Stage0MysqlIntegrationTest {
         assertEquals("SUCCESS:PAID",payments.verifyExceptionPayment(merchantId,outTradeNo));
         payments.handleVerifiedNotification(paid);
         payments.handleVerifiedNotification(paid);
+        assertFalse(payments.getPaymentStatus(principal,order.orderNo()).canStartPayment());
 
         assertEquals("PAID", jdbc.queryForObject(
                 "SELECT order_status FROM sales_order WHERE id=?", String.class, order.orderId()));

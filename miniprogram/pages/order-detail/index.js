@@ -58,7 +58,7 @@ Page({
     this._hidden=false
     if(!this.data.paying){this._pollCount=0;this.loadOrder()}
   },
-  onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.stopTimers()},
+  onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.stopTimers();this._status=null;this.setData({paymentChecking:false,paymentView:null})},
   onUnload(){this.onHide();this._destroyed=true},
   stopTimers(){clearInterval(this._ticker);clearTimeout(this._pollTimer);this._ticker=null;this._pollTimer=null},
   onPullDownRefresh(){this.manualRefresh().finally(()=>wx.stopPullDownRefresh())},
@@ -120,7 +120,7 @@ Page({
     }catch(e){
       if(seq===this._seq&&!this._hidden){this._status=null;clearInterval(this._ticker);this.setData({paymentView:null,paymentError:e.message||'暂时无法核实支付结果',remainingText:'--:--'})}
     }finally{
-      if(!this._destroyed){this.setData({paymentChecking:false});if(!this._hidden)this.schedulePoll()}
+      if(!this._destroyed&&seq===this._seq){this.setData({paymentChecking:false});if(!this._hidden)this.schedulePoll()}
     }
   },
   async refreshPayment(){
@@ -154,7 +154,7 @@ Page({
     finally{
       if(!this._destroyed){
         this.setData({paying:false,paymentView:null})
-        if(!this._hidden&&token===getAccessToken()){this._pollCount=0;await this.loadOrder()}
+        if(!this._hidden){this._pollCount=0;await this.loadOrder()}
       }
     }
   },

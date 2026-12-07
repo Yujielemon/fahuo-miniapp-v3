@@ -8,6 +8,7 @@ function view(status,seconds){
  if(status.paymentStatus==='PAID')return {label:'付款已确认',message:'付款结果已由服务器确认。',canPay:false,poll:false}
  if(!pending)return {label:'订单状态待核实',message:'请刷新或联系商家。',canPay:false,poll:false}
  if(seconds<=0)return {label:'付款期限已到',message:'等待服务器核实支付和关单，请勿再次付款。',canPay:false,poll:true}
+ if(Number(status.payableAmount)<=0)return {label:'订单金额暂不可支付',message:'请联系商家核实订单金额。',canPay:false,poll:false}
  if(!status.paymentEnabled)return {label:'微信支付暂不可用',message:'商家尚未开启或已暂停支付，请稍后刷新。',canPay:false,poll:false}
  if(status.canStartPayment===true)return {label:'等待付款',message:'请核对金额后使用微信支付。',canPay:true,poll:false}
  return {label:'支付结果待核实',message:'正在核实原支付单，请勿重复付款。',canPay:false,poll:true}

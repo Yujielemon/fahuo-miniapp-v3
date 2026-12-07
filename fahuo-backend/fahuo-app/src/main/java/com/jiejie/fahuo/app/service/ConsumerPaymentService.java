@@ -107,7 +107,7 @@ public class ConsumerPaymentService {
         PreparedPayment prepared = inTransaction(() -> prepareStatusLookup(principal, orderNo));
         PaymentAttempt attempt=prepared.attempt();
         String notPayTrade=null;
-        if(wechat.isEnabled()&&attempt!=null&&("PREPAY".equals(attempt.status())||"UNKNOWN".equals(attempt.status()))){
+        if(wechat.isEnabled()&&attempt!=null&&("PREPAY".equals(attempt.status())||"UNKNOWN".equals(attempt.status())||("CREATING".equals(attempt.status())&&attempt.createdAt().isBefore(databaseNow().minusSeconds(30))))){
             try{
                 Transaction remote=wechat.query(attempt.outTradeNo());
                 if(matchesRemote(attempt.outTradeNo(),remote)){
@@ -250,7 +250,7 @@ public class ConsumerPaymentService {
                 if (orders.closeExpiredOrder(candidate.orderId())) closed++;
                 continue;
             }
-            if (!wechat.isEnabled()||"CREATING".equals(candidate.paymentState())) {
+            if (!wechat.isEnabled()) {
                 // Never release stock locally while an unverified remote payment may exist.
                 continue;
             }
@@ -376,7 +376,7 @@ public class ConsumerPaymentService {
                 return new PreparedPayment(orderNo, order.orderStatus(), order.paymentStatus(),
                         "请继续完成微信支付", latest, readPaymentParams(latest.payloadJson()), false, false);
             }
-            if ("UNKNOWN".equals(latest.status())
+            if ("UNKNOWN".equals(latest.status())||"PREPAY".equals(latest.status())
                     || ("CREATING".equals(latest.status())
                     && latest.createdAt().isBefore(databaseNow().minusSeconds(30)))) {
                 jdbc.update("""
@@ -448,7 +448,7 @@ public class ConsumerPaymentService {
         boolean enabled=wechat.isEnabled()&&wechat.newPaymentsEnabled();
         boolean payable="PENDING_PAYMENT".equals(order.orderStatus())&&"UNPAID".equals(order.paymentStatus())&&seconds>0&&order.payableAmount()!=null&&order.payableAmount().signum()>0;
         boolean safe=latest==null||"CLOSED".equals(latest.status())||"FAILED".equals(latest.status())
-            ||(("PREPAY".equals(latest.status())||"UNKNOWN".equals(latest.status()))&&latest.outTradeNo().equals(verifiedNotPay));
+            ||(("PREPAY".equals(latest.status())||"UNKNOWN".equals(latest.status())||("CREATING".equals(latest.status())&&latest.createdAt().isBefore(databaseNow().minusSeconds(30))))&&latest.outTradeNo().equals(verifiedNotPay));
         boolean canPay=enabled&&payable&&safe&&!hasOtherUnresolved(order,latest==null?0:latest.id());
         return new PaymentStatusView(
                 orderNo, order.orderStatus(), order.paymentStatus(),
@@ -460,11 +460,11 @@ public class ConsumerPaymentService {
     private ReconcileResult reconcile(PaymentAttempt attempt) {
         try {
             Transaction remote = wechat.query(attempt.outTradeNo());
+            if (!matchesRemote(attempt.outTradeNo(),remote)) return ReconcileResult.WAIT;
             if (isSuccess(remote)) {
                 settleSuccessfulTransaction(remote);
                 return ReconcileResult.PAID;
             }
-            if (!matchesRemote(attempt.outTradeNo(),remote)) return ReconcileResult.WAIT;
             switch (remote.getTradeState()) {
                 case NOTPAY -> {
                     try {
@@ -474,7 +474,7 @@ public class ConsumerPaymentService {
                     } catch (ServiceException exception) {
                         if (isOrderPaid(exception)) {
                             Transaction latest = wechat.query(attempt.outTradeNo());
-                            if (isSuccess(latest)) {
+                            if (matchesRemote(attempt.outTradeNo(),latest)&&isSuccess(latest)) {
                                 settleSuccessfulTransaction(latest);
                                 return ReconcileResult.PAID;
                             }
@@ -507,7 +507,7 @@ public class ConsumerPaymentService {
     private void reconcileAfterCloseRace(ExpiredCandidate candidate) {
         try {
             Transaction latest = wechat.query(candidate.outTradeNo());
-            if (isSuccess(latest)) settleSuccessfulTransaction(latest);
+            if (matchesRemote(candidate.outTradeNo(),latest)&&isSuccess(latest)) settleSuccessfulTransaction(latest);
         } catch (RuntimeException exception) {
             log.warn("微信关单并发后查单失败，订单号={}", candidate.orderNo());
         }
