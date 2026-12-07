@@ -11,6 +11,11 @@ import { useAuthStore } from '../../stores/auth'
 
 const auth = useAuthStore()
 const canManage = computed(() => auth.hasPermission('PRICE_LIVE_MANAGE'))
+const canShare = computed(() => auth.hasPermission('PRICE_READ'))
+const shareDialogVisible = ref(false)
+const shareLoading = ref(false)
+const shareLinks = ref<Array<{ productId: number; productName: string; skuId: number | null; skuCode: string; activityPrice: number; shareId: string; path: string }>>([])
+const shareActivityId = ref<number | null>(null)
 const loading = ref(false)
 const rows = ref<LivestreamActivity[]>([])
 const statusFilter = ref<number | undefined>()
@@ -42,6 +47,75 @@ async function load(): Promise<void> {
     ElMessage.error(errorText(error))
   } finally {
     loading.value = false
+  }
+}
+
+function createShareId(): string {
+  return Date.now().toString(36) + Math.random().toString(36).slice(2, 14) + Math.random().toString(36).slice(2, 14)
+}
+
+async function openShareLinks(row: LivestreamActivity): Promise<void> {
+  if (row.status !== 1) {
+    ElMessage.warning('请先启用直播活动，再生成直播商品链接')
+    return
+  }
+  shareLoading.value = true
+  try {
+    const detail = await schemeEPriceApi.getLivestreamActivity(row.id)
+    shareActivityId.value = row.id
+    shareLinks.value = detail.items.map(item => {
+      const shareId = createShareId()
+      const params = [
+        'id=' + encodeURIComponent(String(item.productId)),
+        ...(item.skuId ? ['skuId=' + encodeURIComponent(String(item.skuId))] : []),
+        'livestreamActivityId=' + encodeURIComponent(String(row.id)),
+        'shareId=' + encodeURIComponent(shareId),
+        'shareSource=LIVESTREAM',
+        'shareChannel=LIVE_ROOM',
+      ]
+      return {
+        productId: item.productId,
+        productName: item.productName || '商品 #' + item.productId,
+        skuId: item.skuId,
+        skuCode: item.skuCode || '',
+        activityPrice: item.activityPrice,
+        shareId,
+        path: 'pages/product/index?' + params.join('&'),
+      }
+    })
+    if (!shareLinks.value.length) {
+      ElMessage.warning('该活动没有可分享的商品')
+      return
+    }
+    shareDialogVisible.value = true
+  } catch (error) {
+    ElMessage.error(errorText(error))
+  } finally {
+    shareLoading.value = false
+  }
+}
+
+async function copyShareLink(link: (typeof shareLinks.value)[number]): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(link.path)
+  } catch {
+    ElMessage.error('浏览器未允许剪贴板访问，请在安全环境下重试')
+    return
+  }
+  try {
+    await schemeEPriceApi.recordShareEvent({
+      eventId: createShareId(),
+      shareId: link.shareId,
+      eventType: 'SHARE_INITIATED',
+      shareSource: 'LIVESTREAM',
+      shareChannel: 'LIVE_ROOM',
+      productId: link.productId,
+      skuId: link.skuId,
+      livestreamActivityId: shareActivityId.value,
+    })
+    ElMessage.success('直播商品小程序路径已复制')
+  } catch {
+    ElMessage.warning('路径已复制，但分享统计暂未记录')
   }
 }
 
@@ -200,10 +274,11 @@ onMounted(() => { void load() })
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column v-if="canManage" label="操作" width="170" fixed="right">
+        <el-table-column v-if="canManage || canShare" label="操作" width="260" fixed="right">
           <template #default="{ row }">
-            <el-button v-if="row.status === 0" link type="primary" @click="openEdit(row)">编辑</el-button>
-            <el-button link :type="row.status === 1 ? 'warning' : 'success'" @click="toggleStatus(row)">
+            <el-button link type="primary" :loading="shareLoading" @click="openShareLinks(row)">小程序链接</el-button>
+            <el-button v-if="canManage && row.status === 0" link type="primary" @click="openEdit(row)">编辑</el-button>
+            <el-button v-if="canManage" link :type="row.status === 1 ? 'warning' : 'success'" @click="toggleStatus(row)">
               {{ row.status === 1 ? '停用' : '启用' }}
             </el-button>
           </template>
@@ -270,6 +345,32 @@ onMounted(() => { void load() })
         <el-button type="primary" :loading="saving" @click="save">保存草稿</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="shareDialogVisible" title="直播商品小程序路径" width="820px">
+      <el-alert
+        title="将路径复制到微信直播间商品链接配置。接收方打开后会重新校验商品、规格、客户身份和当前活动有效期，不会沿用复制时的价格。"
+        type="info"
+        :closable="false"
+        show-icon
+      />
+      <el-table :data="shareLinks" row-key="shareId" size="small" style="margin-top: 14px">
+        <el-table-column prop="productName" label="商品" min-width="150" />
+        <el-table-column prop="productId" label="商品ID" width="90" />
+        <el-table-column label="规格" min-width="110">
+          <template #default="{ row }">{{ row.skuCode || '整款商品' }}</template>
+        </el-table-column>
+        <el-table-column label="活动价" width="100">
+          <template #default="{ row }">¥{{ Number(row.activityPrice).toFixed(2) }}</template>
+        </el-table-column>
+        <el-table-column label="小程序页面路径" min-width="240">
+          <template #default="{ row }"><span class="share-path">{{ row.path }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="90" fixed="right">
+          <template #default="{ row }"><el-button link type="primary" @click="copyShareLink(row)">复制路径</el-button></template>
+        </el-table-column>
+      </el-table>
+      <template #footer><el-button @click="shareDialogVisible = false">关闭</el-button></template>
+    </el-dialog>
   </div>
 </template>
 
@@ -280,4 +381,5 @@ onMounted(() => { void load() })
 .page-heading p, .field-tip { margin: 0; color: #8b97a8; font-size: 12px; }
 .items-heading { margin: 12px 0; }
 .field-tip { margin-top: 8px; }
+.share-path { display: block; overflow-wrap: anywhere; color: #596579; font-size: 12px; line-height: 1.5; }
 </style>

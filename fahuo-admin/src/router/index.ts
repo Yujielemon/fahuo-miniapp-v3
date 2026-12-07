@@ -74,6 +74,12 @@ const router = createRouter({
           meta: { title: '直播活动价格', permission: 'PRICE_READ' },
         },
         {
+          path: 'share-analytics',
+          name: 'share-analytics',
+          component: () => import('../views/share-analytics/index.vue'),
+          meta: { title: '商品分享统计', permission: 'PRODUCT_SHARE_READ' },
+        },
+        {
           path: 'price-quote',
           name: 'price-quote',
           component: () => import('../views/price-quote/index.vue'),

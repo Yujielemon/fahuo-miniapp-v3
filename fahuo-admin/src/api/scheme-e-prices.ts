@@ -172,6 +172,23 @@ export const schemeEPriceApi = {
     unwrap(response)
   },
 
+  async recordShareEvent(payload: {
+    eventId: string
+    shareId: string
+    eventType: 'SHARE_INITIATED' | 'PRODUCT_OPEN'
+    shareSource: 'PRODUCT_DETAIL' | 'LIVESTREAM'
+    shareChannel: 'FRIEND' | 'TIMELINE' | 'LIVE_ROOM'
+    productId: number
+    skuId: number | null
+    livestreamActivityId: number | null
+  }): Promise<{ inserted: boolean; eventType: string }> {
+    const response = await http.post<ApiResponse<{ inserted: boolean; eventType: string }>>(
+      '/v1/share-events',
+      payload
+    )
+    return unwrap(response)
+  },
+
   async quote(payload: {
     skuId: number
     customerId?: number
