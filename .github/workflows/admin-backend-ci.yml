@@ -8,6 +8,7 @@ on:
       - feature/local-image-storage
       - feature/stage0-integration
       - feature/stage1-price-center
+      - feature/fix-miniprogram-bottom-nav
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
