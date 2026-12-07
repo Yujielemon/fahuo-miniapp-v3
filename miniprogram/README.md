@@ -7,7 +7,7 @@
 2. config/env.js 当前测试 API 根地址为 `https://test-api.jiejie.website:30001/api/v1`。
 3. project.config.json 使用当前小程序正式 AppID：`wx1a2522904deccc75`；微信公众平台已配置 request、uploadFile、downloadFile 合法域名 `https://test-api.jiejie.website:30001`。
 4. 当前配置仅用于测试环境；正式发布前需切换生产 API 域名并重新验收。
-4. 编译并测试11个页面，不使用生产凭证进行开发。
+5. 编译并测试11个页面，不使用生产凭证进行开发。
 
 ## UI 规范（7.1）
 公共样式 app.wxss 导入 styles/foundation.wxss，采用静态 WXSS 色值，页面布局仍保留各自文件。详见 ../docs/28-阶段7.1小程序视觉规范.md。仅调整视觉与可读性，不改变 API、WXML 数据绑定、支付、价格、库存、售后判断。首页订单入口已接入真实订单列表；物流和售后详情页见阶段7.8。
