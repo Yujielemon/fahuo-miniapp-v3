@@ -5,11 +5,13 @@ import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import jakarta.validation.constraints.Min;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
 @RestController
+@Validated
 @RequestMapping("/api/v1/consumer/orders/{no}/aftersale")
 public class ConsumerAftersaleController {
     private final AdminAftersaleService service;

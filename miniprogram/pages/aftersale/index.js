@@ -9,7 +9,7 @@ Page({
   returnCodes:RETURN_CODES,returnNames:RETURN_NAMES,returnIndex:0,returnTracking:'',refreshing:false},
  onLoad(o){this.orderNo=o.orderNo||''},
  onShow(){this._hidden=false;return this.load(false)},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.setData({busy:false})},
  onUnload(){this.onHide()},
  onPullDownRefresh(){this.load(false).finally(()=>wx.stopPullDownRefresh())},
  async load(silent){

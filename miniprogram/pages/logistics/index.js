@@ -6,7 +6,8 @@ Page({
  data:{loading:true,error:'',order:null,shipment:null,tracks:[],refreshing:false,refreshError:'',cooldown:0,providerText:'',syncText:''},
  onLoad(o){this.orderNo=o.orderNo||''},
  onShow(){this._hidden=false;return this.load(false)},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.stopCountdown()},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._refreshSeq=(this._refreshSeq||0)+1;this.stopCountdown();this.setData({refreshing:false})},
+ onPullDownRefresh(){this.load(false).finally(()=>wx.stopPullDownRefresh())},
  onUnload(){this.onHide()},
  stopCountdown(){clearInterval(this._cooldownTimer);this._cooldownTimer=null},
  startCountdown(value){
@@ -33,23 +34,24 @@ Page({
   if(this.data.refreshing||this.data.loading||this.data.cooldown>0||this._hidden)return
   if(!this.data.shipment||this.data.shipment.provider!=='WECHAT')return
   if(!this._token||this._token!==getAccessToken()){await this.load(false);return}
-  const token=this._token
+  const token=this._token,refreshSeq=(this._refreshSeq||0)+1;this._refreshSeq=refreshSeq
   this.setData({refreshing:true,refreshError:''})
   try{
    const result=payload(await refreshShipment(this.orderNo))
-   if(this._hidden||token!==getAccessToken())return
+   if(this._hidden||refreshSeq!==this._refreshSeq||token!==getAccessToken())return
    if(result.syncStatus!=='SUCCESS'){
     await this.load(true)
     throw Error(result.syncStatus==='SUPERSEDED'?'物流查询已被更新，请刷新页面':'物流平台暂未返回有效轨迹，请稍后重试')
    }
    await this.load(true)
-   if(!this._hidden)wx.showToast({title:'物流信息已更新',icon:'success'})
+   if(this._hidden||refreshSeq!==this._refreshSeq)return
+   wx.showToast({title:'物流信息已更新',icon:'success'})
   }catch(e){
-   if(!this._hidden&&token===getAccessToken()){
+   if(!this._hidden&&refreshSeq===this._refreshSeq&&token===getAccessToken()){
     if(e.code==='LOGISTICS_SYNC_LIMIT')await this.load(true)
     this.setData({refreshError:e.message||'物流查询失败，请稍后重试'})
    }
-  }finally{if(!this._hidden)this.setData({refreshing:false})}
+  }finally{if(!this._hidden&&refreshSeq===this._refreshSeq)this.setData({refreshing:false})}
  },
  copyTracking(){if(this.data.shipment?.trackingNo)wx.setClipboardData({data:this.data.shipment.trackingNo})},
  retryLoad(){return this.load(false)},

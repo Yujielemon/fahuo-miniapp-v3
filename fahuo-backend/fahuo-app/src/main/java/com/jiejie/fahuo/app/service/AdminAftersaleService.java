@@ -28,6 +28,8 @@ public class AdminAftersaleService {
         Integer owned=jdbc.queryForObject("""
             SELECT COUNT(*) FROM aftersale_case c
             JOIN sales_order o ON o.merchant_id=c.merchant_id AND o.id=c.order_id
+            JOIN customer cu ON cu.merchant_id=c.merchant_id AND cu.id=c.customer_id AND cu.status=1
+            JOIN sys_merchant m ON m.id=c.merchant_id AND m.status=1
             WHERE c.merchant_id=? AND c.id=? AND c.customer_id=? AND o.customer_id=? AND o.order_no=?
             """,Integer.class,p.merchantId(),caseId,p.customerId(),p.customerId(),no);
         if(owned==null||owned!=1)missing();
