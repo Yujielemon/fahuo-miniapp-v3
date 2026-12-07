@@ -27,7 +27,7 @@ function getOrder(orderNo) {
 function startWechatPayment(orderNo) {
   return request({
     url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/payments/wechat',
-    method: 'POST'
+    method: 'POST', skipAuthRefresh: true
   })
 }
 

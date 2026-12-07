@@ -1,4 +1,7 @@
 const { getOrder, startWechatPayment, getPaymentStatus, aftersale } = require('../../api/order')
+const {getAccessToken}=require('../../utils/request')
+const {payload}=require('../../utils/catalog')
+const {view,remaining,countdown,validLaunch}=require('../../utils/payment-state')
 
 const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
@@ -37,6 +40,7 @@ Page({
     order: null,
     statusLabel: '',
     paying: false,
+    paymentChecking:false,paymentView:null,remainingText:'--:--',paymentNotice:'',paymentError:'',
     aftersaleCase: null,
     aftersaleError: '',
     aftersaleBusy: false,
@@ -51,115 +55,117 @@ Page({
   },
 
   onShow() {
-    this.loadOrder()
+    this._hidden=false
+    if(!this.data.paying){this._pollCount=0;this.loadOrder()}
   },
-
-  onPullDownRefresh() {
-    this.loadOrder().finally(() => wx.stopPullDownRefresh())
+  onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.stopTimers()},
+  onUnload(){this.onHide();this._destroyed=true},
+  stopTimers(){clearInterval(this._ticker);clearTimeout(this._pollTimer);this._ticker=null;this._pollTimer=null},
+  onPullDownRefresh(){this.manualRefresh().finally(()=>wx.stopPullDownRefresh())},
+  manualRefresh(){
+    if(this.data.paying||this.data.paymentChecking||this.data.loading)return Promise.resolve()
+    this._pollCount=0;return this.loadOrder()
   },
-
-  async loadOrder() {
-    if (!this.orderNo) {
-      this.setData({ loading: false, error: '缺少订单编号' })
-      return
+  async loadOrder(){
+    if(this.data.paying||this._destroyed)return
+    const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
+    this.stopTimers();this._status=null
+    this.setData({loading:true,error:'',order:null,paymentView:null,paymentError:'',remainingText:'--:--',aftersaleCase:null,aftersaleLoaded:false})
+    if(!this.orderNo||!token){this.setData({loading:false,error:!token?'请先微信登录':'缺少订单编号'});return}
+    try{
+      const order=payload(await getOrder(this.orderNo))
+      if(seq!==this._seq||this._hidden)return
+      if(token!==getAccessToken()||order.orderNo!==this.orderNo)throw Error('登录状态或订单已变化，请刷新')
+      const shipment=order.shipment
+      if(shipment&&Array.isArray(shipment.tracks))shipment.tracks=shipment.tracks.map((t,i)=>({...t,key:i,displayTime:new Date(t.time*1000+8*3600000).toISOString().slice(0,19).replace('T',' ')}))
+      this._token=token
+      this.setData({order,statusLabel:STATUS_LABELS[order.orderStatus]||order.orderStatus,loading:false})
+      if(order.orderStatus==='PENDING_PAYMENT')await this.checkPayment()
+      if(seq===this._seq&&!this._hidden&&this.data.order?.paymentStatus==='PAID')await this.loadAftersale()
+    }catch(e){if(seq===this._seq)this.setData({loading:false,order:null,error:e.message||'读取订单失败'})}
+  },
+  applyStatus(status,elapsed){
+    if(!status||status.orderNo!==this.orderNo||!Number.isFinite(Number(status.remainingSeconds)))throw Error('支付状态响应不匹配')
+    this._status=status;this._clockStart=Date.now();this._seconds=remaining(status.remainingSeconds,elapsed)
+    const order={...this.data.order,orderStatus:status.orderStatus,paymentStatus:status.paymentStatus,paidAmount:status.paidAmount}
+    this.setData({order,statusLabel:STATUS_LABELS[order.orderStatus]||order.orderStatus,paymentError:''})
+    this.tick()
+    clearInterval(this._ticker)
+    if(order.orderStatus==='PENDING_PAYMENT'&&this._seconds>0)this._ticker=setInterval(()=>this.tick(),1000)
+  },
+  tick(){
+    if(!this._status||this._hidden)return
+    const elapsed=Date.now()-this._clockStart
+    const seconds=elapsed<0?0:remaining(this._seconds,elapsed)
+    const v=view(this._status,seconds)
+    this.setData({paymentView:v,remainingText:countdown(seconds)})
+    if(seconds===0){clearInterval(this._ticker);this._ticker=null;this.schedulePoll()}
+  },
+  schedulePoll(){
+    clearTimeout(this._pollTimer);this._pollTimer=null
+    if(this._hidden||this._destroyed||this.data.paying||this.data.paymentChecking||this._pollCount>=5||!this.data.paymentView?.poll)return
+    this._pollTimer=setTimeout(()=>{this._pollCount++;this.checkPayment()},5000)
+  },
+  async checkPayment(){
+    if(this.data.paymentChecking||this._hidden||this._destroyed)return
+    clearTimeout(this._pollTimer);this._pollTimer=null
+    const seq=this._seq,token=getAccessToken(),started=Date.now()
+    this.setData({paymentChecking:true,paymentView:null,paymentError:''})
+    try{
+      const status=payload(await getPaymentStatus(this.orderNo))
+      if(seq!==this._seq||this._hidden)return
+      if(!token||token!==this._token||token!==getAccessToken())throw Error('登录状态已变化，请刷新订单')
+      this.applyStatus(status,Math.max(0,Date.now()-started))
+      return status
+    }catch(e){
+      if(seq===this._seq&&!this._hidden){this._status=null;clearInterval(this._ticker);this.setData({paymentView:null,paymentError:e.message||'暂时无法核实支付结果',remainingText:'--:--'})}
+    }finally{
+      if(!this._destroyed){this.setData({paymentChecking:false});if(!this._hidden)this.schedulePoll()}
     }
-    this.setData({ loading: true, error: '' })
-    try {
-      const response = await getOrder(this.orderNo)
-      if (!response || response.code !== 'SUCCESS' || !response.data) {
-        throw new Error((response && response.message) || '读取订单失败')
-      }
-      const shipment = response.data.shipment
-      if (shipment && Array.isArray(shipment.tracks)) {
-        shipment.tracks = shipment.tracks.map((track, index) => ({
-          ...track, key: index, displayTime: new Date(track.time * 1000 + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' ')
-        }))
-      }
-      this.setData({
-        order: response.data,
-        statusLabel: STATUS_LABELS[response.data.orderStatus] || response.data.orderStatus,
-        loading: false
-      })
-      await this.loadAftersale()
-    } catch (error) {
-      this.setData({ loading: false, error: error.message || '读取订单失败' })
-    }
   },
-
-  async refreshPaymentStatus() {
-    const response = await getPaymentStatus(this.orderNo)
-    if (!response || response.code !== 'SUCCESS' || !response.data) {
-      throw new Error((response && response.message) || '支付状态读取失败')
-    }
-    return response.data
+  async refreshPayment(){
+    if(this.data.paying||this.data.paymentChecking)return
+    this._pollCount=0
+    await this.loadOrder()
   },
-
-  async payNow() {
-    if (this.data.paying || !this.orderNo) return
-    this.setData({ paying: true, error: '' })
-    let cancelled = false
-    try {
-      const response = await startWechatPayment(this.orderNo)
-      if (!response || response.code !== 'SUCCESS' || !response.data) {
-        throw new Error((response && response.message) || '发起微信支付失败')
-      }
-
-      const payment = response.data
-      if (!payment.paymentReady) {
-        const status = await this.refreshPaymentStatus()
-        await this.loadOrder()
-        if (status.paymentStatus === 'PAID') {
-          wx.showToast({ title: '订单已付款', icon: 'success' })
-        } else {
-          wx.showToast({
-            title: payment.message || '支付状态正在核实，请稍后刷新',
-            icon: 'none'
-          })
-        }
+  async payNow(){
+    if(this.data.paying||this.data.paymentChecking||this.data.loading||!this.data.paymentView?.canPay||this._hidden)return
+    if(!this._token||this._token!==getAccessToken()){await this.loadOrder();return}
+    this.stopTimers()
+    const token=this._token
+    this.setData({paying:true,paymentNotice:'',paymentError:''})
+    try{
+      // Fresh server check before the launch; the server repeats this gate.
+      const status=await this.checkPayment()
+      if(!status||!this.data.paymentView?.canPay||this._hidden||token!==getAccessToken())return
+      const payment=payload(await startWechatPayment(this.orderNo))
+      if(this._hidden||token!==getAccessToken())return
+      if(!validLaunch(payment,this.orderNo)){
+        this.setData({paymentNotice:'未调起收银台，请核实订单状态。'})
         return
       }
-
-      try {
+      try{
         await requestWechatPayment(payment)
-      } catch (paymentError) {
-        cancelled = !!(paymentError && /cancel/i.test(paymentError.errMsg || ''))
+        this.setData({paymentNotice:'微信收银台已返回，正在核实付款结果。'})
+      }catch(e){
+        this.setData({paymentNotice:/cancel/i.test(e?.errMsg||'')?'已退出微信收银台，订单保留，正在核实付款状态。':'收银台未确认付款结果，请先核实订单。'})
       }
-
-      // requestPayment success/fail is only a client-side signal.
-      // Always ask the backend to reconcile with WeChat Pay.
-      const status = await this.refreshPaymentStatus()
-      await this.loadOrder()
-
-      if (status.orderStatus === 'PAID' && status.paymentStatus === 'PAID') {
-        wx.showToast({ title: '付款成功', icon: 'success' })
-      } else if (status.orderStatus === 'PAYMENT_REVIEW') {
-        wx.showToast({ title: '已收到付款，订单待商家核实', icon: 'none' })
-      } else if (status.orderStatus === 'CLOSED') {
-        wx.showToast({ title: '订单已关闭', icon: 'none' })
-      } else if (cancelled) {
-        wx.showToast({ title: '已取消支付', icon: 'none' })
-      } else {
-        wx.showToast({ title: '支付结果正在确认，请勿重复付款', icon: 'none' })
+    }catch(e){this.setData({paymentNotice:'支付请求结果未确认，请先核实订单状态。'})}
+    finally{
+      if(!this._destroyed){
+        this.setData({paying:false,paymentView:null})
+        if(!this._hidden&&token===getAccessToken()){this._pollCount=0;await this.loadOrder()}
       }
-    } catch (error) {
-      this.setData({ error: error.message || '支付请求失败，请稍后重试' })
-      wx.showToast({ title: error.message || '支付请求失败', icon: 'none' })
-      try {
-        await this.refreshPaymentStatus()
-        await this.loadOrder()
-      } catch (ignored) {
-        // The order page remains refreshable when the network is unavailable.
-      }
-    } finally {
-      this.setData({ paying: false })
     }
   },
 
   async loadAftersale() {
+    const seq=this._seq,token=getAccessToken()
     this.setData({ aftersaleLoaded: false, aftersaleError: '' })
     try {
       const r = await aftersale(this.orderNo)
       if (!r || r.code !== 'SUCCESS') throw new Error((r && r.message) || '售后读取失败')
+      if(seq!==this._seq||this._hidden||token!==getAccessToken())return
       const c = r.data || null
       if (c) {
         c.statusLabel = CASE_LABELS[c.status] || c.status
@@ -167,7 +173,7 @@ Page({
       }
       this.setData({ aftersaleCase: c, aftersaleLoaded: true })
     } catch (e) {
-      this.setData({ aftersaleCase: null, aftersaleError: e.message || '售后读取失败' })
+      if(seq===this._seq&&!this._hidden)this.setData({ aftersaleCase: null, aftersaleError: e.message || '售后读取失败' })
     }
   },
 
@@ -212,6 +218,9 @@ Page({
     if (shipment && shipment.trackingNo) wx.setClipboardData({ data: shipment.trackingNo })
   },
 
+  copyOrderNo(){if(this.data.order?.orderNo)wx.setClipboardData({data:this.data.order.orderNo})},
+  goLogin(){wx.navigateTo({url:'/pages/account/index'})},
+  goHome(){wx.reLaunch({url:'/pages/index/index'})},
   goCart() {
     wx.redirectTo({ url: '/pages/cart/index' })
   }
