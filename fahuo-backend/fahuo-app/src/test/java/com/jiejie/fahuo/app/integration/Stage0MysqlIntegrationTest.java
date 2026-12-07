@@ -1065,6 +1065,23 @@ class Stage0MysqlIntegrationTest {
         assertEquals("PRODUCT_BASE", order.items().get(0).priceSource());
         assertEquals("文一西路100号", order.addressSnapshot().get("detailAddress"));
         assertEquals(order.createdAt().plusMinutes(15), order.paymentDeadlineAt());
+        var orderPage=orders.listOrders(principal,"UNPAID",null,15);
+        assertEquals(1,orderPage.items().size());
+        assertEquals(order.orderNo(),orderPage.items().get(0).orderNo());
+        assertEquals("订单测试商品",orderPage.items().get(0).productName());
+        assertEquals(2L,orderPage.items().get(0).totalQuantity());
+        assertFalse(orderPage.items().get(0).deadlineElapsed());
+        assertEquals(1L,orders.orderSummary(principal).counts().get("UNPAID"));
+        assertTrue(orders.listOrders(principal,"SHIPPED",null,15).items().isEmpty());
+        assertTrue(orders.listOrders(principal,"ALL",order.orderId(),15).items().isEmpty());
+        assertThrows(BusinessException.class,()->orders.listOrders(principal,"INVALID",null,15));
+        assertThrows(BusinessException.class,()->orders.listOrders(principal,"ALL",null,21));
+        jdbc.update("INSERT INTO customer(merchant_id,wx_openid,display_name,status) VALUES(?,'order-other-openid','其他客户',1)",merchantId);
+        long otherCustomer=jdbc.queryForObject("SELECT id FROM customer WHERE merchant_id=? AND wx_openid='order-other-openid'",Long.class,merchantId);
+        var otherPrincipal=new ConsumerPrincipal(otherCustomer,merchantId,"其他客户");
+        assertTrue(orders.listOrders(otherPrincipal,"ALL",null,15).items().isEmpty());
+        assertEquals(0L,orders.orderSummary(otherPrincipal).counts().get("ALL"));
+        assertThrows(BusinessException.class,()->orders.getOrder(otherPrincipal,order.orderNo()));
 
         assertEquals(2L, jdbc.queryForObject(
                 "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
@@ -1106,6 +1123,7 @@ class Stage0MysqlIntegrationTest {
                     payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 SECOND)
                 WHERE merchant_id=? AND id=?
                 """, merchantId, order.orderId());
+        assertTrue(orders.listOrders(principal,"UNPAID",null,15).items().get(0).deadlineElapsed());
         // A locally unresolved older payment must prevent any stock release.
         String staleNo="90000000000000000000000000000001";
         jdbc.update("""
@@ -1124,6 +1142,9 @@ class Stage0MysqlIntegrationTest {
         assertEquals(Integer.valueOf(1), firstExpiryBatch);
         assertEquals(Integer.valueOf(0), secondExpiryBatch);
         assertEquals("CLOSED", orders.getOrder(principal, order.orderNo()).orderStatus());
+        assertEquals(1L,orders.orderSummary(principal).counts().get("CLOSED"));
+        assertEquals(0L,orders.orderSummary(principal).counts().get("UNPAID"));
+        assertEquals(order.orderNo(),orders.listOrders(principal,"CLOSED",null,15).items().get(0).orderNo());
         assertEquals(0L, jdbc.queryForObject(
                 "SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
                 Long.class, merchantId, warehouseId, skuId));

@@ -4,6 +4,7 @@ const ACCESS_TOKEN_KEY = 'fahuo_consumer_access_token'
 const REFRESH_TOKEN_KEY = 'fahuo_consumer_refresh_token'
 
 let refreshPromise = null
+let sessionEpoch = 0
 
 function getAccessToken() {
   return wx.getStorageSync(ACCESS_TOKEN_KEY) || ''
@@ -13,7 +14,7 @@ function getRefreshToken() {
   return wx.getStorageSync(REFRESH_TOKEN_KEY) || ''
 }
 
-function storeAuthSession(session) {
+function writeAuthSession(session) {
   if (!session || !session.accessToken || !session.refreshToken) {
     throw new Error('服务器未返回完整登录凭证')
   }
@@ -21,7 +22,15 @@ function storeAuthSession(session) {
   wx.setStorageSync(REFRESH_TOKEN_KEY, session.refreshToken)
 }
 
+function storeAuthSession(session) {
+  writeAuthSession(session)
+  sessionEpoch++
+  refreshPromise = null
+}
+
 function clearAuthSession() {
+  sessionEpoch++
+  refreshPromise = null
   wx.removeStorageSync(ACCESS_TOKEN_KEY)
   wx.removeStorageSync(REFRESH_TOKEN_KEY)
 }
@@ -74,7 +83,8 @@ function refreshSession() {
     return Promise.reject(new Error('登录状态已失效，请重新登录'))
   }
 
-  refreshPromise = sendRequest({
+  const epoch = sessionEpoch
+  const pending = sendRequest({
     url: '/auth/wechat/refresh',
     method: 'POST',
     data: { refreshToken },
@@ -83,28 +93,34 @@ function refreshSession() {
     if (response.code !== 'SUCCESS' || !response.data) {
       throw new Error(response.message || '登录状态已失效，请重新登录')
     }
-    storeAuthSession(response.data)
+    if (epoch !== sessionEpoch || refreshToken !== getRefreshToken()) throw new Error('登录状态已变化')
+    writeAuthSession(response.data)
     return response
   }).finally(() => {
-    refreshPromise = null
+    if (refreshPromise === pending) refreshPromise = null
   })
-
-  return refreshPromise
+  refreshPromise = pending
+  return pending
 }
 
 function request(options) {
   const settings = options || {}
+  const epoch = sessionEpoch
   return sendRequest(settings).catch((error) => {
     const isWechatAuthEndpoint = String(settings.url || '').startsWith('/auth/wechat/')
     if (error.statusCode !== 401 || settings.skipAuthRefresh || isWechatAuthEndpoint) {
       throw error
     }
 
+    if (epoch !== sessionEpoch) throw error
     return refreshSession()
-      .then(() => sendRequest(settings))
-      .catch((refreshError) => {
-        clearAuthSession()
+      .catch(() => {
+        if (epoch === sessionEpoch) clearAuthSession()
         throw error
+      })
+      .then(() => {
+        if (epoch !== sessionEpoch) throw new Error('登录状态已变化')
+        return sendRequest(settings)
       })
   })
 }

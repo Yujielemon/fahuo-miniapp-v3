@@ -36,9 +36,9 @@ Page({
  },
  async doLogout(){
   if(this.data.busy)return
-  this._seq=(this._seq||0)+1;const refresh=getRefreshToken();clearAuthSession()
+  this._seq=(this._seq||0)+1;const refresh=getRefreshToken(),access=getAccessToken();clearAuthSession()
   this.setData({busy:true,loggedIn:false,profile:null,counts:summary(null),error:'',summaryError:''})
-  try{if(refresh)await logoutWechatSession(refresh)}catch(_){}
+  try{if(refresh&&access)await logoutWechatSession(refresh,access)}catch(_){}
   finally{this.setData({busy:false});wx.showToast({title:'已退出本机登录',icon:'success'})}
  },
  goOrders(e){wx.navigateTo({url:'/pages/orders/index?filter='+filter(e?.currentTarget?.dataset?.filter)})},

@@ -20,11 +20,12 @@ function refreshWechatSession(refreshToken) {
   })
 }
 
-function logoutWechatSession(refreshToken) {
+function logoutWechatSession(refreshToken, accessToken) {
   return request({
     url: '/auth/wechat/logout',
     method: 'POST',
     data: { refreshToken },
+    ...(accessToken ? {skipAuthHeader:true,header:{Authorization:'Bearer '+accessToken}} : {}),
     skipAuthRefresh: true
   })
 }

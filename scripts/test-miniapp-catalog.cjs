@@ -249,3 +249,38 @@ test('cashier success does not mark order paid; page refreshes server and stops 
   p.onHide();assert.equal(p._ticker,null);assert.equal(p._pollTimer,null)
  }finally{p.onUnload();wx.requestPayment=prev;storage.delete('fahuo_consumer_access_token')}
 })
+
+test('order list labels elapsed unpaid orders without inventing a closed state',()=>{
+ const u=require(root+'/utils/order-list')
+ const row={cursor:'11',orderNo:'ORDER-1',category:'UNPAID',orderStatus:'PENDING_PAYMENT',deadlineElapsed:true,payableAmount:20,paidAmount:0}
+ assert.equal(u.decorate(row).statusLabel,'付款时限已到，待核实')
+ assert.equal(u.merge([u.decorate(row)],[row]).length,1)
+ assert.equal(u.filter('bad'),'ALL')
+ assert.equal(u.summary({UNPAID:0}).find(x=>x.key==='UNPAID').count,0)
+ assert.equal(u.summary(null).find(x=>x.key==='UNPAID').count,null)
+})
+test('order page invalidates older filters and paginates with exact cursor',async()=>{
+ storage.set('fahuo_consumer_access_token','orders-test-token')
+ const api=require(root+'/api/order'),a=deferred(),b=deferred()
+ const row=(n,category)=>({cursor:String(n),orderNo:'ORDER-'+n,category,orderStatus:'PAID',payableAmount:20,paidAmount:20})
+ let lastCursor
+ api.listOrders=(filter,cursor)=>{lastCursor=cursor;if(filter==='ALL')return a.promise;if(!cursor)return b.promise;return Promise.resolve(ok({items:[row(3,'SHIPPED'),row(2,'SHIPPED')],hasMore:false}))}
+ const p=page('/pages/orders/index.js');p.onLoad({});p._hidden=false
+ const first=p.refresh();const second=p.selectFilter({currentTarget:{dataset:{filter:'SHIPPED'}}})
+ b.resolve(ok({items:[row(3,'SHIPPED')],hasMore:true,nextCursor:'3'}));await second
+ a.resolve(ok({items:[row(8,'WAIT_SHIP')],hasMore:false}));await first
+ assert.deepEqual(p.data.items.map(x=>x.orderNo),['ORDER-3'])
+ await p.loadMore();assert.equal(lastCursor,'3');assert.deepEqual(p.data.items.map(x=>x.orderNo),['ORDER-3','ORDER-2'])
+ p.openOrder({currentTarget:{dataset:{no:'ORDER-2'}}});assert.equal(nav,'/pages/order-detail/index?orderNo=ORDER-2')
+ p.onHide();assert.deepEqual(p.data.items,[])
+ storage.delete('fahuo_consumer_access_token')
+})
+test('account ignores a profile response after the page is hidden',async()=>{
+ const api=require(root+'/api/auth'),d=deferred()
+ storage.set('fahuo_consumer_access_token','old-account-token')
+ api.getConsumerProfile=()=>d.promise
+ const p=page('/pages/account/index.js');const pending=p.onShow();p.onHide()
+ d.resolve(ok({customerId:1,displayName:'旧客户',phone:'13800138000'}));await pending
+ assert.equal(p.data.profile,null);assert.equal(p.data.loggedIn,false)
+ storage.delete('fahuo_consumer_access_token')
+})
