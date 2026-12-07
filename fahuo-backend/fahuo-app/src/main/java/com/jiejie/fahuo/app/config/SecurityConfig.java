@@ -57,6 +57,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/refresh",
                                 "/api/v1/auth/wechat/login",
                                 "/api/v1/auth/wechat/refresh",
+                                "/api/v1/share-events",
                                 "/api/v1/payments/wechat/notify",
                                 "/api/v1/payments/wechat/refund-notify",
                                 "/swagger-ui.html",

@@ -64,7 +64,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(31, jdbc.queryForObject(
+        assertEquals(32, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -2092,6 +2092,64 @@ class Stage0MysqlIntegrationTest {
         assertTrue(catalog.search("OTHER").isEmpty());
         assertThrows(BusinessException.class,()->catalog.catalog(null,1L,12));
         assertThrows(BusinessException.class,()->catalog.catalog(null,null,21));
+    }
+
+    @Test
+    void productShareTrackingIsIdempotentAndAnalyticsAreMerchantScoped() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('share-test','分享测试商家'),('share-other','其他商家')");
+        long merchantId = jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='share-test'",Long.class);
+        jdbc.update("""
+            INSERT INTO product(merchant_id,style_code,product_name,status,deleted)
+            VALUES(?, 'SHARE-STYLE', '分享测试商品', 1, 0)
+            """,merchantId);
+        long productId = jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='SHARE-STYLE'",Long.class,merchantId);
+        jdbc.update("""
+            INSERT INTO product_sku(merchant_id,product_id,sku_code,color_name,size_name,status)
+            VALUES(?, ?, 'SHARE-SKU', '黑色', 'M', 1)
+            """,merchantId,productId);
+        long skuId = jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND product_id=?",Long.class,merchantId,productId);
+        jdbc.update("""
+            INSERT INTO livestream_price_activity(merchant_id,activity_code,activity_name,starts_at,ends_at,status)
+            VALUES(?, 'SHARE-LIVE', '分享直播活动', '2020-01-01 00:00:00.000', '2030-01-01 00:00:00.000', 1)
+            """,merchantId);
+        long activityId = jdbc.queryForObject("SELECT id FROM livestream_price_activity WHERE merchant_id=? AND activity_code='SHARE-LIVE'",Long.class,merchantId);
+        jdbc.update("""
+            INSERT INTO livestream_price_activity_item(merchant_id,activity_id,product_id,sku_id,activity_price)
+            VALUES(?, ?, ?, ?, 39.00)
+            """,merchantId,activityId,productId,skuId);
+
+        var service = new com.jiejie.fahuo.app.service.ProductShareTrackingService(jdbc,"share-test");
+        var share = new com.jiejie.fahuo.app.service.ProductShareTrackingService.EventCommand(
+                "event_share_1234567890123456","share_1234567890123456","SHARE_INITIATED",
+                "LIVESTREAM","LIVE_ROOM",productId,skuId,activityId);
+        assertTrue(service.record(share).inserted());
+        assertFalse(service.record(share).inserted());
+        var open = new com.jiejie.fahuo.app.service.ProductShareTrackingService.EventCommand(
+                "event_open_1234567890123456","share_1234567890123456","PRODUCT_OPEN",
+                "LIVESTREAM","LIVE_ROOM",productId,skuId,activityId);
+        assertTrue(service.record(open).inserted());
+
+        var report = service.analytics(merchantId,java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1));
+        assertEquals(1,report.shareCount());
+        assertEquals(1,report.openCount());
+        assertEquals(1,report.rows().size());
+        assertEquals(1,report.rows().get(0).openedShareCount());
+        assertEquals("LIVESTREAM",report.rows().get(0).shareSource());
+        assertEquals("LIVE_ROOM",report.rows().get(0).shareChannel());
+        assertEquals(2,jdbc.queryForObject("SELECT COUNT(*) FROM product_share_event WHERE merchant_id=?",Integer.class,merchantId));
+
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted) VALUES(?, 'OTHER-STYLE','其他商品',1,0)",merchantId);
+        long otherProductId = jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='OTHER-STYLE'",Long.class,merchantId);
+        jdbc.update("INSERT INTO product_sku(merchant_id,product_id,sku_code,status) VALUES(?, ?, 'OTHER-SKU',1)",merchantId,otherProductId);
+        long otherSkuId = jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND product_id=?",Long.class,merchantId,otherProductId);
+        var mismatchedSku = new com.jiejie.fahuo.app.service.ProductShareTrackingService.EventCommand(
+                "event_bad_1234567890123456","share_bad_1234567890123456","PRODUCT_OPEN",
+                "PRODUCT_DETAIL","FRIEND",productId,otherSkuId,null);
+        assertThrows(BusinessException.class,()->service.record(mismatchedSku));
+        assertEquals(0,service.analytics(999999L,java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1)).shareCount());
     }
 
 }
