@@ -58,7 +58,7 @@ public class WechatCodeSessionHttpClient implements WechatCodeSessionClient {
 
         ResponseEntity<byte[]> httpResponse;
         try {
-            response = restClient.get()
+            httpResponse = restClient.get()
                     .uri(uriBuilder -> uriBuilder
                             .scheme("https")
                             .host("api.weixin.qq.com")
