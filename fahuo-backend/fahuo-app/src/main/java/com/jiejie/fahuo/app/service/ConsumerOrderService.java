@@ -323,6 +323,61 @@ public class ConsumerOrderService {
         return loadOrder(p,ids.get(0));
     }
 
+    // Mutually exclusive presentation categories; never advance an order state here.
+    private static final String ORDER_CATEGORY = """
+        CASE WHEN o.order_status='PAYMENT_REVIEW' THEN 'REVIEW'
+             WHEN o.order_status='REFUNDED' THEN 'AFTERSALE'
+             WHEN o.order_status='CLOSED' THEN 'CLOSED'
+             WHEN EXISTS(SELECT 1 FROM aftersale_case a WHERE a.merchant_id=o.merchant_id
+                    AND a.order_id=o.id AND a.active_order_id IS NOT NULL) THEN 'AFTERSALE'
+             WHEN EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p
+                    ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                    WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) THEN 'AFTERSALE'
+             WHEN o.order_status='PENDING_PAYMENT' THEN 'UNPAID'
+             WHEN o.order_status='COMPLETED' THEN 'COMPLETED'
+             WHEN o.order_status='SHIPPED' THEN 'SHIPPED'
+             WHEN o.order_status='PAID' AND o.fulfillment_status='UNFULFILLED' THEN 'WAIT_SHIP'
+             ELSE 'OTHER' END
+        """;
+    private static final java.util.Set<String> ORDER_FILTERS=java.util.Set.of("ALL","UNPAID","WAIT_SHIP","SHIPPED","AFTERSALE","COMPLETED","CLOSED","REVIEW","OTHER");
+    @Transactional(readOnly=true)
+    public OrderSummary orderSummary(ConsumerPrincipal principal){
+        requireActiveCustomer(principal,false);
+        Map<String,Long> counts=new LinkedHashMap<>();
+        for(String key:ORDER_FILTERS)counts.put(key,0L);
+        jdbc.query("SELECT "+ORDER_CATEGORY+" AS category,COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.customer_id=? GROUP BY category",
+            (org.springframework.jdbc.core.RowCallbackHandler)r->counts.put(r.getString(1),r.getLong(2)),principal.merchantId(),principal.customerId());
+        counts.put("ALL",counts.values().stream().mapToLong(Long::longValue).sum());
+        return new OrderSummary(Map.copyOf(counts));
+    }
+    @Transactional(readOnly=true)
+    public OrderPage listOrders(ConsumerPrincipal principal,String filter,Long beforeId,int size){
+        requireActiveCustomer(principal,false);
+        if(filter==null||!ORDER_FILTERS.contains(filter)||size<1||size>20||(beforeId!=null&&beforeId<1))
+            throw BusinessException.badRequest("ORDER_LIST_INVALID","订单查询参数无效");
+        String sql="""
+            SELECT q.*, i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,
+              (SELECT COALESCE(SUM(x.quantity),0) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS total_qty,
+              (SELECT COUNT(*) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS line_count
+            FROM (SELECT o.id,o.merchant_id,o.order_no,o.order_status,o.payment_status,o.fulfillment_status,o.payable_amount,o.paid_amount,
+              o.created_at,CASE WHEN o.payment_deadline_at<=NOW(3) THEN 1 ELSE 0 END AS deadline_elapsed,
+            """+ORDER_CATEGORY+"""
+              AS category FROM sales_order o WHERE o.merchant_id=? AND o.customer_id=?
+            """+(beforeId==null?"":" AND o.id<?")+") q LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
+              +("ALL".equals(filter)?"":" WHERE q.category=?")+" ORDER BY q.id DESC LIMIT ?";
+        List<Object> args=new ArrayList<>(List.of(principal.merchantId(),principal.customerId()));
+        if(beforeId!=null)args.add(beforeId);if(!"ALL".equals(filter))args.add(filter);args.add(size+1);
+        List<OrderListItem> rows=jdbc.query(sql,(r,n)->new OrderListItem(String.valueOf(r.getLong("id")),r.getString("order_no"),r.getString("category"),
+            r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getBigDecimal("payable_amount"),r.getBigDecimal("paid_amount"),
+            r.getObject("created_at",LocalDateTime.class),r.getBoolean("deadline_elapsed"),r.getString("product_name_snapshot"),r.getString("style_code_snapshot"),r.getString("sku_code_snapshot"),r.getLong("total_qty"),r.getLong("line_count")),args.toArray());
+        boolean more=rows.size()>size;List<OrderListItem> items=List.copyOf(rows.subList(0,Math.min(size,rows.size())));
+        return new OrderPage(items,more,more?items.get(items.size()-1).cursor():null);
+    }
+    public record OrderSummary(Map<String,Long> counts){}
+    public record OrderListItem(String cursor,String orderNo,String category,String orderStatus,String paymentStatus,String fulfillmentStatus,
+         BigDecimal payableAmount,BigDecimal paidAmount,LocalDateTime createdAt,boolean deadlineElapsed,String productName,String styleCode,String skuCode,long totalQuantity,long lineCount){}
+    public record OrderPage(List<OrderListItem> items,boolean hasMore,String nextCursor){}
+
     @Transactional(readOnly = true)
     public OrderView getOrder(ConsumerPrincipal principal, String orderNo) {
         requireActiveCustomer(principal, false);

@@ -30,6 +30,17 @@ public class ConsumerOrderController {
         this.orders = orders;
     }
 
+    @GetMapping
+    public ApiResponse<ConsumerOrderService.OrderPage> list(
+        @RequestParam(defaultValue="ALL") String filter,@RequestParam(required=false) Long beforeId,
+        @RequestParam(defaultValue="15") int size,@AuthenticationPrincipal ConsumerPrincipal principal){
+        return ApiResponse.success(orders.listOrders(principal,filter,beforeId,size));
+    }
+    @GetMapping("/summary")
+    public ApiResponse<ConsumerOrderService.OrderSummary> summary(@AuthenticationPrincipal ConsumerPrincipal principal){
+        return ApiResponse.success(orders.orderSummary(principal));
+    }
+
     @GetMapping("/confirmation")
     public ApiResponse<ConfirmationView> confirmation(
             @RequestParam(required = false) @Min(1) Long addressId,
