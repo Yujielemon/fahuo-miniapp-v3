@@ -6,7 +6,7 @@ import {getErrorMessage} from '../../api/error'
 import type {ApiResponse} from '../../api/types'
 import {useAuthStore} from '../../stores/auth'
 const auth=useAuthStore(),base='/v1/admin/logistics'
-interface Waybill {id:number;orderNo:string;provider:string;providerOrderNo:string;carrierCode:string;trackingNo:string;status:string;labelSha256:string|null;syncStatus:string|null;trackAt:string|null;taskStatus:string}
+interface Waybill {id:number;orderNo:string;provider:string;providerOrderNo:string;carrierCode:string;trackingNo:string;status:string;labelSha256:string|null;labelUrl:string|null;labelOrderStatus:string|null;printStatus:string|null;cancelStatus:string|null;kuaidi100TaskId:string|null;syncStatus:string|null;trackAt:string|null;taskStatus:string}
 interface Job {id:number;waybillId:number;mode:string;status:string;createdBy:number;claimedBy:number|null;reason:string;resultNote:string|null}
 interface Page<T>{items:T[];total:number}
 interface KuaidiStatus {queryEnabled:boolean;subscriptionReady:boolean;callbackVerificationReady:boolean;labelSigningCredentialsReady:boolean}
@@ -30,6 +30,8 @@ function upload(row:Waybill,event:Event){
   void run(async()=>{if(file.size>2*1024*1024)throw new Error('文件不得超过2MiB');await ElMessageBox.confirm('仅上传可信快递平台原始PDF，不接受自制标签。文件会含收货隐私。','上传面单');const body=new FormData();body.append('file',file);await post<Waybill>('/waybills/'+row.id+'/pdf',body);ElMessage.success('面单已登记')})
 }
 function voidWaybill(row:Waybill){void run(async()=>{const r=await ElMessageBox.prompt('仅在外部平台确认取消且销毁已打印旧面单后作废；不会调用快递取消接口。','外部取消确认',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写取消依据'});await post<Waybill>('/waybills/'+row.id+'/void',{note:r.value});ElMessage.success('本地登记已作废')})}
+function cancelKuaidi100(row:Waybill){void run(async()=>{const r=await ElMessageBox.prompt('仅在未交寄、未揽收且已确认面单未使用时取消。','取消快递100电子面单',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写取消原因'});await post<Waybill>('/kuaidi100/waybills/'+row.id+'/cancel',{note:r.value});ElMessage.success('已向快递100提交取消并登记结果')})}
+function reprintKuaidi100(row:Waybill){void run(async()=>{await ElMessageBox.confirm('复打会重新提交平台打印任务，请先确认旧面单是否已输出。','快递100复打');await post<Waybill>('/kuaidi100/waybills/'+row.id+'/reprint');ElMessage.success('复打任务已提交，实际打印结果以平台回调为准')})}
 function sync(row:Waybill){void run(async()=>{const r=await post<Waybill>('/waybills/'+row.id+'/sync');if(r.syncStatus==='SUCCESS')ElMessage.success('已同步轨迹');else ElMessage.warning('同步失败，保留上次轨迹')})}
 function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMessageBox.prompt('填写打印或补打原因；请先核实旧打印结果。','申请'+(kind==='LOCAL'?'本地':'云端')+'打印',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写原因'});await post<Job>('/prints',{waybillId:row.id,mode:kind,requestKey:crypto.randomUUID(),reason:r.value});tab.value='prints';mode.value=kind;status.value='';page.value=1;ElMessage.success('任务已入队，尚未打印')})}
 function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/claim');ElMessage.success('领取成功，可下载面单')})}
@@ -62,12 +64,12 @@ onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus()])})
       <el-button @click="search">查询</el-button><el-button v-if="tab==='waybills'&&auth.hasPermission('LOGISTICS_MANAGE')" type="primary" @click="dialog=true">登记外部运单</el-button>
     </el-form>
     <el-table v-if="tab==='waybills'" :data="rows" row-key="id">
-      <el-table-column prop="id" label="ID" width="70"/><el-table-column prop="orderNo" label="订单号" min-width="180"/><el-table-column prop="provider" label="平台"/><el-table-column prop="carrierCode" label="快递"/><el-table-column prop="trackingNo" label="运单号" min-width="150"/><el-table-column prop="status" label="状态"/><el-table-column prop="taskStatus" label="发货状态"/><el-table-column label="PDF"><template #default="{row}">{{row.labelSha256?'已登记':'未登记'}}</template></el-table-column><el-table-column prop="syncStatus" label="同步状态"/><el-table-column prop="trackAt" label="最近轨迹" min-width="170"/>
+      <el-table-column prop="id" label="ID" width="70"/><el-table-column prop="orderNo" label="订单号" min-width="180"/><el-table-column prop="provider" label="平台"/><el-table-column prop="carrierCode" label="快递"/><el-table-column prop="trackingNo" label="运单号" min-width="150"/><el-table-column prop="status" label="状态"/><el-table-column prop="taskStatus" label="发货状态"/><el-table-column label="电子面单" min-width="110"><template #default="{row}"><el-link v-if="row.labelUrl" :href="row.labelUrl" target="_blank" type="primary">打开面单</el-link><span v-else>{{row.labelSha256?'已上传PDF':'未生成'}}</span></template></el-table-column><el-table-column label="下单/打印" min-width="120"><template #default="{row}">{{row.labelOrderStatus||'-'}} / {{row.printStatus||'-'}}</template></el-table-column><el-table-column prop="syncStatus" label="同步状态"/><el-table-column prop="trackAt" label="最近轨迹" min-width="170"/>
       <el-table-column label="操作" min-width="320"><template #default="{row}">
         <template v-if="row.status==='ACTIVE'&&row.taskStatus==='PACKED'">
           <label v-if="!row.labelSha256&&auth.hasPermission('LOGISTICS_MANAGE')&&auth.hasPermission('ORDER_ADDRESS_READ')" style="cursor:pointer;color:#409eff">上传PDF<input type="file" accept="application/pdf,.pdf" hidden :disabled="busy" @change="upload(row,$event)"/></label>
           <template v-if="row.labelSha256&&auth.hasPermission('LOGISTICS_PRINT')"><el-button link :disabled="busy" @click="enqueue(row,'LOCAL')">本地打印</el-button><el-button link :disabled="busy" @click="enqueue(row,'CLOUD')">云端任务</el-button></template>
-          <el-button v-if="auth.hasPermission('LOGISTICS_MANAGE')" link type="danger" :disabled="busy" @click="voidWaybill(row)">外部取消后作废</el-button>
+          <el-button v-if="row.provider==='KUAIDI100'&&auth.hasPermission('LOGISTICS_LABEL_CANCEL')" link type="danger" :disabled="busy" @click="cancelKuaidi100(row)">在线取消面单</el-button><el-button v-if="row.provider==='KUAIDI100'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')" link :disabled="busy" @click="reprintKuaidi100(row)">平台复打</el-button><el-button v-if="row.provider!=='KUAIDI100'&&auth.hasPermission('LOGISTICS_MANAGE')" link type="danger" :disabled="busy" @click="voidWaybill(row)">外部取消后作废</el-button>
         </template>
         <el-button v-if="row.status==='ACTIVE'&&row.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" link :disabled="busy" @click="sync(row)">同步轨迹</el-button>
       </template></el-table-column>
