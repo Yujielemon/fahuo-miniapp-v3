@@ -87,6 +87,12 @@ fahuo:
     expiry-scan-ms: ${FAHUO_ORDER_EXPIRY_SCAN_MS:30000}
   logistics:
     wechat-enabled: ${WECHAT_LOGISTICS_ENABLED:false}
+    kuaidi100:
+      enabled: ${KUAIDI100_ENABLED:false}
+      customer: ${KUAIDI100_CUSTOMER:}
+      key: ${KUAIDI100_KEY:}
+      callback-url: ${KUAIDI100_CALLBACK_URL:}
+      salt: ${KUAIDI100_SALT:}
   payment:
     wechat:
       enabled: ${WECHAT_PAY_ENABLED:false}

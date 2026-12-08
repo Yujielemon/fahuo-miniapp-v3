@@ -4,7 +4,9 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
 import com.jiejie.fahuo.app.service.ConsumerAddressService.AddressView;
+import com.jiejie.fahuo.app.wechat.WechatLogisticsGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
@@ -40,6 +42,8 @@ public class ConsumerOrderService {
     private final ConsumerAddressService addresses;
     private final ObjectMapper objectMapper;
     private final String merchantCode;
+    private final WechatLogisticsGateway wechatLogistics;
+    private final Kuaidi100LogisticsGateway kuaidi100;
 
     public ConsumerOrderService(
             JdbcTemplate jdbc,
@@ -47,7 +51,17 @@ public class ConsumerOrderService {
             ConsumerAddressService addresses,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
     ) {
-        this(jdbc, quotes, addresses, new ObjectMapper(), merchantCode);
+        this(jdbc, quotes, addresses, new ObjectMapper(), merchantCode, null, null);
+    }
+
+    public ConsumerOrderService(
+            JdbcTemplate jdbc,
+            ConsumerPriceQuoteService quotes,
+            ConsumerAddressService addresses,
+            ObjectMapper objectMapper,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
+    ) {
+        this(jdbc, quotes, addresses, objectMapper, merchantCode, null, null);
     }
 
     @Autowired
@@ -56,13 +70,17 @@ public class ConsumerOrderService {
             ConsumerPriceQuoteService quotes,
             ConsumerAddressService addresses,
             ObjectMapper objectMapper,
-            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
+            WechatLogisticsGateway wechatLogistics,
+            Kuaidi100LogisticsGateway kuaidi100
     ) {
         this.jdbc = jdbc;
         this.quotes = quotes;
         this.addresses = addresses;
         this.objectMapper = objectMapper;
         this.merchantCode = merchantCode;
+        this.wechatLogistics = wechatLogistics;
+        this.kuaidi100 = kuaidi100;
     }
 
     @Transactional(readOnly = true)
@@ -837,10 +855,16 @@ public class ConsumerOrderService {
                 LEFT JOIN logistics_waybill l ON l.merchant_id=t.merchant_id AND l.task_id=t.id AND l.status='ACTIVE'
                     AND l.carrier_code=t.carrier_code AND l.tracking_no=t.tracking_no
                 WHERE t.merchant_id=? AND t.order_id=? AND t.status='SHIPPED'
-                """,r->r.next()?new ShipmentView(
-                    AdminShippingService.CARRIERS.getOrDefault(r.getString(1),r.getString(1)),
-                    r.getString(2),r.getObject(3,LocalDateTime.class),readTracks(r.getString(4)),r.getObject(5,LocalDateTime.class),
-                    r.getString(6),r.getString(7),r.getInt(8)):null,principal.merchantId(),orderId);
+                """,r->{
+                    if(!r.next())return null;
+                    String provider=r.getString(6);
+                    boolean refreshSupported=(kuaidi100!=null&&kuaidi100.enabled())
+                        ||(wechatLogistics!=null&&wechatLogistics.enabled()&&"WECHAT".equals(provider));
+                    return new ShipmentView(
+                        AdminShippingService.CARRIERS.getOrDefault(r.getString(1),r.getString(1)),
+                        r.getString(2),r.getObject(3,LocalDateTime.class),readTracks(r.getString(4)),r.getObject(5,LocalDateTime.class),
+                        provider,r.getString(7),r.getInt(8),refreshSupported);
+                },principal.merchantId(),orderId);
 
         return new OrderView(
                 order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
@@ -944,7 +968,7 @@ public class ConsumerOrderService {
     }
     public record ShipmentView(String carrierName,String trackingNo,LocalDateTime shippedAt,
         List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
-        String provider,String syncStatus,int refreshRemainingSeconds){}
+        String provider,String syncStatus,int refreshRemainingSeconds,boolean refreshSupported){}
 
     public record OrderView(
             long orderId, String orderNo, String orderStatus, String paymentStatus,

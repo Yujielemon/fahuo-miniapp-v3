@@ -9,6 +9,7 @@ on:
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
       - feature/stage-a-stabilization
+      - feature/kuaidi100-tracking
   pull_request:
     branches:
       - main

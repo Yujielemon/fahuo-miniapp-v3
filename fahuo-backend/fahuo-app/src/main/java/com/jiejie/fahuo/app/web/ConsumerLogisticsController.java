@@ -1,11 +1,13 @@
 package com.jiejie.fahuo.app.web;
 
+import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
 import com.jiejie.fahuo.app.service.ConsumerLogisticsService;
 import com.jiejie.fahuo.app.wechat.WechatLogisticsGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
@@ -17,12 +19,21 @@ import org.springframework.web.bind.annotation.*;
 public class ConsumerLogisticsController {
     private final ConsumerLogisticsService logistics;
     private final WechatLogisticsGateway gateway;
+    private final Kuaidi100LogisticsGateway kuaidi100;
     private final String merchantCode;
 
     public ConsumerLogisticsController(ConsumerLogisticsService logistics, WechatLogisticsGateway gateway,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode) {
+        this(logistics, gateway, null, merchantCode);
+    }
+
+    @Autowired
+    public ConsumerLogisticsController(ConsumerLogisticsService logistics, WechatLogisticsGateway gateway,
+            Kuaidi100LogisticsGateway kuaidi100,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode) {
         this.logistics = logistics;
         this.gateway = gateway;
+        this.kuaidi100 = kuaidi100;
         this.merchantCode = merchantCode;
     }
 
@@ -30,6 +41,6 @@ public class ConsumerLogisticsController {
     public ApiResponse<ConsumerLogisticsService.SyncResult> refresh(
             @AuthenticationPrincipal ConsumerPrincipal principal,
             @PathVariable @NotBlank @Size(max = 32) String no) {
-        return ApiResponse.success(logistics.refresh(principal, no, gateway, merchantCode));
+        return ApiResponse.success(logistics.refresh(principal, no, gateway, kuaidi100, merchantCode));
     }
 }

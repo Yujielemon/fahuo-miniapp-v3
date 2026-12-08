@@ -2223,4 +2223,150 @@ class Stage0MysqlIntegrationTest {
                 () -> auth.refresh(second.refreshToken(), "127.0.0.1", "JUnit"));
     }
 
+    @Test
+    void kuaidi100SyncAutoEnsuresExternalWaybillAndCallbackUpdatesTracks() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name,status) VALUES('k100-test','快递100测试商家',1)");
+        long merchantId = jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='k100-test'", Long.class);
+        jdbc.update("""
+                INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?,'k100-admin','test-only-hash','发货管理员',1,0,NOW(3))
+                """, merchantId);
+        long actor = jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='k100-admin'", Long.class, merchantId);
+        jdbc.update("INSERT INTO customer(merchant_id,wx_openid,display_name,status) VALUES(?,'k100-openid','测试客户',1)", merchantId);
+        long customerId = jdbc.queryForObject("SELECT id FROM customer WHERE merchant_id=? AND wx_openid='k100-openid'", Long.class, merchantId);
+        ConsumerPrincipal principal = new ConsumerPrincipal(customerId, merchantId, "测试客户");
+
+        jdbc.update("""
+                INSERT INTO product(merchant_id,style_code,product_name,status,deleted,base_price)
+                VALUES(?,'K100-STYLE','测试商品',1,0,50.00)
+                """, merchantId);
+        long productId = jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='K100-STYLE'", Long.class, merchantId);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,color_name,size_name,status)
+                VALUES(?,?,'K100-SKU','黑','M',1)
+                """, merchantId, productId);
+        long skuId = jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='K100-SKU'", Long.class, merchantId);
+        jdbc.update("INSERT INTO warehouse(merchant_id,warehouse_code,warehouse_name,status,is_default,sort_order) VALUES(?,'K100-WH','主仓',1,1,0)", merchantId);
+        long warehouseId = jdbc.queryForObject("SELECT id FROM warehouse WHERE merchant_id=? AND warehouse_code='K100-WH'", Long.class, merchantId);
+        jdbc.update("INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty) VALUES(?,?,?,10,0)", merchantId, warehouseId, skuId);
+        jdbc.update("INSERT INTO merchant_shipping_config(merchant_id,flat_shipping_fee,status) VALUES(?,0.00,1)", merchantId);
+
+        jdbc.update("INSERT INTO consumer_cart(merchant_id,customer_id) VALUES(?,?)", merchantId, customerId);
+        long cartId = jdbc.queryForObject("SELECT id FROM consumer_cart WHERE merchant_id=? AND customer_id=?", Long.class, merchantId, customerId);
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)", merchantId, cartId, skuId);
+
+        var txManager = new DataSourceTransactionManager(jdbc.getDataSource());
+        TransactionTemplate transaction = new TransactionTemplate(txManager);
+        ConsumerAddressService addressService = new ConsumerAddressService(jdbc, "k100-test");
+        var address = transaction.execute(s -> addressService.create(principal,
+                new ConsumerAddressService.AddressCommand("张三", "13800138009", "浙江省", "杭州市", "西湖区", "测试路9号", null, true)));
+        ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(jdbc, new SchemeEPricingService(jdbc), "k100-test");
+
+        var subscribed = new java.util.concurrent.atomic.AtomicInteger(0);
+        var queriedPhone = new java.util.concurrent.atomic.AtomicReference<String>();
+        var kuaidiGateway = new com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway() {
+            @Override public boolean enabled() { return true; }
+            @Override public boolean subscriptionEnabled() { return true; }
+            @Override public boolean callbackEnabled() { return true; }
+            @Override public java.util.List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> query(
+                    String carrierCode, String trackingNo, String recipientPhone) {
+                assertEquals("SF", carrierCode);
+                assertEquals("SF777888999", trackingNo);
+                queriedPhone.set(recipientPhone);
+                return java.util.List.of(new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track(1700000100L, 100001, "顺丰已收件"));
+            }
+            @Override public void subscribe(String carrierCode, String trackingNo, String recipientPhone, String toAddress) {
+                assertEquals("SF", carrierCode);
+                assertEquals("SF777888999", trackingNo);
+                assertEquals("13800138009", recipientPhone);
+                subscribed.incrementAndGet();
+                throw new IllegalStateException("simulated remote timeout should not roll back ship");
+            }
+            @Override public boolean verifyCallbackSign(String rawParam, String sign) { return true; }
+            @Override public CallbackPayload parseCallback(String rawParam) { throw new UnsupportedOperationException(); }
+        };
+
+        ConsumerOrderService baseOrders = new ConsumerOrderService(jdbc, quotes, addressService, "k100-test");
+        ConsumerOrderService orders = new ConsumerOrderService(jdbc, quotes, addressService, new ObjectMapper(), "k100-test", null, kuaidiGateway);
+        var created = transaction.execute(s -> baseOrders.createOrder(principal, address.id(), "k100-order-key-1", ""));
+        String outTradeNo = "92345678901234567890123456789012";
+        jdbc.update("""
+                INSERT INTO payment_transaction
+                    (merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
+                VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')
+                """, merchantId, created.orderId(), customerId, outTradeNo);
+        TransactionAmount paidAmount = new TransactionAmount();
+        paidAmount.setCurrency("CNY");
+        paidAmount.setTotal(5000);
+        TransactionPayer payer = new TransactionPayer();
+        payer.setOpenid("k100-openid");
+        Transaction paidTxn = new Transaction();
+        paidTxn.setAppid("wx-k100-test");
+        paidTxn.setMchid("1900000009");
+        paidTxn.setOutTradeNo(outTradeNo);
+        paidTxn.setTransactionId("4200000000000000000000000000000999");
+        paidTxn.setTradeState(Transaction.TradeStateEnum.SUCCESS);
+        paidTxn.setTradeType(Transaction.TradeTypeEnum.JSAPI);
+        paidTxn.setAmount(paidAmount);
+        paidTxn.setPayer(payer);
+        paidTxn.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        WechatPayGateway payGateway = new WechatPayGateway() {
+            @Override public boolean isEnabled() { return true; }
+            @Override public String appId() { return "wx-k100-test"; }
+            @Override public String merchantId() { return "1900000009"; }
+            @Override public PaymentInvocation createPrepay(String no, int fen, String openid, String desc, String exp) { throw new UnsupportedOperationException(); }
+            @Override public Transaction query(String no) { throw new UnsupportedOperationException(); }
+            @Override public void close(String no) { throw new UnsupportedOperationException(); }
+            @Override public Transaction parseNotification(String s, String n, String sig, String t, String st, String b) { throw new UnsupportedOperationException(); }
+        };
+        new ConsumerPaymentService(jdbc, payGateway, baseOrders, new ObjectMapper(), txManager, "k100-test")
+                .handleVerifiedNotification(paidTxn);
+
+        var opLogs = new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
+        var adminOrders = new com.jiejie.fahuo.app.service.AdminOrderService(jdbc, txManager, baseOrders, opLogs);
+        var shipping = new com.jiejie.fahuo.app.service.AdminShippingService(jdbc, txManager, adminOrders, kuaidiGateway);
+        var logistics = new com.jiejie.fahuo.app.service.AdminLogisticsService(jdbc, txManager, adminOrders, opLogs);
+        var consumerLogistics = new com.jiejie.fahuo.app.service.ConsumerLogisticsService(jdbc, txManager);
+
+        shipping.create(merchantId, created.orderNo(), actor);
+        var item = shipping.detail(merchantId, created.orderNo()).items().get(0);
+        shipping.pack(merchantId, created.orderNo(), actor, java.util.List.of(
+                new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(item.itemId(), 1)));
+        assertEquals("SHIPPED", shipping.ship(merchantId, created.orderNo(), actor,
+                new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF", "SF777888999")).taskStatus());
+        assertEquals(1, subscribed.get());
+
+        // Manual ship without pre-registered WECHAT waybill still supports refresh via Kuaidi100
+        var beforeRefresh = orders.getOrder(principal, created.orderNo());
+        assertNotNull(beforeRefresh.shipment());
+        assertTrue(beforeRefresh.shipment().refreshSupported());
+
+        var refreshRes = consumerLogistics.refresh(principal, created.orderNo(), null, kuaidiGateway, "k100-test");
+        assertEquals("SUCCESS", refreshRes.syncStatus());
+        assertEquals("13800138009", queriedPhone.get());
+        assertEquals("EXTERNAL", jdbc.queryForObject(
+                "SELECT l.provider FROM logistics_waybill l JOIN shipping_task t ON t.id=l.task_id WHERE t.tracking_no='SF777888999' AND l.status='ACTIVE'",
+                String.class));
+        assertEquals("顺丰已收件", orders.getOrder(principal, created.orderNo()).shipment().tracks().get(0).description());
+
+        // 60-second cooldown applies across consumer and admin sync
+        assertThrows(BusinessException.class, () -> consumerLogistics.refresh(principal, created.orderNo(), null, kuaidiGateway, "k100-test"));
+        assertThrows(BusinessException.class, () -> logistics.syncByOrderNo(merchantId, created.orderNo(), actor, null, kuaidiGateway, "k100-test"));
+
+        // Kuaidi100 push callback updates tracks without waiting for cooldown
+        logistics.applyKuaidi100Callback("k100-test", new com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway.CallbackPayload(
+                "SF", "SF777888999",
+                java.util.List.of(
+                        new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track(1700000200L, 300003, "快件已签收"),
+                        new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track(1700000100L, 100001, "顺丰已收件")
+                )));
+        var afterCallback = orders.getOrder(principal, created.orderNo());
+        assertEquals(2, afterCallback.shipment().tracks().size());
+        assertEquals("快件已签收", afterCallback.shipment().tracks().get(0).description());
+    }
+
 }

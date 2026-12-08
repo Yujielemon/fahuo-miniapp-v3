@@ -54,7 +54,7 @@ onMounted(load)
           <template v-if="row.labelSha256&&auth.hasPermission('LOGISTICS_PRINT')"><el-button link :disabled="busy" @click="enqueue(row,'LOCAL')">本地打印</el-button><el-button link :disabled="busy" @click="enqueue(row,'CLOUD')">云端任务</el-button></template>
           <el-button v-if="auth.hasPermission('LOGISTICS_MANAGE')" link type="danger" :disabled="busy" @click="voidWaybill(row)">外部取消后作废</el-button>
         </template>
-        <el-button v-if="row.status==='ACTIVE'&&row.taskStatus==='SHIPPED'&&row.provider==='WECHAT'&&auth.hasPermission('LOGISTICS_SYNC')" link :disabled="busy" @click="sync(row)">同步轨迹</el-button>
+        <el-button v-if="row.status==='ACTIVE'&&row.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" link :disabled="busy" @click="sync(row)">同步轨迹</el-button>
       </template></el-table-column>
     </el-table>
     <el-table v-else :data="jobs" row-key="id">

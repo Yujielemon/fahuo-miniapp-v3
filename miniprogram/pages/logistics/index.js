@@ -32,7 +32,7 @@ Page({
  },
  async refresh(){
   if(this.data.refreshing||this.data.loading||this.data.cooldown>0||this._hidden)return
-  if(!this.data.shipment||this.data.shipment.provider!=='WECHAT')return
+  if(!this.data.shipment||(!this.data.shipment.refreshSupported&&this.data.shipment.provider!=='WECHAT'))return
   if(!this._token||this._token!==getAccessToken()){await this.load(false);return}
   const token=this._token,refreshSeq=(this._refreshSeq||0)+1;this._refreshSeq=refreshSeq
   this.setData({refreshing:true,refreshError:''})

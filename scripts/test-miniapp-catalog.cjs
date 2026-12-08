@@ -394,3 +394,19 @@ test('pre-start livestream share retains the activity context for recipients ope
  assert.match(share.path,/livestreamActivityId=56/)
  assert.match(share.path,/shareSource=LIVESTREAM/)
 })
+
+test('logistics page allows refresh for EXTERNAL shipment when refreshSupported is true',async()=>{
+ storage.set('fahuo_consumer_access_token','logistics-test-token')
+ const api=require(root+'/api/order')
+ let refreshed=0
+ api.getOrder=()=>Promise.resolve(ok({orderNo:'O-K100',shipment:{carrierCode:'SF',carrierName:'顺丰速运',trackingNo:'SF123456',provider:'EXTERNAL',syncStatus:'IDLE',refreshSupported:true,refreshRemainingSeconds:0,tracks:[]}}))
+ api.refreshShipment=()=>{refreshed++;return Promise.resolve(ok({syncStatus:'SUCCESS'}))}
+ const p=page('/pages/logistics/index.js')
+ try{
+  p.onLoad({orderNo:'O-K100'})
+  await p.onShow()
+  assert.equal(p.data.shipment.refreshSupported,true)
+  await p.refresh()
+  assert.equal(refreshed,1)
+ }finally{p.onUnload();storage.delete('fahuo_consumer_access_token')}
+})

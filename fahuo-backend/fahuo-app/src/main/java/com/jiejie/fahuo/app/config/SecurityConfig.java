@@ -61,7 +61,8 @@ public class SecurityConfig {
                             "/api/v1/auth/wechat/refresh",
                             "/api/v1/share-events",
                             "/api/v1/payments/wechat/notify",
-                            "/api/v1/payments/wechat/refund-notify"
+                            "/api/v1/payments/wechat/refund-notify",
+                            "/api/v1/logistics/kuaidi100/callback"
                     ).permitAll();
                     if (docsEnabled) {
                         authorize.requestMatchers(
