@@ -356,6 +356,14 @@ public class Kuaidi100LabelService {
                 r->r.next()?r.getString(1):null,merchantId,waybillId)))bad("KUAIDI100_REPRINT_SCOPE","仅快递100电子面单支持平台复打");
         if(!"ACTIVE".equals(context.waybillStatus())||!"PACKED".equals(context.taskStatus())
                 ||!StringUtils.hasText(context.taskId()))bad("KUAIDI100_REPRINT_SCOPE","仅未发货且存在快递100任务编号的运单支持复打");
+        String printType=jdbc.query("""
+                SELECT JSON_UNQUOTE(JSON_EXTRACT(request_snapshot,'$.printType'))
+                FROM logistics_label_order WHERE merchant_id=? AND order_id=(
+                    SELECT provider_order_no FROM logistics_waybill WHERE merchant_id=? AND id=?
+                )
+                """,r->r.next()?r.getString(1):null,merchantId,merchantId,waybillId);
+        if(!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(printType))
+            bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
         client.reprint(context.taskId(),context.siid());
         tx.executeWithoutResult(status -> {
             jdbc.update("UPDATE logistics_waybill SET print_status='PENDING' WHERE merchant_id=? AND id=?",merchantId,waybillId);
