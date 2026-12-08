@@ -85,6 +85,7 @@ fahuo:
     wechat-enabled: ${WECHAT_LOGISTICS_ENABLED:false}
     kuaidi100:
       enabled: ${KUAIDI100_ENABLED:false}
+      subscription-enabled: ${KUAIDI100_SUBSCRIBE_ENABLED:false}
       customer: ${KUAIDI100_CUSTOMER:}
       key: ${KUAIDI100_KEY:}
       secret: ${KUAIDI100_SECRET:}
