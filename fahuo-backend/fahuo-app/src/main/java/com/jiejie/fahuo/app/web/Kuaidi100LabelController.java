@@ -50,6 +50,13 @@ public class Kuaidi100LabelController {
         return ApiResponse.success(labels.cancel(p.merchantId(),p.staffId(),id,c==null?null:c.note()));
     }
 
+    @PostMapping("/waybills/{id}/confirm-provider-print")
+    @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_LABEL_PRINT')")
+    public ApiResponse<Kuaidi100LabelService.LabelView> confirmProviderPrint(
+            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long id) {
+        return ApiResponse.success(labels.confirmProviderPrint(p.merchantId(),p.staffId(),id));
+    }
+
     @PostMapping("/waybills/{id}/confirm-local-print")
     @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_LABEL_PRINT')")
     public ApiResponse<Kuaidi100LabelService.LabelView> confirmLocalPrint(
