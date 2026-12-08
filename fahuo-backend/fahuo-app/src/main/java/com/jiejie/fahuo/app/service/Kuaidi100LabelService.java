@@ -467,6 +467,10 @@ public class Kuaidi100LabelService {
     private String writeJson(Object value) {
         try{return json.writeValueAsString(value);}catch(Exception ex){throw new IllegalStateException("物流请求快照序列化失败",ex);}
     }
+    private static void bad(String code,String message) {
+        throw BusinessException.badRequest(code,message);
+    }
+
     private static void validate(CreateLabelCommand c) {
         if(c==null||c.orderNo()==null||!c.orderNo().matches("[A-Za-z0-9._:-]{1,32}")
                 ||c.requestKey()==null||!c.requestKey().matches("[A-Za-z0-9_-]{16,36}")
