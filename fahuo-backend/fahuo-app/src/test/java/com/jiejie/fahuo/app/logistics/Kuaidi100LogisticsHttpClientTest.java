@@ -134,9 +134,10 @@ class Kuaidi100LogisticsHttpClientTest {
         final Kuaidi100LogisticsGateway.CallbackPayload[] captured = new Kuaidi100LogisticsGateway.CallbackPayload[1];
         AdminLogisticsService stubLogistics = new AdminLogisticsService(null, null, null, null) {
             @Override
-            public void applyKuaidi100Callback(String merchantCode, Kuaidi100LogisticsGateway.CallbackPayload payload) {
+            public boolean applyKuaidi100Callback(String merchantCode, Kuaidi100LogisticsGateway.CallbackPayload payload) {
                 assertEquals("fahuo", merchantCode);
                 captured[0] = payload;
+                return true;
             }
         };
 
