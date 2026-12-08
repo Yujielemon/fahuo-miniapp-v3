@@ -52,7 +52,9 @@ public class Kuaidi100CallbackController {
         }
         try {
             Kuaidi100LogisticsGateway.CallbackPayload payload = kuaidi100.parseCallback(param);
-            logistics.applyKuaidi100Callback(merchantCode, payload);
+            if(!logistics.applyKuaidi100Callback(merchantCode,payload))
+                return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                        .body(Map.of("result",false,"returnCode","503","message","运单尚未匹配，请稍后重试"));
             return ResponseEntity.ok(Map.of("result", true, "returnCode", "200", "message", "成功"));
         } catch (RuntimeException ex) {
             log.warn("Failed to process Kuaidi100 callback", ex);
