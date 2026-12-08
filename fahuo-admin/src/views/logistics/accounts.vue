@@ -8,7 +8,7 @@ import { useAuthStore } from '../../stores/auth'
 
 const auth=useAuthStore()
 const base='/v1/admin/logistics/kuaidi100'
-interface Warehouse {id:number;warehouseCode:string;warehouseName:string;status:number;isDefault:boolean}
+interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
 interface Carrier {carrierCode:string;carrierName:string;supportsCod:boolean;supportsPayOnDelivery:boolean;supportsInsurance:boolean;supportsCancel:boolean;supportsChildWaybill:boolean;supportsReturnReceipt:boolean}
 interface Account {id:number;warehouseId:number;carrierCode:string;carrierName:string;accountName:string;enabled:boolean;credentialConfigured:boolean}
 interface Policy {id?:number;warehouseId?:number;carrierCode:string;carrierName?:string;accountId:number;accountName?:string;priorityNo:number;autoSelect:boolean;enabled:boolean;payType:string;expType:string|null;printType:string;templateId:string|null;childTemplateId:string|null;backTemplateId:string|null;printerSiid:string|null;defaultCargo:string;defaultWeight:number|null}
@@ -124,7 +124,7 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
 
 <template>
   <el-card v-loading="loading">
-    <template #header><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><strong>快递100账号与仓库策略</strong><el-select v-model="selectedWarehouseId" placeholder="选择仓库" style="width:220px" @change="load"><el-option v-for="w in warehouses.filter(x=>x.status===1)" :key="w.id" :label="w.warehouseName+'（'+w.warehouseCode+'）'" :value="w.id"/></el-select></div></template>
+    <template #header><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><strong>快递100账号与仓库策略</strong><el-select v-model="selectedWarehouseId" placeholder="选择仓库" style="width:220px" @change="load"><el-option v-for="w in warehouses.filter(x=>x.status===1)" :key="w.id" :label="w.name+'（'+w.code+'）'" :value="w.id"/></el-select></div></template>
     <el-alert v-if="status" :closable="false" type="info" style="margin-bottom:14px">
       <template #title>接口状态（不显示密钥原文）</template>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
