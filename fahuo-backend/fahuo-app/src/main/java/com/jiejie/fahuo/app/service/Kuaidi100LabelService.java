@@ -724,7 +724,7 @@ public class Kuaidi100LabelService {
     }
     private record CancelContext(long waybillId,long taskId,String provider,String providerOrderId,long accountId,
             String providerTaskId,String carrierOrderNo,String carrierCode,String trackingNo,String waybillStatus,
-            String cancelStatus,String taskStatus,long warehouseId) {}
+            String cancelStatus,String printStatus,String taskStatus,long warehouseId) {}
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
             String taskStatus,String printStatus,String siid) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
