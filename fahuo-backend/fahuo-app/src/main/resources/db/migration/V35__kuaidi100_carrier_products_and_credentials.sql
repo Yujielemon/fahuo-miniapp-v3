@@ -91,7 +91,7 @@ UPDATE logistics_carrier SET
  'idamalu','jd','jingdongkuaiyun','jtexpress','kqtwl','kuayue','lbex','lianhaowuliu','nezhasuyun','pjbest','rongyu',
  'shengtai','shentong','shunfeng','shunfengkuaiyun','shunfenglengyun','suer','sxjdfreight','tiandihuayu','xinfengwuliu',
  'xlair','youshuwuliu','ytchengnuoda','yuantong','yuantongguoji','yunda','yundadiantongda','yundakuaiyun',
- 'youzhengdsbk','youzhengguonei','zhongtongkuaiyun','zhongtong','zhongyouex','city56'
+ 'youzhengdsbk','youzhengguonei','zhongtongkuaiyun','zhongtong','zhongyouex'
  ) THEN 1 ELSE 0 END,
  supports_child_waybill=CASE WHEN carrier_code IN (
  'annengwuliu','baishiwuliu','benniaosuyun','debangkuaidi','debangwuliu','huisenky','jd','jiayiwuliu',
@@ -103,7 +103,7 @@ UPDATE logistics_carrier SET
  supports_return_receipt=CASE WHEN carrier_code IN (
  'annengwuliu','baishiwuliu','baitengwuliu','cccc58','douyue','frd','huisenky','jiayunmeiwuliu','kqtwl',
  'kuayue','lianhaowuliu','shengtai','shunfeng','shunfengkuaiyun','shunfenglengyun','suer','suteng',
- 'sxjdfreight','tiandihuayu','xinfengwuliu','yimidida','youshuwuliu','yunda','yundakuaiyun',
+ 'sxjdfreight','xinfengwuliu','yimidida','youshuwuliu','yunda','yundakuaiyun',
  'youzhengdsbk','youzhengguonei','zhongtongkuaiyun','zhongtong','pingandatengfei','rcwl'
  ) THEN 1 ELSE 0 END;
 
