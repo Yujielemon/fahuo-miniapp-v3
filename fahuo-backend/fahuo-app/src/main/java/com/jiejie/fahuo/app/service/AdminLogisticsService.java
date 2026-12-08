@@ -265,10 +265,12 @@ public class AdminLogisticsService {
                 LIMIT 1 FOR UPDATE
                 """,r->r.next()?r.getLong(1):null,merchantCode,payload.carrierCode(),payload.trackingNo());
             if(waybillId==null)return;
+            // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
+            String callbackKey=UUID.randomUUID().toString();
             jdbc.update("""
-                UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3)
+                UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',track_json=?,track_at=NOW(3)
                 WHERE id=? AND status='ACTIVE'
-                """,trackJson,waybillId);
+                """,callbackKey,trackJson,waybillId);
         });
     }
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
