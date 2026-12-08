@@ -92,6 +92,12 @@ const router = createRouter({
           meta: { title: '物流及面单打印', permission: 'LOGISTICS_READ' },
         },
         {
+          path: 'logistics/accounts',
+          name: 'logistics-accounts',
+          component: () => import('../views/logistics/accounts.vue'),
+          meta: { title: '快递100账号与策略', permission: 'LOGISTICS_READ' },
+        },
+        {
           path: 'shipping',
           name: 'shipping',
           component: () => import('../views/shipping/index.vue'),
