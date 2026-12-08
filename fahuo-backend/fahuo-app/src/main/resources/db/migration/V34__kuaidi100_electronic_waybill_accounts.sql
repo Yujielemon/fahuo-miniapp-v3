@@ -203,7 +203,6 @@ ALTER TABLE logistics_waybill
     ADD COLUMN provider_error_message VARCHAR(255) NULL AFTER provider_error_code,
     ADD COLUMN label_created_at DATETIME(3) NULL AFTER provider_error_message,
     ADD COLUMN cancelled_at DATETIME(3) NULL AFTER label_created_at,
-    ADD UNIQUE KEY uk_waybill_merchant_id (merchant_id,id),
     ADD KEY idx_waybill_kuaidi_task (kuaidi100_task_id),
     ADD CONSTRAINT fk_waybill_carrier_account FOREIGN KEY(merchant_id,account_id) REFERENCES logistics_carrier_account(merchant_id,id);
 
