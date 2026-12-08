@@ -41,6 +41,13 @@ class Kuaidi100LogisticsHttpClientTest {
     }
 
     @Test
+    void normalizesVirtualAndFormattedPhonesWithoutTruncatingNormalNumbers() {
+        assertEquals("1234",Kuaidi100LogisticsHttpClient.sanitizePhone("13800138000-1234"));
+        assertEquals("1234",Kuaidi100LogisticsHttpClient.sanitizePhone("138****0000-1234"));
+        assertEquals("13800138000",Kuaidi100LogisticsHttpClient.sanitizePhone("138-0013-8000"));
+    }
+
+    @Test
     void requiresPhoneForShunfengAndZhongtongBeforeCallingProvider() {
         Kuaidi100LogisticsHttpClient client=new Kuaidi100LogisticsHttpClient(
                 true,true,"customer","key","https://example.com/callback","salt",
