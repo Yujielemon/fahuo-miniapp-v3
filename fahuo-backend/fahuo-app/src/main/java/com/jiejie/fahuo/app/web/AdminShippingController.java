@@ -12,6 +12,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
 import java.util.Map;
+import java.util.LinkedHashMap;
 @RestController
 @RequestMapping("/api/v1/admin/shipping")
 @PreAuthorize("hasAuthority('SHIPPING_READ')")
@@ -32,7 +33,11 @@ public class AdminShippingController{
         return ApiResponse.success(logistics.syncByOrderNo(p.merchantId(),no,p.staffId(),wechatLogistics,kuaidi100,merchantCode));
     }
     @GetMapping public ApiResponse<AdminShippingService.Page> list(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String state,@RequestParam(required=false) String orderNo,@RequestParam(required=false) Long warehouseId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.list(p.merchantId(),state,orderNo,warehouseId,page,pageSize));}
-    @GetMapping("/carriers") public ApiResponse<Map<String,String>> carriers(){return ApiResponse.success(AdminShippingService.CARRIERS);}
+    @GetMapping("/carriers") public ApiResponse<Map<String,String>> carriers(){
+        Map<String,String> canonical=new LinkedHashMap<>(AdminShippingService.CARRIERS);
+        List.of("SF","ZTO","YTO","STO","YUNDA","JD","EMS","JT").forEach(canonical::remove);
+        return ApiResponse.success(canonical);
+    }
     @GetMapping("/tasks/{no}") public ApiResponse<AdminShippingService.Detail> detail(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){return ApiResponse.success(s.detail(p.merchantId(),no));}
     @PostMapping("/tasks/{no}") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
     public ApiResponse<AdminShippingService.Row> create(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){return ApiResponse.success(s.create(p.merchantId(),no,p.staffId()));}
