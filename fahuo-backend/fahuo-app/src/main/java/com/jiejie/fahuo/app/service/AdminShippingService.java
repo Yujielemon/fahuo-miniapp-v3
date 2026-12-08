@@ -138,6 +138,12 @@ public class AdminShippingService {
                 jdbc.update("UPDATE shipping_task SET status='SHIPPED',carrier_code=?,tracking_no=?,shipped_by=?,shipped_at=NOW(3) WHERE merchant_id=? AND id=?",c.carrierCode(),tracking,actor,m,t.id());
                 int changed=jdbc.update("UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED' WHERE merchant_id=? AND id=? AND order_status='PAID' AND fulfillment_status='UNFULFILLED'",m,o.id());
                 if(changed!=1)throw new IllegalStateException("订单发货状态发生变化");
+                // Persist the external waybill before subscribing so an early callback can be matched.
+                jdbc.update("""
+                    INSERT IGNORE INTO logistics_waybill
+                        (merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,status,created_by)
+                    VALUES(?,?,'EXTERNAL',?,?,?,'ACTIVE',?)
+                    """,m,t.id(),no,c.carrierCode(),tracking,actor);
                 event(m,t.id(),actor,"SHIP","商家确认发货");
                 // Stock was deducted at verified payment, never deduct again.
                 return row(m,no);
