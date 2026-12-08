@@ -545,7 +545,7 @@ public class Kuaidi100LabelService {
             }
             if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
                 jdbc.update("""
-                        UPDATE logistics_waybill SET provider_error_code='KUAIDI100_CALLBACK',
+                        UPDATE logistics_waybill SET print_status='FAILED',provider_error_code='KUAIDI100_CALLBACK',
                         provider_error_message='快递100推送异常，请核对账号余额及订阅状态'
                         WHERE merchant_id=? AND id=?
                         """,merchantId,waybillId);
