@@ -36,7 +36,7 @@
   <view class="version-heading">版本信息</view>
   <view class="version-row"><text class="version-label">版本标识</text><text class="version-value">{{versionInfo.version}}</text></view>
   <view class="version-row"><text class="version-label">版本阶段</text><text class="version-value">{{versionInfo.stage}}</text></view>
-  <view class="version-row"><text class="version-label">导航修复提交</text><text class="version-value version-commit">{{versionInfo.commit}}</text></view>
+  <view class="version-row"><text class="version-label">功能代码提交</text><text class="version-value version-commit">{{versionInfo.commit}}</text></view>
   <view class="version-row"><text class="version-label">GitHub PR</text><text class="version-value">{{versionInfo.pullRequest}}</text></view>
   <view class="version-note">{{versionInfo.change}}</view>
  </view>
