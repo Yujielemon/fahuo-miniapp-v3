@@ -87,7 +87,7 @@ UPDATE logistics_carrier SET
  'zhongtongkuaiyun','zhongtong','zhongyouex','kqtwl','pingandatengfei','rcwl'
  ) THEN 1 ELSE 0 END,
  supports_insurance=CASE WHEN carrier_code IN (
- 'annengwuliu','baishiwuliu','benniaosuyun','cccc58','cfss','debangkuaidi','debangwuliu','douyue','ems','huisenky',
+ 'annengwuliu','baishiwuliu','cccc58','cfss','debangkuaidi','debangwuliu','douyue','ems','huisenky',
  'idamalu','jd','jingdongkuaiyun','jtexpress','kqtwl','kuayue','lbex','lianhaowuliu','nezhasuyun','pjbest','rongyu',
  'shengtai','shentong','shunfeng','shunfengkuaiyun','shunfenglengyun','suer','sxjdfreight','tiandihuayu','xinfengwuliu',
  'xlair','youshuwuliu','ytchengnuoda','yuantong','yuantongguoji','yunda','yundadiantongda','yundakuaiyun',
