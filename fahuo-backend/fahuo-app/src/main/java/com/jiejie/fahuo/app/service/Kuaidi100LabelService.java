@@ -264,7 +264,7 @@ public class Kuaidi100LabelService {
                         VALUES(?,?,'KUAIDI100',?,?,?,?,?,?,'ACTIVE',?,?, 'SUCCESS',?,NOW(3))
                         """,merchantId,prepared.taskId(),prepared.providerOrderId(),prepared.policy().accountId(),
                         response.taskId(),response.carrierOrderNo(),prepared.policy().carrierCode(),response.trackingNo(),
-                        actor,response.labelUrl(),Set.of("IMAGE","HTML","CLOUD","ORDERFIRST").contains(prepared.policy().printType())?"PENDING":null);
+                        actor,response.labelUrl(),Set.of("IMAGE","HTML","CLOUD").contains(prepared.policy().printType())?"PENDING":null);
                 long waybillId=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
                 String responseJson=writeJson(Map.of("trackingNo",response.trackingNo(),
                         "taskId",response.taskId()==null?"":response.taskId(),
@@ -463,14 +463,18 @@ public class Kuaidi100LabelService {
             throw BusinessException.badRequest("KUAIDI100_ORDER_NO_INVALID","订单编号无效");
         return jdbc.query("""
                 SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,
-                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.print_status,l.created_at
+                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.print_status,l.created_at,
+                       (SELECT w.id FROM logistics_waybill w WHERE w.merchant_id=l.merchant_id
+                         AND w.provider='KUAIDI100' AND w.provider_order_no=l.order_id AND w.status='ACTIVE'
+                         ORDER BY w.id DESC LIMIT 1) AS waybill_id
                 FROM logistics_label_order l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                 WHERE l.merchant_id=? AND o.order_no=?
                 ORDER BY l.id DESC LIMIT 10
                 """,(r,n)->new LabelOrderSummary(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
-                r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getObject(10,LocalDateTime.class)),merchantId,orderNo);
+                r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),
+                r.getObject(10,LocalDateTime.class),r.getObject(11,Long.class)),merchantId,orderNo);
     }
 
     /**
@@ -743,7 +747,8 @@ public class Kuaidi100LabelService {
 
     public record CreateLabelCommand(String orderNo,String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
     public record LabelOrderSummary(long id,String carrierCode,String status,String trackingNo,String labelUrl,
-            String providerCode,String providerMessage,String printType,String printStatus,LocalDateTime createdAt) {}
+            String providerCode,String providerMessage,String printType,String printStatus,LocalDateTime createdAt,
+            Long waybillId) {}
     public record LabelView(long id,String orderNo,long taskId,String provider,String carrierCode,String trackingNo,
             String status,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,String providerTaskId,
             String providerErrorCode,String providerErrorMessage,LocalDateTime createdAt,LocalDateTime labelCreatedAt,String printType) {}
