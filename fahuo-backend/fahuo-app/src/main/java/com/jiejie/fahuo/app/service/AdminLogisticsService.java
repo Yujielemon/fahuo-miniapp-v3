@@ -254,8 +254,8 @@ public class AdminLogisticsService {
         });
         return sync(m,waybillId,actor,gateway,kuaidi100,merchantCode);
     }
-    public void applyKuaidi100Callback(String merchantCode,com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway.CallbackPayload payload){
-        if(payload==null||payload.tracks()==null)return;
+    public boolean applyKuaidi100Callback(String merchantCode,com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway.CallbackPayload payload){
+        if(payload==null||payload.tracks()==null)return false;
         final String trackJson;
         try{trackJson=json.writeValueAsString(payload.tracks());}
         catch(Exception ex){throw new IllegalStateException("序列化物流轨迹失败",ex);}
@@ -264,16 +264,21 @@ public class AdminLogisticsService {
             eventHash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest((payload.carrierCode()+"|"+payload.trackingNo()+"|"+trackJson).getBytes(StandardCharsets.UTF_8)));
         }catch(Exception ex){throw new IllegalStateException("物流回调摘要计算失败",ex);}
-        tx.executeWithoutResult(s->{
+        return Boolean.TRUE.equals(tx.execute(s->{
             Long merchantId=jdbc.query("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",
                 r->r.next()?r.getLong(1):null,merchantCode);
-            if(merchantId==null)return;
+            if(merchantId==null)return false;
             int inserted=jdbc.update("""
                 INSERT IGNORE INTO logistics_callback_event
                 (merchant_id,event_type,event_hash,carrier_code,tracking_no,event_status)
                 VALUES(?,'TRACK',?,?,?,'RECEIVED')
                 """,merchantId,eventHash,payload.carrierCode(),payload.trackingNo());
-            if(inserted!=1)return;
+            if(inserted!=1){
+                String old=jdbc.query("SELECT event_status FROM logistics_callback_event WHERE merchant_id=? AND event_hash=?",
+                    r->r.next()?r.getString(1):null,merchantId,eventHash);
+                if("MATCHED".equals(old))return true;
+                if(!"UNMATCHED".equals(old))return false;
+            }
             String canonical=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(payload.carrierCode());
             Long waybillId=jdbc.query("""
                 SELECT l.id FROM logistics_waybill l
@@ -283,9 +288,9 @@ public class AdminLogisticsService {
                 LIMIT 1 FOR UPDATE
                 """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
             if(waybillId==null){
-                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
+                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
                     merchantId,eventHash);
-                return;
+                return false;
             }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
             String callbackKey=UUID.randomUUID().toString();
@@ -295,7 +300,8 @@ public class AdminLogisticsService {
                 """,callbackKey,trackJson,merchantId,waybillId);
             jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                 merchantId,eventHash);
-        });
+            return true;
+        }));
     }
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
     public PrintJob cancelQueued(long m,long id,long actor,String note){
