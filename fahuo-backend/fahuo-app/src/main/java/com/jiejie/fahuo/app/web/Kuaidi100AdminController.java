@@ -3,6 +3,7 @@ package com.jiejie.fahuo.app.web;
 import com.jiejie.fahuo.app.logistics.Kuaidi100CredentialCipher;
 import com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient;
 import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
+import com.jiejie.fahuo.app.logistics.Kuaidi100SubscriptionOutboxWorker;
 import com.jiejie.fahuo.app.service.Kuaidi100AccountService;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
@@ -21,16 +22,25 @@ public class Kuaidi100AdminController {
     private final Kuaidi100CredentialCipher cipher;
     private final Kuaidi100ElectronicWaybillClient labelClient;
     private final Kuaidi100LogisticsGateway queryGateway;
+    private final Kuaidi100SubscriptionOutboxWorker subscriptions;
 
     public Kuaidi100AdminController(Kuaidi100AccountService accounts,Kuaidi100CredentialCipher cipher,
-            Kuaidi100ElectronicWaybillClient labelClient,Kuaidi100LogisticsGateway queryGateway) {
-        this.accounts=accounts;this.cipher=cipher;this.labelClient=labelClient;this.queryGateway=queryGateway;
+            Kuaidi100ElectronicWaybillClient labelClient,Kuaidi100LogisticsGateway queryGateway,
+            Kuaidi100SubscriptionOutboxWorker subscriptions) {
+        this.accounts=accounts;this.cipher=cipher;this.labelClient=labelClient;this.queryGateway=queryGateway;this.subscriptions=subscriptions;
     }
 
     @GetMapping("/status")
     public ApiResponse<Kuaidi100Status> status() {
         return ApiResponse.success(new Kuaidi100Status(queryGateway.enabled(),queryGateway.subscriptionEnabled(),
                 queryGateway.callbackEnabled(),labelClient.enabled(),cipher.configured()));
+    }
+
+    @PostMapping("/waybills/{id}/subscription-retry")
+    @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_SYNC')")
+    public ApiResponse<Kuaidi100SubscriptionOutboxWorker.JobView> retrySubscription(
+            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long id) {
+        return ApiResponse.success(subscriptions.retry(p.merchantId(),p.staffId(),id));
     }
 
     @GetMapping("/carriers")
