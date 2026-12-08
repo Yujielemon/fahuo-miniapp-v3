@@ -52,6 +52,11 @@ public class Kuaidi100LabelService {
 
     public LabelView createLabel(long merchantId,long actor,CreateLabelCommand command) {
         validate(command);
+        String normalizedCarrier=normalizeCarrier(command.carrierCode());
+        if(!Objects.equals(normalizedCarrier,command.carrierCode())) {
+            command=new CreateLabelCommand(command.orderNo(),normalizedCarrier,command.requestKey(),
+                    command.weight(),command.cargo(),command.remark());
+        }
         if(!client.enabled()) bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用或缺少企业版 Key/Secret");
         LabelView byKey=findByRequestKey(merchantId,command.requestKey());
         if(byKey!=null)return byKey;
@@ -465,10 +470,19 @@ public class Kuaidi100LabelService {
     private static void validate(CreateLabelCommand c) {
         if(c==null||c.orderNo()==null||!c.orderNo().matches("[A-Za-z0-9._:-]{1,32}")
                 ||c.requestKey()==null||!c.requestKey().matches("[A-Za-z0-9_-]{16,36}")
-                ||(c.carrierCode()!=null&&!c.carrierCode().isBlank()&&!c.carrierCode().matches("[a-z0-9]{2,24}"))
+                ||(c.carrierCode()!=null&&!c.carrierCode().isBlank()&&!c.carrierCode().matches("[A-Za-z0-9]{2,24}"))
                 ||(c.weight()!=null&&(c.weight().compareTo(BigDecimal.ZERO)<=0||c.weight().compareTo(new BigDecimal("1000"))>0||c.weight().scale()>3))
                 ||(c.cargo()!=null&&c.cargo().length()>96)||(c.remark()!=null&&c.remark().length()>255))
             throw BusinessException.badRequest("KUAIDI100_LABEL_COMMAND_INVALID","电子面单申请参数无效");
+    }
+    private static String normalizeCarrier(String code) {
+        if(code==null||code.isBlank())return null;
+        return switch(code.trim().toUpperCase(Locale.ROOT)) {
+            case "SF" -> "shunfeng"; case "ZTO" -> "zhongtong"; case "YTO" -> "yuantong";
+            case "STO" -> "shentong"; case "YUNDA" -> "yunda"; case "JD" -> "jd";
+            case "EMS" -> "ems"; case "JT" -> "jtexpress";
+            default -> code.trim().toLowerCase(Locale.ROOT);
+        };
     }
     private static void put(Map<String,Object> map,String key,String value){if(StringUtils.hasText(value))map.put(key,value.trim());}
     private static String text(Map<String,Object> map,String key){Object v=map.get(key);return v==null?"":String.valueOf(v);}
