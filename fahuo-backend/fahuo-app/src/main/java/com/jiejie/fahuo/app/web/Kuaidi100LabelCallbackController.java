@@ -47,7 +47,9 @@ public class Kuaidi100LabelCallbackController {
                     .body(Map.of("result",false,"returnCode","401","message","签名验证失败"));
         }
         try {
-            labels.applyLabelCallback(taskId,param,pushType,type);
+            if(!labels.applyLabelCallback(taskId,param,pushType,type))
+                return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                        .body(Map.of("result",false,"returnCode","503","message","运单尚未登记，请稍后重试"));
             return ResponseEntity.ok(Map.of("result",true,"returnCode","200","message","成功"));
         } catch(RuntimeException ex) {
             log.warn("Failed to process Kuaidi100 electronic-label callback",ex);
