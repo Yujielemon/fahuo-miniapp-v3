@@ -1895,7 +1895,7 @@ class Stage0MysqlIntegrationTest {
 
 
     @Test
-    void warehouseOperationsProtectReservationsAndRequireIndependentReview(){
+    void warehouseOperationsProtectReservationsAndAllowSuperAdminSelfApproval(){
         JdbcTemplate jdbc=freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('warehouse-test','仓库测试')");
@@ -1970,6 +1970,9 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0,svc.saveWarehouse(m,empty.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("C","空仓",null,0,false,2)).status());
         assertEquals(0L,svc.stocks(m+1,null,null,false,1,20).total());
         assertThrows(BusinessException.class,()->svc.review(m+1,transfer.id(),reviewer,true,"越权"));
+        var adminOnly=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-admin-single-0001","INBOUND",empty.id(),null,sku,2L,"超级管理员单人审批验收"));
+        assertEquals("APPROVED",svc.review(m,adminOnly.id(),actor,true,"超级管理员审批",true).status());
+        assertEquals(2L,svc.stocks(m,empty.id(),sku,false,1,20).items().get(0).onHand());
     }
 
     @Test
