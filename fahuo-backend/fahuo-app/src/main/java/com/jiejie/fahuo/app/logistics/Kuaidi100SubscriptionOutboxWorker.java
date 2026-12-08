@@ -8,7 +8,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import com.jiejie.fahuo.app.service.OperationLogService;
+import com.jiejie.fahuo.system.service.OperationLogService;
 import com.jiejie.fahuo.common.exception.BusinessException;
 
 import java.util.List;
