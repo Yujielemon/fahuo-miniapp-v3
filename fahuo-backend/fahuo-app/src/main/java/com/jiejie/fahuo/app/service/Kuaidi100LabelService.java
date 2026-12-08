@@ -187,7 +187,8 @@ public class Kuaidi100LabelService {
         Map<String,Object> p=new LinkedHashMap<>();
         put(p,"partnerId",credentials.get("partnerId"));put(p,"partnerKey",credentials.get("partnerKey"));
         put(p,"partnerSecret",credentials.get("partnerSecret"));put(p,"partnerName",credentials.get("partnerName"));
-        put(p,"net",credentials.get("net"));put(p,"code",credentials.get("code"));put(p,"checkMan",credentials.get("checkMan"));
+        put(p,"net",credentials.get("net"));put(p,"tbNet",credentials.get("tbNet"));
+        put(p,"code",credentials.get("code"));put(p,"checkMan",credentials.get("checkMan"));
         p.put("kuaidicom",policy.carrierCode());
         Map<String,Object> receiver=new LinkedHashMap<>();
         receiver.put("name",prepared.recipientName());
