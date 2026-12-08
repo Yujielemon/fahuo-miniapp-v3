@@ -147,13 +147,17 @@ public class AdminShippingService {
         try { carrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(c.carrierCode()); }
         catch(IllegalArgumentException ex) { bad("SHIPPING_TRACKING_INVALID","请选择有效的快递公司"); return null; }
         if(!CARRIERS.containsKey(carrierCode))bad("SHIPPING_TRACKING_INVALID","请选择有效的快递公司");
+        String legacyCarrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(carrierCode);
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
         ShipOutcome outcome;
         try{
             outcome=tx.execute(s->{
                 Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
                 if("SHIPPED".equals(t.status())){
-                    if(Objects.equals(t.carrier(),carrierCode)&&Objects.equals(t.tracking(),tracking))return new ShipOutcome(row(m,no),false);
+                    String taskCarrier=t.carrier();
+                    try{taskCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(taskCarrier);}
+                    catch(IllegalArgumentException ignored){}
+                    if(Objects.equals(taskCarrier,carrierCode)&&Objects.equals(t.tracking(),tracking))return new ShipOutcome(row(m,no),false);
                     bad("SHIPPING_ALREADY_SHIPPED","已发货单不可重复修改");
                 }
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
@@ -161,8 +165,9 @@ public class AdminShippingService {
                 orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
                 var label=jdbc.query("SELECT carrier_code,tracking_no FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
                     r->r.next()?List.of(r.getString(1),r.getString(2)):null,m,t.id());
-                if(label!=null&&(!label.get(0).equals(carrierCode)||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
-                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,tracking,t.id()).isEmpty())
+                String labelCarrier=label==null?null:com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label.get(0));
+                if(label!=null&&(!Objects.equals(labelCarrier,carrierCode)||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
+                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code IN (?,?) AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,legacyCarrierCode,tracking,t.id()).isEmpty())
                     bad("SHIPPING_WAYBILL_DUPLICATE","物流单号已登记在其他运单或已作废");
                 if(!jdbc.query("""
                     SELECT j.id FROM logistics_print_job j JOIN logistics_waybill l ON l.merchant_id=j.merchant_id AND l.id=j.waybill_id
