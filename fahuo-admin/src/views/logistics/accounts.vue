@@ -24,6 +24,7 @@ const accountForm=reactive({warehouseId:0,carrierCode:'',accountName:'',enabled:
 const sender=reactive<Sender>({warehouseId:0,senderName:'',senderMobile:'',senderCompany:'',province:'',city:'',district:'',detailAddress:''})
 const selectedCarrier = computed(()=>carriers.value.find(c=>c.carrierCode===accountForm.carrierCode)||null)
 function productsForCarrier(code:string){return carriers.value.find(c=>c.carrierCode===code)?.productTypes||[]}
+function carrierSupportsTemplate(code:string){return carriers.value.find(c=>c.carrierCode===code)?.supportsLabelTemplate??true}
 function credentialField(code:string){return selectedCarrier.value?.credentialFields.find(f=>f.fieldCode===code)||null}
 function credentialLabel(code:string,fallback:string){return credentialField(code)?.fieldLabel||fallback}
 function credentialDefault(code:string){return credentialField(code)?.defaultValue||''}
@@ -112,12 +113,17 @@ function addPolicy(){
   const productTypes=productsForCarrier(account.carrierCode)
   policies.value.push({warehouseId:selectedWarehouseId.value||0,carrierCode:account.carrierCode,accountId:account.id,
     priorityNo:policies.value.length+1,autoSelect:true,enabled:true,payType:'SHIPPER',expType:productTypes[0]||'标准快递',
-    printType:'IMAGE',templateId:'',childTemplateId:'',backTemplateId:'',printerSiid:'',
+    printType:carrierSupportsTemplate(account.carrierCode)?'IMAGE':'NON',templateId:'',childTemplateId:'',backTemplateId:'',printerSiid:'',
     defaultCargo:'服装',defaultWeight:null})
 }
 function accountChanged(row:Policy){
   const account=accounts.value.find(a=>a.id===row.accountId)
-  if(account){row.carrierCode=account.carrierCode;const products=productsForCarrier(row.carrierCode);if(products.length&&!products.includes(row.expType||''))row.expType=products[0]}
+  if(account){
+    row.carrierCode=account.carrierCode
+    const products=productsForCarrier(row.carrierCode)
+    if(products.length&&!products.includes(row.expType||''))row.expType=products[0]
+    if(!carrierSupportsTemplate(row.carrierCode))row.printType='NON'
+  }
 }
 async function savePolicies(){
   if(!canPolicy.value||saving.value)return
@@ -198,7 +204,7 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
           <el-table-column label="启用" width="80"><template #default="{row}"><el-switch v-model="row.enabled" :disabled="!canPolicy"/></template></el-table-column>
           <el-table-column label="付款方式" width="125"><template #default="{row}"><el-select v-model="row.payType" :disabled="!canPolicy"><el-option label="寄方付" value="SHIPPER"/><el-option label="到付" value="CONSIGNEE"/><el-option label="月结" value="MONTHLY"/><el-option label="第三方付" value="THIRDPARTY"/></el-select></template></el-table-column>
           <el-table-column label="产品类型 expType" min-width="180"><template #default="{row}"><el-select v-model="row.expType" :disabled="!canPolicy" filterable allow-create default-first-option placeholder="选择或填写产品类型" style="width:100%"><el-option v-for="v in productsForCarrier(row.carrierCode)" :key="v" :label="v" :value="v"/></el-select></template></el-table-column>
-          <el-table-column label="打印模式" width="125"><template #default="{row}"><el-select v-model="row.printType" :disabled="!canPolicy"><el-option label="图片/本地" value="IMAGE"/><el-option label="云打印" value="CLOUD"/><el-option label="先下单后打印" value="ORDERFIRST"/><el-option label="只下单" value="NON"/></el-select></template></el-table-column>
+          <el-table-column label="打印模式" width="145"><template #default="{row}"><el-select v-model="row.printType" :disabled="!canPolicy"><el-option label="图片/本地" value="IMAGE" :disabled="!carrierSupportsTemplate(row.carrierCode)"/><el-option label="HTML/本地" value="HTML" :disabled="!carrierSupportsTemplate(row.carrierCode)"/><el-option label="云打印" value="CLOUD" :disabled="!carrierSupportsTemplate(row.carrierCode)"/><el-option label="先下单后打印" value="ORDERFIRST" :disabled="!carrierSupportsTemplate(row.carrierCode)"/><el-option label="只下单/网点打印" value="NON"/></el-select></template></el-table-column>
           <el-table-column label="模板ID" min-width="150"><template #default="{row}"><el-input v-model="row.templateId" :disabled="!canPolicy" placeholder="快递100模板ID"/></template></el-table-column>
           <el-table-column label="打印机SIID" min-width="140"><template #default="{row}"><el-input v-model="row.printerSiid" :disabled="!canPolicy" placeholder="云打印设备"/></template></el-table-column>
           <el-table-column label="默认货物" min-width="110"><template #default="{row}"><el-input v-model="row.defaultCargo" :disabled="!canPolicy"/></template></el-table-column>
