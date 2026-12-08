@@ -8,6 +8,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.jiejie.fahuo.app.service.OperationLogService;
+import com.jiejie.fahuo.common.exception.BusinessException;
 
 import java.util.List;
 
@@ -18,11 +20,59 @@ public class Kuaidi100SubscriptionOutboxWorker {
     private final TransactionTemplate tx;
     private final Kuaidi100LogisticsGateway gateway;
     private final boolean workerEnabled;
+    private final OperationLogService logs;
 
     public Kuaidi100SubscriptionOutboxWorker(JdbcTemplate jdbc,PlatformTransactionManager manager,
-            Kuaidi100LogisticsGateway gateway,
+            Kuaidi100LogisticsGateway gateway,OperationLogService logs,
             @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled) {
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.gateway=gateway;this.workerEnabled=workerEnabled;
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.gateway=gateway;this.logs=logs;this.workerEnabled=workerEnabled;
+    }
+
+    public JobView retry(long merchantId,long actor,long waybillId) {
+        if(gateway==null||!gateway.subscriptionEnabled())
+            throw BusinessException.badRequest("KUAIDI100_SUBSCRIPTION_DISABLED","快递100轨迹订阅未启用");
+        return tx.execute(status -> {
+            WaybillState waybill=jdbc.query("""
+                    SELECT l.provider,l.status,t.status
+                    FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    """,r->r.next()?new WaybillState(r.getString(1),r.getString(2),r.getString(3)):null,
+                    merchantId,waybillId);
+            if(waybill==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            if("WECHAT".equals(waybill.provider())||!"ACTIVE".equals(waybill.waybillStatus())||!"SHIPPED".equals(waybill.taskStatus()))
+                throw BusinessException.badRequest("KUAIDI100_SUBSCRIPTION_SCOPE","仅已发货的外部/Kuaidi100有效运单支持重试订阅");
+            JobView job=jdbc.query("""
+                    SELECT id,status,attempt_count,max_attempts FROM logistics_provider_job
+                    WHERE merchant_id=? AND waybill_id=? AND job_type='TRACK_SUBSCRIBE' FOR UPDATE
+                    """,r->r.next()?new JobView(r.getLong(1),r.getString(2),r.getInt(3),r.getInt(4)):null,
+                    merchantId,waybillId);
+            if(job==null) {
+                jdbc.update("""
+                        INSERT INTO logistics_provider_job(merchant_id,waybill_id,job_type,status,next_attempt_at)
+                        VALUES(?,?,'TRACK_SUBSCRIBE','PENDING',NOW(3))
+                        """,merchantId,waybillId);
+            } else if("SUCCEEDED".equals(job.status())) {
+                return job;
+            } else if("PENDING".equals(job.status())||"PROCESSING".equals(job.status())||"RETRY".equals(job.status())) {
+                throw BusinessException.conflict("KUAIDI100_SUBSCRIPTION_IN_PROGRESS","轨迹订阅任务仍在处理中，请勿重复提交");
+            } else if("DEAD".equals(job.status())) {
+                jdbc.update("""
+                        UPDATE logistics_provider_job SET status='PENDING',attempt_count=0,last_error=NULL,
+                        next_attempt_at=NOW(3),updated_at=NOW(3)
+                        WHERE merchant_id=? AND waybill_id=? AND job_type='TRACK_SUBSCRIBE'
+                        """,merchantId,waybillId);
+            } else {
+                throw BusinessException.conflict("KUAIDI100_SUBSCRIPTION_STATE","当前订阅任务状态不允许重试");
+            }
+            logs.record(merchantId,actor,"LOGISTICS","TRACK_SUBSCRIPTION_RETRY","WAYBILL",waybillId,
+                    "人工重新排队快递100轨迹订阅",null,null);
+            return jdbc.query("""
+                    SELECT id,status,attempt_count,max_attempts FROM logistics_provider_job
+                    WHERE merchant_id=? AND waybill_id=? AND job_type='TRACK_SUBSCRIBE'
+                    """,r->r.next()?new JobView(r.getLong(1),r.getString(2),r.getInt(3),r.getInt(4)):null,
+                    merchantId,waybillId);
+        });
     }
 
     @Scheduled(fixedDelayString="${fahuo.logistics.kuaidi100.outbox-worker-ms:5000}")
@@ -93,4 +143,6 @@ public class Kuaidi100SubscriptionOutboxWorker {
 
     private record Job(long id,long merchantId,long waybillId,int attempt,int maxAttempts) {}
     private record Subscription(String carrierCode,String trackingNo,String recipientPhone) {}
+    private record WaybillState(String provider,String waybillStatus,String taskStatus) {}
+    public record JobView(long id,String status,int attemptCount,int maxAttempts) {}
 }
