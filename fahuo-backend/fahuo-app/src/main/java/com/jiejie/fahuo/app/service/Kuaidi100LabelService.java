@@ -209,8 +209,8 @@ public class Kuaidi100LabelService {
         put(p,"remark",command.remark());
         p.put("printType",policy.printType());
         String net=credentials.getOrDefault("net","").toLowerCase(Locale.ROOT);
-        boolean platformAccount=Set.of("taobao","cainiao","jdalpha","pinduoduoWx","douyin","kuaishou",
-                "weipinhui","wechatChannels","xiaohongshu").contains(net);
+        boolean platformAccount=Set.of("taobao","cainiao","jdalpha","pinduoduowx","douyin","kuaishou",
+                "weipinhui","wechatchannels","xiaohongshu").contains(net);
         if(Set.of("IMAGE","HTML","CLOUD").contains(policy.printType())
                 && !platformAccount && !StringUtils.hasText(policy.templateId()))
             bad("KUAIDI100_TEMPLATE_REQUIRED","当前网点账号必须配置快递100面单模板ID");
