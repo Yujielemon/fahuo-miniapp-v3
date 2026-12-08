@@ -511,27 +511,44 @@ public class Kuaidi100LabelService {
         }
     }
 
-    public void applyLabelCallback(String taskId,String rawParam,String pushType,String type) {
-        if(!StringUtils.hasText(taskId)||taskId.length()>64||!StringUtils.hasText(rawParam)||rawParam.length()>65536)return;
+    public boolean applyLabelCallback(String taskId,String rawParam,String pushType,String type) {
+        if(!StringUtils.hasText(taskId)||taskId.length()>64||!StringUtils.hasText(rawParam)||rawParam.length()>65536)return false;
         String kind=StringUtils.hasText(pushType)?pushType.trim():trim(type);
         String eventType="exception".equalsIgnoreCase(kind)?"LABEL_EXCEPTION":"LABEL_PRINT";
         String eventHash=sha256(eventType+"|"+taskId+"|"+rawParam);
         Long merchantId=jdbc.query("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",
                 r->r.next()?r.getLong(1):null,merchantCode);
-        if(merchantId==null)return;
-        tx.executeWithoutResult(status -> {
+        if(merchantId==null)return false;
+        return Boolean.TRUE.equals(tx.execute(status -> {
             int inserted=jdbc.update("""
                     INSERT IGNORE INTO logistics_callback_event
                     (merchant_id,event_type,event_hash,provider_task_id,event_status)
                     VALUES(?,?,?,?,?)
                     """,merchantId,eventType,eventHash,taskId,kind);
-            if(inserted!=1)return;
+            if(inserted!=1) {
+                String old=jdbc.query("SELECT event_status FROM logistics_callback_event WHERE merchant_id=? AND event_hash=?",
+                        r->r.next()?r.getString(1):null,merchantId,eventHash);
+                if("MATCHED".equals(old))return true;
+                if(!"UNMATCHED".equals(old)&&!"RECEIVED".equals(old))return false;
+            }
+            Long waybillId=jdbc.query("""
+                    SELECT id FROM logistics_waybill
+                    WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
+                    LIMIT 1 FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,taskId);
+            if(waybillId==null) {
+                jdbc.update("""
+                        UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL
+                        WHERE merchant_id=? AND event_hash=?
+                        """,merchantId,eventHash);
+                return false;
+            }
             if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
                 jdbc.update("""
                         UPDATE logistics_waybill SET provider_error_code='KUAIDI100_CALLBACK',
                         provider_error_message='快递100推送异常，请核对账号余额及订阅状态'
-                        WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
-                        """,merchantId,taskId);
+                        WHERE merchant_id=? AND id=?
+                        """,merchantId,waybillId);
             } else {
                 try {
                     Map<String,Object> payload=json.readValue(rawParam,new TypeReference<Map<String,Object>>(){});
@@ -540,21 +557,22 @@ public class Kuaidi100LabelService {
                             "201".equals(remoteStatus)?"FAILED":"UNKNOWN";
                     jdbc.update("""
                             UPDATE logistics_waybill SET print_status=?,provider_error_message=?
-                            WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
-                            """,printStatus,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,taskId);
+                            WHERE merchant_id=? AND id=?
+                            """,printStatus,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,waybillId);
                 } catch(Exception ex) {
                     jdbc.update("""
                             UPDATE logistics_waybill SET print_status='UNKNOWN',
                             provider_error_message='快递100打印回调格式无法识别'
-                            WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
-                            """,merchantId,taskId);
+                            WHERE merchant_id=? AND id=?
+                            """,merchantId,waybillId);
                 }
             }
             jdbc.update("""
-                    UPDATE logistics_callback_event SET processed_at=NOW(3)
+                    UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3)
                     WHERE merchant_id=? AND event_hash=?
                     """,merchantId,eventHash);
-        });
+            return true;
+        }));
     }
 
     public LabelView getWaybill(long merchantId,long id) {
