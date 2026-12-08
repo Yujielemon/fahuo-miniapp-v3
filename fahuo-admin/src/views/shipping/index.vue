@@ -15,9 +15,10 @@ interface BatchItem {orderNo:string;carrierCode:string;trackingNo:string}
 interface BatchResult {orderNo:string;success:boolean;code:string}
 interface Address {recipientName:string;phone:string;province:string;city:string;district:string;detailAddress:string}
 interface LabelView {id:number;orderNo:string;carrierCode:string;trackingNo:string;labelUrl:string|null;labelOrderStatus:string;printStatus:string|null}
+interface LabelOrderSummary {id:number;carrierCode:string;status:string;trackingNo:string|null;labelUrl:string|null;providerCode:string|null;providerMessage:string|null;createdAt:string}
 const rows=ref<Row[]>([]),total=ref(0),page=ref(1),state=ref('WAITING'),no=ref(''),warehouseId=ref<number>(),loading=ref(false),busy=ref(false)
 const carriers=ref<Record<string,string>>({}),selected=ref<Row[]>([]),visible=ref(false),detail=ref<Detail|null>(null),checks=ref<Record<number,number>>({}),carrier=ref(''),tracking=ref(''),address=ref<Address|null>(null)
-const batchVisible=ref(false),batchRows=ref<BatchItem[]>([]),batchResults=ref<BatchResult[]>([]),labelUrl=ref<string|null>(null)
+const batchVisible=ref(false),batchRows=ref<BatchItem[]>([]),batchResults=ref<BatchResult[]>([]),labelUrl=ref<string|null>(null),labelAttempts=ref<LabelOrderSummary[]>([])
 const labels:Record<string,string>={WAITING:'待建任务',PICKING:'拣货中',PACKED:'已打包',SHIPPED:'已发货',CANCELLED:'任务取消',ALL:'全部',PAID:'已付款',PAYMENT_REVIEW:'支付待核实'}
 let seq=0,detailSeq=0
 async function load(){
@@ -27,9 +28,18 @@ async function load(){
   finally{if(n===seq)loading.value=false}
 }
 function search(){page.value=1;void load()}
+async function loadLabelAttempts(orderNo:string){
+  try{
+    const {data}=await http.get<ApiResponse<LabelOrderSummary[]>>('/v1/admin/logistics/kuaidi100/label-orders',{params:{orderNo}})
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    labelAttempts.value=data.data||[]
+    const latest=labelAttempts.value.find(x=>x.status==='SUCCESS')
+    if(latest){carrier.value=latest.carrierCode;tracking.value=latest.trackingNo||tracking.value;labelUrl.value=latest.labelUrl}
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+}
 async function open(orderNo:string){
-  const n=++detailSeq;visible.value=true;detail.value=null;address.value=null;checks.value={};carrier.value='';tracking.value='';labelUrl.value=null
-  try{const {data}=await http.get<ApiResponse<Detail>>(base+'/tasks/'+encodeURIComponent(orderNo));if(data.code!=='SUCCESS')throw new Error(data.message);if(n===detailSeq){detail.value=data.data;carrier.value=data.data.order.carrierCode||'';tracking.value=data.data.order.trackingNo||''}}
+  const n=++detailSeq;visible.value=true;detail.value=null;address.value=null;checks.value={};carrier.value='';tracking.value='';labelUrl.value=null;labelAttempts.value=[]
+  try{const {data}=await http.get<ApiResponse<Detail>>(base+'/tasks/'+encodeURIComponent(orderNo));if(data.code!=='SUCCESS')throw new Error(data.message);if(n===detailSeq){detail.value=data.data;carrier.value=data.data.order.carrierCode||'';tracking.value=data.data.order.trackingNo||'';await loadLabelAttempts(orderNo)}}
   catch(e){if(n===detailSeq)ElMessage.error(getErrorMessage(e))}
 }
 async function reveal(){
@@ -85,6 +95,20 @@ async function createKuaidi100Label(){
   }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
 }
+async function reconcileLabel(row:LabelOrderSummary){
+  if(busy.value)return
+  busy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/label-orders/'+row.id+'/reconcile')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    carrier.value=data.data.carrierCode;tracking.value=data.data.trackingNo;labelUrl.value=data.data.labelUrl
+    await loadLabelAttempts(data.data.orderNo)
+    if(data.data.labelUrl)ElMessage.success('已核对原电子面单并刷新面单链接')
+    else ElMessage.warning('运单已核对，面单链接仍在生成；可在48小时内稍后再次刷新')
+    await load()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{busy.value=false}
+}
 function beginBatch(){
   if(!selected.value.length||selected.value.length>20){ElMessage.warning('请选择1至20条已打包任务');return}
   batchRows.value=selected.value.map(r=>({orderNo:r.orderNo,carrierCode:'',trackingNo:''}));batchResults.value=[];batchVisible.value=true
@@ -125,7 +149,7 @@ onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,st
         <el-button v-if="(!detail.order.taskStatus||detail.order.taskStatus==='CANCELLED')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary"  :disabled="!!detail.fulfillmentBlockReason" @click="action('create')">生成拣货任务</el-button>
         <el-button v-if="detail.order.taskStatus==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary"  :disabled="!!detail.fulfillmentBlockReason" @click="action('pack')">确认核对并打包</el-button>
         <el-button v-if="['PICKING','PACKED'].includes(detail.order.taskStatus||'')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" @click="action('cancel')">取消任务</el-button>
-        <template v-if="detail.order.taskStatus==='PACKED'||detail.order.taskStatus==='SHIPPED'"><h3>物流信息</h3><el-form inline><el-form-item label="物流公司"><el-select v-model="carrier" :disabled="detail.order.taskStatus==='SHIPPED'" clearable placeholder="留空按仓库优先级自动选择" style="width:220px"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></el-form-item><el-form-item label="物流单号"><el-input v-model="tracking" maxlength="64" :disabled="detail.order.taskStatus==='SHIPPED'"/></el-form-item></el-form><div v-if="labelUrl" style="margin:8px 0"><el-link type="primary" :href="labelUrl" target="_blank" rel="noopener">打开快递100电子面单</el-link><span style="margin-left:8px;color:#909399">请核对收寄件信息和纸质面单</span></div><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&!tracking" type="success" :loading="busy" @click="createKuaidi100Label">申请快递100电子面单</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('SHIPPING_CONFIRM')" type="primary" :loading="busy" :disabled="!!detail.fulfillmentBlockReason||!carrier||!tracking" @click="action('ship')">确认发货</el-button><el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" :loading="busy" @click="syncTrack">同步物流轨迹</el-button></template>
+        <template v-if="detail.order.taskStatus==='PACKED'||detail.order.taskStatus==='SHIPPED'"><h3>物流信息</h3><div v-for="attempt in labelAttempts" :key="attempt.id" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0"><el-tag :type="attempt.status==='SUCCESS'?'success':attempt.status==='FAILED'?'danger':'warning'">{{attempt.carrierCode}} / {{attempt.status}}</el-tag><span v-if="attempt.providerMessage" style="color:#909399;font-size:12px">{{attempt.providerMessage}}</span><el-link v-if="attempt.labelUrl" :href="attempt.labelUrl" target="_blank" type="primary">打开面单</el-link><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&(attempt.status==='PENDING'||attempt.status==='UNKNOWN'||(attempt.status==='SUCCESS'&&!attempt.labelUrl))" link type="primary" :loading="busy" @click="reconcileLabel(attempt)">核对/刷新面单</el-button></div><el-form inline><el-form-item label="物流公司"><el-select v-model="carrier" :disabled="detail.order.taskStatus==='SHIPPED'" clearable placeholder="留空按仓库优先级自动选择" style="width:220px"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></el-form-item><el-form-item label="物流单号"><el-input v-model="tracking" maxlength="64" :disabled="detail.order.taskStatus==='SHIPPED'"/></el-form-item></el-form><div v-if="labelUrl" style="margin:8px 0"><el-link type="primary" :href="labelUrl" target="_blank" rel="noopener">打开快递100电子面单</el-link><span style="margin-left:8px;color:#909399">请核对收寄件信息和纸质面单</span></div><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&!tracking" type="success" :loading="busy" @click="createKuaidi100Label">申请快递100电子面单</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('SHIPPING_CONFIRM')" type="primary" :loading="busy" :disabled="!!detail.fulfillmentBlockReason||!carrier||!tracking" @click="action('ship')">确认发货</el-button><el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" :loading="busy" @click="syncTrack">同步物流轨迹</el-button></template>
         <h3>发货操作记录</h3><el-table :data="detail.events"><el-table-column prop="operatorId" label="操作人"/><el-table-column prop="action" label="动作"/><el-table-column prop="note" label="说明" min-width="180"/><el-table-column prop="createdAt" label="时间" min-width="180"/></el-table>
       </template>
     </el-dialog>
