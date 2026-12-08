@@ -256,10 +256,10 @@ public class Kuaidi100LabelService {
                         INSERT INTO logistics_waybill
                         (merchant_id,task_id,provider,provider_order_no,account_id,kuaidi100_task_id,kd_com_order_num,
                          carrier_code,tracking_no,status,created_by,label_url,label_order_status,print_status,label_created_at)
-                        VALUES(?,?,'KUAIDI100',?,?,?,?,?,?,'ACTIVE',?,?, 'SUCCESS','PENDING',NOW(3))
+                        VALUES(?,?,'KUAIDI100',?,?,?,?,?,?,'ACTIVE',?,?, 'SUCCESS',?,NOW(3))
                         """,merchantId,prepared.taskId(),prepared.providerOrderId(),prepared.policy().accountId(),
                         response.taskId(),response.carrierOrderNo(),prepared.policy().carrierCode(),response.trackingNo(),
-                        actor,response.labelUrl());
+                        actor,response.labelUrl(),"CLOUD".equals(prepared.policy().printType())?"PENDING":null);
                 long waybillId=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
                 String responseJson=writeJson(Map.of("trackingNo",response.trackingNo(),
                         "taskId",response.taskId()==null?"":response.taskId(),
@@ -399,14 +399,15 @@ public class Kuaidi100LabelService {
         if(orderNo==null||!orderNo.matches("[A-Za-z0-9._:-]{1,32}"))
             throw BusinessException.badRequest("KUAIDI100_ORDER_NO_INVALID","订单编号无效");
         return jdbc.query("""
-                SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,l.created_at
+                SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,
+                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.created_at
                 FROM logistics_label_order l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                 WHERE l.merchant_id=? AND o.order_no=?
                 ORDER BY l.id DESC LIMIT 10
                 """,(r,n)->new LabelOrderSummary(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
-                r.getString(5),r.getString(6),r.getString(7),r.getObject(8,LocalDateTime.class)),merchantId,orderNo);
+                r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getObject(9,LocalDateTime.class)),merchantId,orderNo);
     }
 
     /**
@@ -419,14 +420,14 @@ public class Kuaidi100LabelService {
             ReconcileContext row=jdbc.query("""
                     SELECT l.id,l.task_id,l.order_id,o.order_no,t.warehouse_id,t.status,l.carrier_code,
                            l.account_id,l.status,l.request_payload_ciphertext,l.label_url,l.tracking_no,
-                           l.created_at
+                           JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.created_at
                     FROM logistics_label_order l
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                     WHERE l.merchant_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new ReconcileContext(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
                     r.getLong(5),r.getString(6),r.getString(7),r.getLong(8),r.getString(9),r.getString(10),
-                    r.getString(11),r.getString(12),r.getObject(13,LocalDateTime.class),null):null,
+                    r.getString(11),r.getString(12),r.getString(13),r.getObject(14,LocalDateTime.class),null):null,
                     merchantId,labelOrderId);
             if(row==null)throw BusinessException.notFound("KUAIDI100_LABEL_ORDER_NOT_FOUND","电子面单申请记录不存在");
             if(!Set.of("PENDING","UNKNOWN","SUCCESS").contains(row.status()))
@@ -451,9 +452,11 @@ public class Kuaidi100LabelService {
             return row;
         });
         if(context.waybillId()!=null) {
-            if("SUCCESS".equals(context.status())&&!StringUtils.hasText(context.labelUrl())) {
-                // A successful order can return its label link asynchronously. Re-fetching the same orderId is safe.
-            } else return getWaybill(merchantId,context.waybillId());
+            boolean imageLinkPending="SUCCESS".equals(context.status())
+                    && Set.of("IMAGE","HTML").contains(context.printType())
+                    && !StringUtils.hasText(context.labelUrl());
+            if(!imageLinkPending)return getWaybill(merchantId,context.waybillId());
+            // A successful IMAGE/HTML order can return its label link asynchronously. Re-fetching the same orderId is safe.
         }
 
         final Map<String,Object> parameters;
@@ -470,7 +473,7 @@ public class Kuaidi100LabelService {
                     bad("KUAIDI100_RECONCILE_TRACKING_MISMATCH","快递100返回单号与原单号不一致，已停止自动更新");
                 tx.executeWithoutResult(status -> {
                     jdbc.update("""
-                            UPDATE logistics_waybill SET label_url=?,print_status='PENDING',
+                            UPDATE logistics_waybill SET label_url=?,
                             provider_error_code=NULL,provider_error_message=NULL
                             WHERE merchant_id=? AND provider_order_no=? AND status='ACTIVE'
                             """,response.labelUrl(),merchantId,context.orderId());
@@ -655,7 +658,7 @@ public class Kuaidi100LabelService {
 
     public record CreateLabelCommand(String orderNo,String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
     public record LabelOrderSummary(long id,String carrierCode,String status,String trackingNo,String labelUrl,
-            String providerCode,String providerMessage,LocalDateTime createdAt) {}
+            String providerCode,String providerMessage,String printType,LocalDateTime createdAt) {}
     public record LabelView(long id,String orderNo,long taskId,String provider,String carrierCode,String trackingNo,
             String status,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,String providerTaskId,
             String providerErrorCode,String providerErrorMessage,LocalDateTime createdAt,LocalDateTime labelCreatedAt) {}
@@ -675,8 +678,8 @@ public class Kuaidi100LabelService {
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
     private record ReconcileContext(long id,long taskId,String orderId,String orderNo,long warehouseId,String taskStatus,
             String carrierCode,long accountId,String status,String requestPayloadCiphertext,String labelUrl,
-            String trackingNo,LocalDateTime createdAt,Long waybillId) {
+            String trackingNo,String printType,LocalDateTime createdAt,Long waybillId) {
         ReconcileContext withWaybillId(long id){return new ReconcileContext(this.id,taskId,orderId,orderNo,warehouseId,
-                taskStatus,carrierCode,accountId,status,requestPayloadCiphertext,labelUrl,trackingNo,createdAt,id);}
+                taskStatus,carrierCode,accountId,status,requestPayloadCiphertext,labelUrl,trackingNo,printType,createdAt,id);}
     }
 }
