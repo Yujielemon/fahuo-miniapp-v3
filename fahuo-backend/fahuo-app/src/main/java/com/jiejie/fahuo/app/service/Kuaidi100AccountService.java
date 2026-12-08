@@ -261,6 +261,15 @@ public class Kuaidi100AccountService {
                 r.getString(11),r.getString(12),r.getBigDecimal(13),decrypt(r.getString(14)),r.getString(15)),args.toArray());
     }
 
+    public Map<String,String> credentialsForAccount(long merchantId,long accountId) {
+        String ciphertext=jdbc.query("""
+                SELECT credentials_ciphertext FROM logistics_carrier_account
+                WHERE merchant_id=? AND id=?
+                """,r->r.next()?r.getString(1):null,merchantId,accountId);
+        if(ciphertext==null) missingAccount();
+        return decrypt(ciphertext);
+    }
+
     public AccountView account(long merchantId,long id) {
         AccountView row=jdbc.query("""
                 SELECT a.id,a.warehouse_id,a.carrier_code,c.carrier_name,a.account_name,a.enabled,
