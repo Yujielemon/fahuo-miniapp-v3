@@ -35,26 +35,43 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
     private static final ZoneOffset CHINA_OFFSET = ZoneOffset.ofHours(8);
     private static final DateTimeFormatter KUAIDI_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private static final Map<String, String> TO_KUAIDI100_COM = Map.of(
-            "SF", "shunfeng",
-            "ZTO", "zhongtong",
-            "YTO", "yuantong",
-            "STO", "shentong",
-            "YUNDA", "yunda",
-            "JD", "jd",
-            "EMS", "ems",
-            "JT", "jtexpress"
+    private static final Map<String, String> TO_KUAIDI100_COM = Map.ofEntries(
+            Map.entry("SF","shunfeng"), Map.entry("ZTO","zhongtong"),
+            Map.entry("YTO","yuantong"), Map.entry("STO","shentong"),
+            Map.entry("YUNDA","yunda"), Map.entry("JD","jd"),
+            Map.entry("EMS","ems"), Map.entry("JT","jtexpress"),
+            Map.entry("annengwuliu","annengwuliu"), Map.entry("baishiwuliu","baishiwuliu"),
+            Map.entry("baitengwuliu","baitengwuliu"), Map.entry("benniaosuyun","benniaosuyun"),
+            Map.entry("cccc58","cccc58"), Map.entry("cdxinchen56","cdxinchen56"),
+            Map.entry("cfss","cfss"), Map.entry("chaoyun","chaoyun"), Map.entry("czlbwl","czlbwl"),
+            Map.entry("debangkuaidi","debangkuaidi"), Map.entry("debangwuliu","debangwuliu"),
+            Map.entry("douyue","douyue"), Map.entry("dsukuaidi","dsukuaidi"), Map.entry("dushisc","dushisc"),
+            Map.entry("ewe","ewe"), Map.entry("fengwang","fengwang"), Map.entry("flysman","flysman"),
+            Map.entry("frd","frd"), Map.entry("gaotian56","gaotian56"), Map.entry("honghua","honghua"),
+            Map.entry("huisenky","huisenky"), Map.entry("huitongkuaidi","huitongkuaidi"),
+            Map.entry("idamalu","idamalu"), Map.entry("jiayiwuliu","jiayiwuliu"),
+            Map.entry("jiayunmeiwuliu","jiayunmeiwuliu"), Map.entry("jingdongkuaiyun","jingdongkuaiyun"),
+            Map.entry("jinguangsudikuaijian","jinguangsudikuaijian"), Map.entry("kqtwl","kqtwl"),
+            Map.entry("kuayue","kuayue"), Map.entry("lbex","lbex"), Map.entry("lianhaowuliu","lianhaowuliu"),
+            Map.entry("nezhasuyun","nezhasuyun"), Map.entry("pjbest","pjbest"), Map.entry("rongyu","rongyu"),
+            Map.entry("shengtai","shengtai"), Map.entry("shunfengkuaiyun","shunfengkuaiyun"),
+            Map.entry("shunfenglengyun","shunfenglengyun"), Map.entry("suer","suer"), Map.entry("sunjex","sunjex"),
+            Map.entry("suteng","suteng"), Map.entry("sxjdfreight","sxjdfreight"), Map.entry("tiandihuayu","tiandihuayu"),
+            Map.entry("weitepai","weitepai"), Map.entry("xinfengwuliu","xinfengwuliu"), Map.entry("xlair","xlair"),
+            Map.entry("yimidida","yimidida"), Map.entry("youshuwuliu","youshuwuliu"),
+            Map.entry("youzhengdsbk","youzhengdsbk"), Map.entry("youzhengguonei","youzhengguonei"),
+            Map.entry("ytchengnuoda","ytchengnuoda"), Map.entry("yuantongguoji","yuantongguoji"),
+            Map.entry("yundadiantongda","yundadiantongda"), Map.entry("yundakuaiyun","yundakuaiyun"),
+            Map.entry("yztex","yztex"), Map.entry("zhaijisong","zhaijisong"), Map.entry("zhengqian","zhengqian"),
+            Map.entry("zhongtongkuaiyun","zhongtongkuaiyun"), Map.entry("zhongyouex","zhongyouex"),
+            Map.entry("datianwuliu","datianwuliu"), Map.entry("city56","city56"),
+            Map.entry("pingandatengfei","pingandatengfei"), Map.entry("rcwl","rcwl"),
+            Map.entry("quanyikuaidi","quanyikuaidi"), Map.entry("danniao","danniao")
     );
 
     private static final Map<String, String> FROM_KUAIDI100_COM = Map.of(
-            "shunfeng", "SF",
-            "zhongtong", "ZTO",
-            "yuantong", "YTO",
-            "shentong", "STO",
-            "yunda", "YUNDA",
-            "jd", "JD",
-            "ems", "EMS",
-            "jtexpress", "JT"
+            "shunfeng", "SF", "zhongtong", "ZTO", "yuantong", "YTO", "shentong", "STO",
+            "yunda", "YUNDA", "jd", "JD", "ems", "EMS", "jtexpress", "JT"
     );
 
     private final boolean enabled;
