@@ -10,7 +10,7 @@
    <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}</view>
    <view wx:if="{{shipment}}" class="sync-state">{{syncText}}</view>
   </view>
-  <view wx:if="{{shipment && (shipment.refreshSupported || shipment.provider==='WECHAT')}}" class="refresh-card">
+  <view wx:if="{{shipment && shipment.refreshSupported}}" class="refresh-card">
    <view class="hint">物流轨迹查询受服务器限频保护，最短间隔60秒。查询失败时会保留上一次有效轨迹。</view>
    <button class="refresh" loading="{{refreshing}}" disabled="{{refreshing||cooldown>0}}" bindtap="refresh">{{cooldown>0?'请 '+cooldown+' 秒后再查询':'刷新物流轨迹'}}</button>
    <view wx:if="{{refreshError}}" class="error-text">{{refreshError}}</view>
