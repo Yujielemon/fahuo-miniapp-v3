@@ -286,7 +286,7 @@ public class Kuaidi100LabelService {
                     (r,n)->r.getLong(1),merchantId,waybillId).isEmpty())
                 bad("KUAIDI100_CANCEL_PRINTING","面单打印任务正在执行，请先核实打印结果");
             jdbc.update("UPDATE logistics_waybill SET cancel_status='PENDING' WHERE merchant_id=? AND id=?",merchantId,waybillId);
-            return context;
+            return row;
         });
         if("VOID".equals(context.waybillStatus())&&"SUCCESS".equals(context.cancelStatus()))return getWaybill(merchantId,waybillId);
         Map<String,String> credentials=accounts.credentialsForAccount(merchantId,context.accountId());
