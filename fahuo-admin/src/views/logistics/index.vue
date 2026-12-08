@@ -12,7 +12,7 @@ interface Page<T>{items:T[];total:number}
 interface KuaidiStatus {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
 const tab=ref('waybills'),rows=ref<Waybill[]>([]),jobs=ref<Job[]>([]),page=ref(1),total=ref(0),no=ref(''),mode=ref(''),status=ref(''),busy=ref(false),dialog=ref(false),kuaidiStatus=ref<KuaidiStatus|null>(null)
 const form=reactive({orderNo:'',provider:'EXTERNAL',providerOrderNo:'',carrierCode:'SF',trackingNo:''})
-const carriers:Record<string,string>={SF:'顺丰',ZTO:'中通',YTO:'圆通',STO:'申通',YUNDA:'韵达',JD:'京东',EMS:'邮政EMS',JT:'极兔'}
+const carriers=ref<Record<string,string>>({})
 let seq=0
 async function load(){
   const n=++seq
@@ -38,11 +38,15 @@ function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMes
 function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/claim');ElMessage.success('领取成功，可下载面单')})}
 function download(row:Job){void run(async()=>{const r=await http.get<Blob>(base+'/prints/'+row.id+'/pdf',{responseType:'blob'});if(!String(r.headers['content-type']).includes('application/octet-stream'))throw new Error('面单下载失败');const u=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=u;a.download='waybill-'+row.id+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);ElMessage.info('请使用可信PDF阅读器选择本地打印机，打印后记录结果')})}
 function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});if(result==='CANCELLED')await post<Job>('/prints/'+row.id+'/cancel',{note:r.value});else await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}
+async function loadCarriers(){
+  try{const {data}=await http.get<ApiResponse<Record<string,string>>>('/v1/admin/shipping/carriers');if(data.code!=='SUCCESS')throw new Error(data.message);carriers.value=data.data}
+  catch(e){ElMessage.error(getErrorMessage(e))}
+}
 async function loadKuaidiStatus(){
   try{const {data}=await http.get<ApiResponse<KuaidiStatus>>('/v1/admin/logistics/kuaidi100/status');if(data.code!=='SUCCESS')throw new Error(data.message);kuaidiStatus.value=data.data}
   catch(e){kuaidiStatus.value=null;ElMessage.error(getErrorMessage(e))}
 }
-onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus()])})
+onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus(),loadCarriers()])})
 </script>
 <template>
   <el-card>
