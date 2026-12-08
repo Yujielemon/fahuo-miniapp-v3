@@ -226,6 +226,7 @@ CREATE TABLE logistics_label_order (
     provider_code VARCHAR(32) NULL,
     provider_message VARCHAR(255) NULL,
     request_snapshot JSON NULL,
+    request_payload_ciphertext MEDIUMTEXT NULL COMMENT 'AES-GCM encrypted full provider payload for safe 48h idempotent reconciliation',
     response_snapshot JSON NULL,
     created_by BIGINT UNSIGNED NOT NULL,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
