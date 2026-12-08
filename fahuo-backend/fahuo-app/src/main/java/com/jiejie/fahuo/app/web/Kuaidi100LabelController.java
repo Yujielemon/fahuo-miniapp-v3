@@ -24,6 +24,19 @@ public class Kuaidi100LabelController {
         return ApiResponse.success(labels.createLabel(p.merchantId(),p.staffId(),c));
     }
 
+    @GetMapping("/label-orders")
+    public ApiResponse<java.util.List<Kuaidi100LabelService.LabelOrderSummary>> labelOrders(
+            @AuthenticationPrincipal StaffPrincipal p,@RequestParam String orderNo) {
+        return ApiResponse.success(labels.labelOrders(p.merchantId(),orderNo));
+    }
+
+    @PostMapping("/label-orders/{id}/reconcile")
+    @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_LABEL_CREATE')")
+    public ApiResponse<Kuaidi100LabelService.LabelView> reconcile(
+            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long id) {
+        return ApiResponse.success(labels.reconcile(p.merchantId(),p.staffId(),id));
+    }
+
     @GetMapping("/waybills/{id}")
     public ApiResponse<Kuaidi100LabelService.LabelView> get(
             @AuthenticationPrincipal StaffPrincipal p,@PathVariable long id) {
