@@ -64,13 +64,14 @@ public class Kuaidi100ElectronicWaybillClient {
         JsonNode root = invoke("order", parameters, orderUrl);
         JsonNode data = root.path("data");
         String trackingNo = text(data, "kuaidinum");
-        if (!StringUtils.hasText(trackingNo)) {
+        String taskId = text(data, "taskId");
+        if (!StringUtils.hasText(trackingNo) || !StringUtils.hasText(taskId)) {
             // The remote service may have accepted the order even though the response is incomplete.
-            throw new IllegalStateException("快递100返回成功/未知结果但未包含运单号，请核对订单编号后再操作");
+            throw new IllegalStateException("快递100返回成功/未知结果但未同时包含运单号和任务ID，请核对订单编号后再操作");
         }
         return new LabelOrderResponse(
                 trackingNo.trim(),
-                text(data, "taskId"),
+                taskId.trim(),
                 text(data, "kdComOrderNum"),
                 safeLabelUrl(text(data, "label")),
                 text(data, "bulkpen"),
