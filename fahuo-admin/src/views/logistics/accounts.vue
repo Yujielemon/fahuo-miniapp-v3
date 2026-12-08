@@ -9,7 +9,8 @@ import { useAuthStore } from '../../stores/auth'
 const auth=useAuthStore()
 const base='/v1/admin/logistics/kuaidi100'
 interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
-interface Carrier {carrierCode:string;carrierName:string;supportsCod:boolean;supportsPayOnDelivery:boolean;supportsInsurance:boolean;supportsCancel:boolean;supportsChildWaybill:boolean;supportsReturnReceipt:boolean}
+interface CredentialField {fieldCode:string;fieldLabel:string;required:boolean;defaultValue:string|null;sortOrder:number}
+interface Carrier {carrierCode:string;carrierName:string;supportsCod:boolean;supportsPayOnDelivery:boolean;supportsInsurance:boolean;supportsCancel:boolean;supportsChildWaybill:boolean;supportsReturnReceipt:boolean;productTypes:string[];credentialFields:CredentialField[]}
 interface Account {id:number;warehouseId:number;carrierCode:string;carrierName:string;accountName:string;enabled:boolean;credentialConfigured:boolean}
 interface Policy {id?:number;warehouseId?:number;carrierCode:string;carrierName?:string;accountId:number;accountName?:string;priorityNo:number;autoSelect:boolean;enabled:boolean;payType:string;expType:string|null;printType:string;templateId:string|null;childTemplateId:string|null;backTemplateId:string|null;printerSiid:string|null;defaultCargo:string;defaultWeight:number|null}
 interface Status {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
@@ -21,6 +22,19 @@ const accountDialog=ref(false),editingAccountId=ref<number|null>(null)
 const accountForm=reactive({warehouseId:0,carrierCode:'',accountName:'',enabled:true,
   credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',tbNet:'',code:'',checkMan:''}})
 const sender=reactive<Sender>({warehouseId:0,senderName:'',senderMobile:'',senderCompany:'',province:'',city:'',district:'',detailAddress:''})
+const selectedCarrier = computed(()=>carriers.value.find(c=>c.carrierCode===accountForm.carrierCode)||null)
+function productsForCarrier(code:string){return carriers.value.find(c=>c.carrierCode===code)?.productTypes||[]}
+function credentialField(code:string){return selectedCarrier.value?.credentialFields.find(f=>f.fieldCode===code)||null}
+function credentialLabel(code:string,fallback:string){return credentialField(code)?.fieldLabel||fallback}
+function credentialDefault(code:string){return credentialField(code)?.defaultValue||''}
+function carrierChanged(code:string){
+  const carrier=carriers.value.find(c=>c.carrierCode===code)
+  if(!carrier)return
+  for(const field of carrier.credentialFields){
+    if(field.defaultValue&&!(accountForm.credentials as Record<string,string>)[field.fieldCode])
+      (accountForm.credentials as Record<string,string>)[field.fieldCode]=field.defaultValue
+  }
+}
 const canManage= computed(()=>auth.hasPermission('LOGISTICS_ACCOUNT_MANAGE'))
 const canPolicy= computed(()=>auth.hasPermission('LOGISTICS_POLICY_MANAGE'))
 
@@ -95,14 +109,15 @@ async function saveSender(){
 function addPolicy(){
   const account=accounts.value.find(a=>a.enabled)
   if(!account){ElMessage.warning('请先为该仓库新增并启用快递网点账号');return}
+  const productTypes=productsForCarrier(account.carrierCode)
   policies.value.push({warehouseId:selectedWarehouseId.value||0,carrierCode:account.carrierCode,accountId:account.id,
-    priorityNo:policies.value.length+1,autoSelect:true,enabled:true,payType:'SHIPPER',expType:'标准快递',
+    priorityNo:policies.value.length+1,autoSelect:true,enabled:true,payType:'SHIPPER',expType:productTypes[0]||'标准快递',
     printType:'IMAGE',templateId:'',childTemplateId:'',backTemplateId:'',printerSiid:'',
     defaultCargo:'服装',defaultWeight:null})
 }
 function accountChanged(row:Policy){
   const account=accounts.value.find(a=>a.id===row.accountId)
-  if(account)row.carrierCode=account.carrierCode
+  if(account){row.carrierCode=account.carrierCode;const products=productsForCarrier(row.carrierCode);if(products.length&&!products.includes(row.expType||''))row.expType=products[0]}
 }
 async function savePolicies(){
   if(!canPolicy.value||saving.value)return
@@ -146,6 +161,20 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
           <el-table-column label="操作" width="180"><template #default="{row}"><el-button v-if="canManage" link type="primary" @click="openEditAccount(row)">修改</el-button><el-button v-if="canManage&&row.enabled" link type="danger" @click="disableAccount(row)">停用</el-button></template></el-table-column>
         </el-table>
       </el-tab-pane>
+      <el-tab-pane label="承运商字典" name="dictionary">
+        <el-alert type="info" :closable="false" title="产品类型、账号字段和业务能力来自快递100参数字典。字典表示平台支持范围，不代表当前网点账号已授权；下单仍以账号配置及快递100实际响应为准。"/>
+        <el-table :data="carriers" row-key="carrierCode" style="margin-top:10px">
+          <el-table-column prop="carrierName" label="快递公司" min-width="130"/>
+          <el-table-column prop="carrierCode" label="编码" min-width="150"/>
+          <el-table-column label="产品类型 expType" min-width="280"><template #default="{row}">{{row.productTypes?.join('、')||'按网点协议填写'}}</template></el-table-column>
+          <el-table-column label="代收货款" width="95"><template #default="{row}"><el-tag :type="row.supportsCod?'success':'info'">{{row.supportsCod?'支持':'未列明'}}</el-tag></template></el-table-column>
+          <el-table-column label="到付" width="80"><template #default="{row}"><el-tag :type="row.supportsPayOnDelivery?'success':'info'">{{row.supportsPayOnDelivery?'支持':'未列明'}}</el-tag></template></el-table-column>
+          <el-table-column label="保价" width="80"><template #default="{row}"><el-tag :type="row.supportsInsurance?'success':'info'">{{row.supportsInsurance?'支持':'未列明'}}</el-tag></template></el-table-column>
+          <el-table-column label="取消" width="80"><template #default="{row}"><el-tag :type="row.supportsCancel?'success':'info'">{{row.supportsCancel?'支持':'未列明'}}</el-tag></template></el-table-column>
+          <el-table-column label="子母单" width="90"><template #default="{row}">{{row.supportsChildWaybill?'支持':'未列明'}}</template></el-table-column>
+          <el-table-column label="回单" width="80"><template #default="{row}">{{row.supportsReturnReceipt?'支持':'未列明'}}</template></el-table-column>
+        </el-table>
+      </el-tab-pane>
       <el-tab-pane label="仓库寄件人" name="sender">
         <el-form label-width="125px" style="max-width:760px">
           <el-form-item label="寄件人姓名"><el-input v-model="sender.senderName" maxlength="64"/></el-form-item>
@@ -167,7 +196,7 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
           <el-table-column label="自动备选" width="100"><template #default="{row}"><el-switch v-model="row.autoSelect" :disabled="!canPolicy"/></template></el-table-column>
           <el-table-column label="启用" width="80"><template #default="{row}"><el-switch v-model="row.enabled" :disabled="!canPolicy"/></template></el-table-column>
           <el-table-column label="付款方式" width="125"><template #default="{row}"><el-select v-model="row.payType" :disabled="!canPolicy"><el-option label="寄方付" value="SHIPPER"/><el-option label="到付" value="CONSIGNEE"/><el-option label="月结" value="MONTHLY"/><el-option label="第三方付" value="THIRDPARTY"/></el-select></template></el-table-column>
-          <el-table-column label="产品类型 expType" min-width="160"><template #default="{row}"><el-input v-model="row.expType" :disabled="!canPolicy" placeholder="如：标准快递"/></template></el-table-column>
+          <el-table-column label="产品类型 expType" min-width="180"><template #default="{row}"><el-select v-model="row.expType" :disabled="!canPolicy" filterable allow-create default-first-option placeholder="选择或填写产品类型" style="width:100%"><el-option v-for="v in productsForCarrier(row.carrierCode)" :key="v" :label="v" :value="v"/></el-select></template></el-table-column>
           <el-table-column label="打印模式" width="125"><template #default="{row}"><el-select v-model="row.printType" :disabled="!canPolicy"><el-option label="图片/本地" value="IMAGE"/><el-option label="云打印" value="CLOUD"/><el-option label="先下单后打印" value="ORDERFIRST"/><el-option label="只下单" value="NON"/></el-select></template></el-table-column>
           <el-table-column label="模板ID" min-width="150"><template #default="{row}"><el-input v-model="row.templateId" :disabled="!canPolicy" placeholder="快递100模板ID"/></template></el-table-column>
           <el-table-column label="打印机SIID" min-width="140"><template #default="{row}"><el-input v-model="row.printerSiid" :disabled="!canPolicy" placeholder="云打印设备"/></template></el-table-column>
@@ -181,16 +210,17 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
 
   <el-dialog v-model="accountDialog" :title="editingAccountId?'修改快递网点账号':'新增快递网点账号'" width="min(680px,95vw)">
     <el-form label-width="135px">
-      <el-form-item label="快递公司"><el-select v-model="accountForm.carrierCode" filterable :disabled="!!editingAccountId" style="width:100%"><el-option v-for="c in carriers" :key="c.carrierCode" :label="c.carrierName+'（'+c.carrierCode+'）'" :value="c.carrierCode"/></el-select></el-form-item>
+      <el-form-item label="快递公司"><el-select v-model="accountForm.carrierCode" filterable :disabled="!!editingAccountId" style="width:100%" @change="carrierChanged"><el-option v-for="c in carriers" :key="c.carrierCode" :label="c.carrierName+'（'+c.carrierCode+'）'" :value="c.carrierCode"/></el-select></el-form-item>
+      <el-alert v-if="selectedCarrier" type="info" :closable="false" :title="'本公司账号字段：'+selectedCarrier.credentialFields.map(f=>f.fieldLabel+(f.required?'（必填）':'')).join('、')"/>
       <el-form-item label="账号名称"><el-input v-model="accountForm.accountName" maxlength="96" placeholder="例如：顺丰华东仓月结账号"/></el-form-item>
-      <el-form-item label="partnerId"><el-input v-model="accountForm.credentials.partnerId" maxlength="128" show-password placeholder="快递网点提供；修改时留空保留原值"/></el-form-item>
-      <el-form-item label="partnerKey"><el-input v-model="accountForm.credentials.partnerKey" maxlength="256" show-password placeholder="按快递公司要求填写"/></el-form-item>
-      <el-form-item label="partnerSecret"><el-input v-model="accountForm.credentials.partnerSecret" maxlength="256" show-password placeholder="按快递公司要求填写"/></el-form-item>
-      <el-form-item label="partnerName"><el-input v-model="accountForm.credentials.partnerName" maxlength="256"/></el-form-item>
-      <el-form-item label="net 网点/授权"><el-input v-model="accountForm.credentials.net" maxlength="256" placeholder="taobao/cainiao/jdalpha等平台授权，或网点名称"/></el-form-item>
+      <el-form-item :label="credentialLabel('partnerId','partnerId')" :required="!!credentialField('partnerId')?.required"><el-input v-model="accountForm.credentials.partnerId" maxlength="128" show-password :placeholder="credentialDefault('partnerId')?'固定值：'+credentialDefault('partnerId')+'；可留空自动填入':'快递网点提供；修改时留空保留原值'"/></el-form-item>
+      <el-form-item :label="credentialLabel('partnerKey','partnerKey')" :required="!!credentialField('partnerKey')?.required"><el-input v-model="accountForm.credentials.partnerKey" maxlength="256" show-password placeholder="按快递公司要求填写"/></el-form-item>
+      <el-form-item :label="credentialLabel('partnerSecret','partnerSecret')" :required="!!credentialField('partnerSecret')?.required"><el-input v-model="accountForm.credentials.partnerSecret" maxlength="256" show-password placeholder="按快递公司要求填写"/></el-form-item>
+      <el-form-item :label="credentialLabel('partnerName','partnerName')" :required="!!credentialField('partnerName')?.required"><el-input v-model="accountForm.credentials.partnerName" maxlength="256"/></el-form-item>
+      <el-form-item :label="credentialLabel('net','net 网点/授权')" :required="!!credentialField('net')?.required"><el-input v-model="accountForm.credentials.net" maxlength="256" placeholder="taobao/cainiao/jdalpha等平台授权，或网点名称"/></el-form-item>
       <el-form-item label="tbNet 网点信息"><el-input v-model="accountForm.credentials.tbNet" maxlength="256" placeholder="多网点授权时：网点名称,网点编号"/></el-form-item>
-      <el-form-item label="code 承载编号"><el-input v-model="accountForm.credentials.code" maxlength="256"/></el-form-item>
-      <el-form-item label="checkMan 快递员"><el-input v-model="accountForm.credentials.checkMan" maxlength="256"/></el-form-item>
+      <el-form-item :label="credentialLabel('code','code 承载编号')" :required="!!credentialField('code')?.required"><el-input v-model="accountForm.credentials.code" maxlength="256" :placeholder="credentialDefault('code')?'固定值：'+credentialDefault('code')+'；可留空自动填入':''"/></el-form-item>
+      <el-form-item :label="credentialLabel('checkMan','checkMan 快递员')" :required="!!credentialField('checkMan')?.required"><el-input v-model="accountForm.credentials.checkMan" maxlength="256"/></el-form-item>
       <el-form-item label="启用账号"><el-switch v-model="accountForm.enabled"/></el-form-item>
     </el-form>
     <template #footer><el-button @click="accountDialog=false">取消</el-button><el-button type="primary" :loading="saving" @click="saveAccount">保存（密文存储）</el-button></template>
