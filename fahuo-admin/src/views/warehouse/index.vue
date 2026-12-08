@@ -19,7 +19,7 @@ const page=ref(1),total=ref(0),loading=ref(false)
 const warehouseDialog=ref(false),operationDialog=ref(false),editingId=ref<number|null>(null)
 const wh=reactive({code:'',name:'',address:'',status:1,isDefault:false,sortOrder:0})
 const op=reactive<{requestKey:string;type:string;warehouseId:number|undefined;targetWarehouseId:number|undefined;skuId:number|undefined;quantity:number;reason:string}>({requestKey:'',type:'INBOUND',warehouseId:undefined,targetWarehouseId:undefined,skuId:undefined,quantity:1,reason:''})
-const types:Record<string,string>={INBOUND:'入库',OUTBOUND:'非销售出库',TRANSFER:'仓库调拨',STOCKTAKE:'账面盘点',PENDING:'待复核',APPROVED:'已通过',REJECTED:'已驳回'}
+const types:Record<string,string>={INBOUND:'入库',OUTBOUND:'非销售出库',TRANSFER:'仓库调拨',STOCKTAKE:'账面盘点',PENDING:'待审批',APPROVED:'已通过',REJECTED:'已驳回'}
 let seq=0,skuSeq=0
 function skuSpecText(row:SkuOption):string{
   const parts=[row.colorName,row.sizeName].filter((value):value is string=>Boolean(value))
@@ -63,13 +63,19 @@ async function saveWarehouse(){
 }
 function newOperation(){Object.assign(op,{requestKey:crypto.randomUUID(),type:'INBOUND',warehouseId:warehouseId.value,targetWarehouseId:undefined,skuId:skuId.value,quantity:1,reason:''});operationDialog.value=true}
 async function submit(){
-  if(busy.value)return;busy.value=true
-  try{const {data}=await http.post<ApiResponse<Operation>>(base+'/operations',{...op,targetWarehouseId:op.type==='TRANSFER'?op.targetWarehouseId:null});if(data.code!=='SUCCESS')throw new Error(data.message);operationDialog.value=false;ElMessage.success('已提交独立复核，尚未改变库存');tab.value='operations';search()}
+  if(busy.value)return
+  if(op.warehouseId==null){ElMessage.warning('请选择仓库');return}
+  if(op.skuId==null){ElMessage.warning('请选择商品规格');return}
+  if(op.type==='TRANSFER'&&(op.targetWarehouseId==null||op.targetWarehouseId===op.warehouseId)){ElMessage.warning('请选择不同的目标仓库');return}
+  if(!Number.isInteger(op.quantity)||(op.type==='STOCKTAKE'?op.quantity<0:op.quantity<=0)){ElMessage.warning('请输入有效的库存数量');return}
+  if(!op.reason.trim()){ElMessage.warning('请填写业务说明');return}
+  busy.value=true
+  try{const {data}=await http.post<ApiResponse<Operation>>(base+'/operations',{...op,reason:op.reason.trim(),targetWarehouseId:op.type==='TRANSFER'?op.targetWarehouseId:null});if(data.code!=='SUCCESS')throw new Error(data.message);operationDialog.value=false;ElMessage.success('库存操作单已提交，库存尚未变动');tab.value='operations';search()}
   catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
 }
 async function review(row:Operation,approve:boolean){
   if(busy.value)return;busy.value=true
-  try{const result=await ElMessageBox.prompt(approve?'通过后将立即更新账面库存。请核实数量与业务凭证。':'填写驳回说明','库存复核',{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入1至255字'});const {data}=await http.post<ApiResponse<Operation>>(base+'/operations/'+row.id+'/review',{approve,note:result.value});if(data.code!=='SUCCESS')throw new Error(data.message);ElMessage.success('复核已记录');await load()}
+  try{const result=await ElMessageBox.prompt(approve?'审批通过后将立即更新账面库存。请核实数量与业务凭证。':'填写驳回说明','库存审批',{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入1至255字'});const {data}=await http.post<ApiResponse<Operation>>(base+'/operations/'+row.id+'/review',{approve,note:result.value});if(data.code!=='SUCCESS')throw new Error(data.message);ElMessage.success('审批已记录');await load()}
   catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
 }
 async function warning(row:Stock){
@@ -82,7 +88,7 @@ onMounted(async()=>{try{await listWarehouses()}catch(e){ElMessage.error(getError
 <template>
   <el-card>
     <template #header><strong>仓库及库存管理中心</strong></template>
-    <el-alert title="账面库存已在订单支付成功时扣减。非销售出库不得用于重复扣减销售订单；人工库存操作须独立复核，不得占用订单预占量。" type="warning" :closable="false"/>
+    <el-alert title="账面库存已在订单支付成功时扣减。非销售出库不得用于重复扣减销售订单；人工库存操作须经审批后生效，不得占用订单预占量。" type="warning" :closable="false"/>
     <el-tabs v-model="tab" @tab-change="search">
       <el-tab-pane label="SKU库存" name="stocks"/><el-tab-pane label="仓库资料" name="warehouses"/><el-tab-pane label="库存操作单" name="operations"/><el-tab-pane label="库存流水" name="flows"/>
     </el-tabs>
@@ -133,7 +139,7 @@ onMounted(async()=>{try{await listWarehouses()}catch(e){ElMessage.error(getError
       <el-table-column prop="id" label="ID" width="75"/><el-table-column prop="code" label="编码"/><el-table-column prop="name" label="名称"/><el-table-column prop="address" label="地址" min-width="180"/><el-table-column label="状态"><template #default="{row}">{{row.status===1?'启用':'停用'}}</template></el-table-column><el-table-column label="默认"><template #default="{row}">{{row.isDefault?'是':'否'}}</template></el-table-column><el-table-column prop="sortOrder" label="排序"/><el-table-column v-if="auth.hasPermission('WAREHOUSE_MANAGE')" label="操作"><template #default="{row}"><el-button link @click="editWarehouse(row)">编辑</el-button></template></el-table-column>
     </el-table>
     <el-table v-if="tab==='operations'" :data="operations" v-loading="loading">
-      <el-table-column prop="id" label="库存单" width="80"/><el-table-column label="类型" min-width="115"><template #default="{row}">{{types[row.type]||row.type}}</template></el-table-column><el-table-column prop="warehouseId" label="仓库ID"/><el-table-column prop="targetWarehouseId" label="目标仓ID"/><el-table-column prop="skuId" label="SKU ID"/><el-table-column prop="quantity" label="数量"/><el-table-column prop="reason" label="业务说明" min-width="170"/><el-table-column label="状态"><template #default="{row}">{{types[row.status]||row.status}}</template></el-table-column><el-table-column prop="submitterId" label="提交人"/><el-table-column prop="reviewerId" label="复核人"/><el-table-column prop="reviewNote" label="复核说明" min-width="160"/><el-table-column label="操作" width="150"><template #default="{row}"><template v-if="row.status==='PENDING'&&auth.hasPermission('INVENTORY_APPROVE')"><el-button link :disabled="busy" @click="review(row,true)">通过</el-button><el-button link :disabled="busy" @click="review(row,false)">驳回</el-button></template></template></el-table-column>
+      <el-table-column prop="id" label="库存单" width="80"/><el-table-column label="类型" min-width="115"><template #default="{row}">{{types[row.type]||row.type}}</template></el-table-column><el-table-column prop="warehouseId" label="仓库ID"/><el-table-column prop="targetWarehouseId" label="目标仓ID"/><el-table-column prop="skuId" label="SKU ID"/><el-table-column prop="quantity" label="数量"/><el-table-column prop="reason" label="业务说明" min-width="170"/><el-table-column label="状态"><template #default="{row}">{{types[row.status]||row.status}}</template></el-table-column><el-table-column prop="submitterId" label="提交人"/><el-table-column prop="reviewerId" label="审批人"/><el-table-column prop="reviewNote" label="审批说明" min-width="160"/><el-table-column label="操作" width="150"><template #default="{row}"><template v-if="row.status==='PENDING'&&auth.hasPermission('INVENTORY_APPROVE')"><el-button link :disabled="busy" @click="review(row,true)">通过</el-button><el-button link :disabled="busy" @click="review(row,false)">驳回</el-button></template></template></el-table-column>
     </el-table>
     <el-table v-if="tab==='flows'" :data="flows" v-loading="loading">
       <el-table-column prop="id" label="流水ID"/><el-table-column prop="warehouseId" label="仓库ID"/><el-table-column prop="skuId" label="SKU ID"/><el-table-column prop="type" label="变更类型" min-width="135"/><el-table-column prop="onHandDelta" label="账面增减"/><el-table-column prop="reservedDelta" label="预占增减"/><el-table-column prop="referenceType" label="来源" min-width="170"/><el-table-column prop="referenceId" label="来源ID"/><el-table-column prop="createdAt" label="时间" min-width="180"/>
@@ -153,7 +159,7 @@ onMounted(async()=>{try{await listWarehouses()}catch(e){ElMessage.error(getError
             </div>
           </el-option>
         </el-select>
-      </el-form-item><el-form-item :label="op.type==='STOCKTAKE'?'盘点目标数量':'变动数量'"><el-input-number v-model="op.quantity" :min="op.type==='STOCKTAKE'?0:1" :max="1000000000" :precision="0"/></el-form-item><el-form-item label="业务说明"><el-input v-model="op.reason" type="textarea" maxlength="255"/></el-form-item></el-form><template #footer><el-button type="primary" :loading="busy" @click="submit">提交复核</el-button></template></el-dialog>
+      </el-form-item><el-form-item :label="op.type==='STOCKTAKE'?'盘点目标数量':'变动数量'"><el-input-number v-model="op.quantity" :min="op.type==='STOCKTAKE'?0:1" :max="1000000000" :precision="0"/></el-form-item><el-form-item label="业务说明"><el-input v-model="op.reason" type="textarea" maxlength="255"/></el-form-item></el-form><template #footer><el-button type="primary" :loading="busy" @click="submit">提交库存操作</el-button></template></el-dialog>
   </el-card>
 </template>
 

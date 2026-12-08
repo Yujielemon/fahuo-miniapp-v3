@@ -161,10 +161,13 @@ public class AdminWarehouseService {
         });
     }
     public Operation review(long m,long id,long actor,boolean approve,String note){
-        if(note==null||note.isBlank()||note.length()>255)throw BusinessException.badRequest("INVENTORY_NOTE_INVALID","请输入复核说明");
+        return review(m,id,actor,approve,note,false);
+    }
+    public Operation review(long m,long id,long actor,boolean approve,String note,boolean allowSelfReview){
+        if(note==null||note.isBlank()||note.length()>255)throw BusinessException.badRequest("INVENTORY_NOTE_INVALID","请输入审批说明");
         return tx.execute(s->{
             Operation o=requireOperation(m,id,true);
-            if(o.submitterId()==actor)throw BusinessException.forbidden("INVENTORY_SELF_REVIEW","提交人与复核人不能相同");
+            if(o.submitterId()==actor&&!allowSelfReview)throw BusinessException.forbidden("INVENTORY_SELF_REVIEW","当前账号不能审批自己提交的库存单");
             if(!"PENDING".equals(o.status())){
                 if(Objects.equals(o.reviewerId(),actor)&&o.status().equals(approve?"APPROVED":"REJECTED")&&note.trim().equals(o.reviewNote()))return o;
                 throw BusinessException.conflict("INVENTORY_OPERATION_STATE","库存单已处理");
@@ -190,7 +193,7 @@ public class AdminWarehouseService {
                 }
             }
             jdbc.update("UPDATE inventory_operation SET status=?,reviewer_id=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND id=?",approve?"APPROVED":"REJECTED",actor,note.trim(),m,id);
-            logs.record(m,actor,"INVENTORY",approve?"APPROVE":"REJECT","INVENTORY_OPERATION",id,"复核库存操作",null,null);
+            logs.record(m,actor,"INVENTORY",approve?"APPROVE":"REJECT","INVENTORY_OPERATION",id,"审批库存操作",null,null);
             return requireOperation(m,id,false);
         });
     }
@@ -213,7 +216,7 @@ public class AdminWarehouseService {
         return id==null?0L:id;
     }
     private void change(long m,long warehouse,long sku,long delta,String type,long operation){
-        change(m,warehouse,sku,delta,type,"INVENTORY_OPERATION",operation,"经独立复核的库存操作");
+        change(m,warehouse,sku,delta,type,"INVENTORY_OPERATION",operation,"经审批的库存操作");
     }
     // Purchase calls this only in the same transaction as the locked movement approval.
     public void applyPurchaseMovement(long m,long warehouse,long sku,long delta,long movement){
