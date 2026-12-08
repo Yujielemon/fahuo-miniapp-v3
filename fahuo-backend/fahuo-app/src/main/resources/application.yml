@@ -89,6 +89,9 @@ fahuo:
       customer: ${KUAIDI100_CUSTOMER:}
       key: ${KUAIDI100_KEY:}
       secret: ${KUAIDI100_SECRET:}
+      label-enabled: ${KUAIDI100_LABEL_ENABLED:false}
+      label-url: ${KUAIDI100_LABEL_URL:https://api.kuaidi100.com/label/order}
+      label-callback-url: ${KUAIDI100_LABEL_CALLBACK_URL:}
       callback-url: ${KUAIDI100_CALLBACK_URL:}
       salt: ${KUAIDI100_SALT:}
       query-url: ${KUAIDI100_QUERY_URL:https://poll.kuaidi100.com/poll/query.do}
