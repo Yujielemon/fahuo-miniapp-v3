@@ -204,8 +204,9 @@ public class AdminShippingService {
                         bad("SHIPPING_LABEL_NOT_READY","快递100电子面单尚未成功，请先核对下单结果");
                     if(readiness.printType()!=null&&Set.of("IMAGE","HTML").contains(readiness.printType())&&!org.springframework.util.StringUtils.hasText(readiness.labelUrl()))
                         bad("SHIPPING_LABEL_LINK_PENDING","电子面单链接仍在生成，请刷新面单后再确认发货");
-                    if(readiness.printType()!=null&&Set.of("CLOUD","ORDERFIRST").contains(readiness.printType())&&!"SUCCESS".equals(readiness.printStatus()))
-                        bad("SHIPPING_LABEL_PRINT_PENDING","云打印/平台复打尚未确认成功，请先完成打印再确认发货");
+                    if(readiness.printType()!=null&&Set.of("IMAGE","HTML","CLOUD","ORDERFIRST").contains(readiness.printType())
+                            &&!"SUCCESS".equals(readiness.printStatus()))
+                        bad("SHIPPING_LABEL_PRINT_PENDING","电子面单尚未确认打印成功，请完成本地打印确认或等待云打印回调成功后再发货");
                 }
                 if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(activeProvider)){
                     jdbc.update("""
