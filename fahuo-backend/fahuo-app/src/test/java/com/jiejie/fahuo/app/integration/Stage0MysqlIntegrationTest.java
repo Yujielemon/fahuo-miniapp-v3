@@ -1970,9 +1970,10 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0,svc.saveWarehouse(m,empty.id(),actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("C","空仓",null,0,false,2)).status());
         assertEquals(0L,svc.stocks(m+1,null,null,false,1,20).total());
         assertThrows(BusinessException.class,()->svc.review(m+1,transfer.id(),reviewer,true,"越权"));
-        var adminOnly=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-admin-single-0001","INBOUND",empty.id(),null,sku,2L,"超级管理员单人审批验收"));
+        var adminWarehouse=svc.saveWarehouse(m,null,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.WarehouseCommand("D","管理员审批仓",null,1,false,3));
+        var adminOnly=svc.submit(m,actor,new com.jiejie.fahuo.app.service.AdminWarehouseService.OperationCommand("wh-admin-single-0001","INBOUND",adminWarehouse.id(),null,sku,2L,"超级管理员单人审批验收"));
         assertEquals("APPROVED",svc.review(m,adminOnly.id(),actor,true,"超级管理员审批",true).status());
-        assertEquals(2L,svc.stocks(m,empty.id(),sku,false,1,20).items().get(0).onHand());
+        assertEquals(2L,svc.stocks(m,adminWarehouse.id(),sku,false,1,20).items().get(0).onHand());
     }
 
     @Test
