@@ -116,9 +116,9 @@ class Kuaidi100LogisticsHttpClientTest {
         assertEquals(1, payload.tracks().size());
         assertEquals(300003, payload.tracks().get(0).type());
 
-        assertNull(client.parseCallback("{\\"status\\":\\"abort\\"}"));
-        assertNull(client.parseCallback("{\\"status\\":\\"shutdown\\"}"));
-        assertNull(client.parseCallback("{\\"status\\":\\"polling\\",\\"lastResult\\":{\\"com\\":\\"shunfeng\\",\\"nu\\":\\"SF123456\\",\\"data\\":[]}}"));
+        assertNull(client.parseCallback("{\"status\":\"abort\"}"));
+        assertNull(client.parseCallback("{\"status\":\"shutdown\"}"));
+        assertNull(client.parseCallback("{\"status\":\"polling\",\"lastResult\":{\"com\":\"shunfeng\",\"nu\":\"SF123456\",\"data\":[]}}"));
     }
 
     @Test
