@@ -29,10 +29,22 @@ class Kuaidi100LogisticsHttpClientTest {
         assertEquals("debangwuliu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("debangwuliu"));
         assertEquals("debangwuliu", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("debangwuliu"));
         assertEquals("annengwuliu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("annengwuliu"));
+        assertEquals("drxb", Kuaidi100LogisticsHttpClient.toKuaidi100Code("drxb"));
+        assertEquals("feisu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("feisu"));
+        assertEquals("kaiyuan", Kuaidi100LogisticsHttpClient.toKuaidi100Code("kaiyuan"));
         assertEquals("SF", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("shunfeng"));
         assertEquals("YUNDA", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("YUNDA"));
-        assertThrows(IllegalStateException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN"));
-        assertThrows(IllegalStateException.class, () -> Kuaidi100LogisticsHttpClient.fromKuaidi100Code("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN"));
+        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.fromKuaidi100Code("unknown"));
+    }
+
+    @Test
+    void requiresPhoneForShunfengAndZhongtongBeforeCallingProvider() {
+        Kuaidi100LogisticsHttpClient client=new Kuaidi100LogisticsHttpClient(
+                true,true,"customer","key","https://example.com/callback","salt",
+                "https://poll.kuaidi100.com/poll/query.do","https://poll.kuaidi100.com/poll",JSON);
+        assertThrows(IllegalArgumentException.class,()->client.query("shunfeng","SF123456789",""));
+        assertThrows(IllegalArgumentException.class,()->client.query("zhongtong","ZT123456789",""));
     }
 
     @Test
