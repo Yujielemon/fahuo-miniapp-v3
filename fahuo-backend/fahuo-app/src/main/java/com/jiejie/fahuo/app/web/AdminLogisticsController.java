@@ -14,11 +14,13 @@ import org.springframework.web.multipart.MultipartFile;
 public class AdminLogisticsController {
     private final AdminLogisticsService s;
     private final com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway;
+    private final com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100;
     private final String merchantCode;
     public AdminLogisticsController(AdminLogisticsService s,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,
-        @org.springframework.beans.factory.annotation.Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode){this.s=s;this.gateway=gateway;this.merchantCode=merchantCode;}
+        com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100,
+        @org.springframework.beans.factory.annotation.Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode){this.s=s;this.gateway=gateway;this.kuaidi100=kuaidi100;this.merchantCode=merchantCode;}
     @PostMapping("/waybills/{id}/sync") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_SYNC')")
-    public ApiResponse<AdminLogisticsService.Waybill> sync(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.sync(p.merchantId(),id,p.staffId(),gateway,merchantCode));}
+    public ApiResponse<AdminLogisticsService.Waybill> sync(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.sync(p.merchantId(),id,p.staffId(),gateway,kuaidi100,merchantCode));}
     @GetMapping("/waybills") public ApiResponse<AdminLogisticsService.Page<AdminLogisticsService.Waybill>> waybills(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String orderNo,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.waybills(p.merchantId(),orderNo,page,pageSize));}
     @PostMapping("/waybills") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_MANAGE')")
     public ApiResponse<AdminLogisticsService.Waybill> register(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminLogisticsService.Register c){return ApiResponse.success(s.register(p.merchantId(),p.staffId(),c));}
