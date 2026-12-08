@@ -159,6 +159,21 @@ class Kuaidi100LogisticsHttpClientTest {
         assertEquals("SF123456", captured[0].trackingNo());
     }
 
+    @Test
+    void rejectsInsecureProviderAndCallbackUrls() {
+        Kuaidi100LogisticsHttpClient insecureCallback = new Kuaidi100LogisticsHttpClient(
+                true, "cust", "key", "http://example.com/callback", "salt",
+                "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
+        assertTrue(insecureCallback.enabled());
+        assertFalse(insecureCallback.subscriptionEnabled());
+
+        Kuaidi100LogisticsHttpClient insecureQuery = new Kuaidi100LogisticsHttpClient(
+                true, "cust", "key", "https://example.com/callback", "salt",
+                "http://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
+        assertFalse(insecureQuery.enabled());
+        assertFalse(insecureQuery.subscriptionEnabled());
+    }
+
     private static String md5(String value) throws Exception {
         byte[] digest = MessageDigest.getInstance("MD5").digest(value.getBytes(StandardCharsets.UTF_8));
         StringBuilder sb = new StringBuilder(digest.length * 2);
