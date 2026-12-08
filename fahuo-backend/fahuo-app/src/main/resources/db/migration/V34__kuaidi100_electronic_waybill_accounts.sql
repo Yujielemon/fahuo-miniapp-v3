@@ -185,6 +185,7 @@ ALTER TABLE logistics_waybill
     ADD COLUMN label_url VARCHAR(1024) NULL AFTER label_sha256,
     ADD COLUMN label_order_status VARCHAR(16) NULL AFTER label_url,
     ADD COLUMN print_status VARCHAR(16) NULL AFTER label_order_status,
+    ADD COLUMN cancel_status VARCHAR(16) NULL AFTER print_status,
     ADD COLUMN provider_error_code VARCHAR(32) NULL AFTER print_status,
     ADD COLUMN provider_error_message VARCHAR(255) NULL AFTER provider_error_code,
     ADD COLUMN label_created_at DATETIME(3) NULL AFTER provider_error_message,
@@ -196,6 +197,7 @@ ALTER TABLE logistics_waybill DROP CHECK ck_waybill_provider;
 ALTER TABLE logistics_waybill ADD CONSTRAINT ck_waybill_provider CHECK(provider IN ('WECHAT','EXTERNAL','KUAIDI100'));
 ALTER TABLE logistics_waybill ADD CONSTRAINT ck_waybill_label_order_status CHECK(label_order_status IS NULL OR label_order_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN','CANCELLED'));
 ALTER TABLE logistics_waybill ADD CONSTRAINT ck_waybill_print_status CHECK(print_status IS NULL OR print_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN'));
+ALTER TABLE logistics_waybill ADD CONSTRAINT ck_waybill_cancel_status CHECK(cancel_status IS NULL OR cancel_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN'));
 
 CREATE TABLE logistics_label_order (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
