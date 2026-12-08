@@ -201,7 +201,8 @@ public class Kuaidi100LabelService {
         if(StringUtils.hasText(sender.senderCompany()))senderNode.put("company",sender.senderCompany());
         p.put("sendMan",senderNode);
         BigDecimal weight=command.weight()==null?policy.defaultWeight():command.weight();
-        if("jtexpress".equals(policy.carrierCode())&&weight==null)bad("KUAIDI100_WEIGHT_REQUIRED","极兔电子面单必须填写包裹重量（KG）");
+        if(Set.of("jd","jingdongkuaiyun","jtexpress").contains(policy.carrierCode())&&weight==null)
+            bad("KUAIDI100_WEIGHT_REQUIRED","京东快递、京东快运和极兔电子面单必须填写包裹重量（KG）");
         if(weight!=null)p.put("weight",weight);
         p.put("cargo",StringUtils.hasText(command.cargo())?command.cargo().trim():policy.defaultCargo());
         p.put("count",1);
