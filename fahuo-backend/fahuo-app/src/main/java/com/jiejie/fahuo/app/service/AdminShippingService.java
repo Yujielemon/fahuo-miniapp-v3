@@ -210,12 +210,13 @@ public class AdminShippingService {
                 if("KUAIDI100".equals(activeProvider)){
                     LabelReadiness readiness=jdbc.query("""
                         SELECT l.label_order_status,l.label_url,l.print_status,
-                               JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType'))
+                               JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template
                         FROM logistics_waybill l
+                        JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                         JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                         WHERE l.merchant_id=? AND l.id=?
-                        """,r->r.next()?new LabelReadiness(r.getString(1),r.getString(2),r.getString(3),r.getString(4)):null,
-                        m,activeWaybillId);
+                        """,r->r.next()?new LabelReadiness(r.getString(1),r.getString(2),r.getString(3),
+                        r.getString(4),r.getBoolean(5)):null,m,activeWaybillId);
                     if(readiness==null||!"SUCCESS".equals(readiness.orderStatus()))
                         bad("SHIPPING_LABEL_NOT_READY","快递100电子面单尚未成功，请先核对下单结果");
                     if(readiness.printType()!=null&&Set.of("IMAGE","HTML").contains(readiness.printType())&&!org.springframework.util.StringUtils.hasText(readiness.labelUrl()))
@@ -223,6 +224,9 @@ public class AdminShippingService {
                     if(readiness.printType()!=null&&Set.of("IMAGE","HTML","CLOUD","ORDERFIRST").contains(readiness.printType())
                             &&!"SUCCESS".equals(readiness.printStatus()))
                         bad("SHIPPING_LABEL_PRINT_PENDING","电子面单尚未确认打印成功，请完成本地打印确认或等待云打印回调成功后再发货");
+                    if("NON".equals(readiness.printType())&&!readiness.supportsLabelTemplate()
+                            &&!"SUCCESS".equals(readiness.printStatus()))
+                        bad("SHIPPING_PROVIDER_PRINT_PENDING","该快递公司不返回面单模板，请先确认快递网点已处理纸质面单");
                 }
                 if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(activeProvider)){
                     jdbc.update("""
@@ -289,7 +293,7 @@ public class AdminShippingService {
     public record Detail(Row order,List<Item> items,List<Event> events,String fulfillmentBlockReason){}
     public record Page(List<Row> items,long total){}
     public record CheckItem(Long itemId,Integer quantity){}
-    private record LabelReadiness(String orderStatus,String labelUrl,String printStatus,String printType){}
+    private record LabelReadiness(String orderStatus,String labelUrl,String printStatus,String printType,boolean supportsLabelTemplate){}
     public record ShipCommand(String carrierCode,String trackingNo){}
     public record BatchItem(String orderNo,String carrierCode,String trackingNo){}
     public record BatchResult(String orderNo,boolean success,String code){}
