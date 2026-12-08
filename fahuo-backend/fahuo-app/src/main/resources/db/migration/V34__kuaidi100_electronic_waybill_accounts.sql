@@ -118,6 +118,7 @@ CREATE TABLE logistics_carrier_account (
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     PRIMARY KEY(id),
+    UNIQUE KEY uk_logistics_carrier_account_merchant_id (merchant_id,id),
     UNIQUE KEY uk_logistics_carrier_account_scope (merchant_id,id,warehouse_id,carrier_code),
     UNIQUE KEY uk_logistics_carrier_account_name (merchant_id,warehouse_id,carrier_code,account_name),
     KEY idx_logistics_carrier_account_enabled (merchant_id,warehouse_id,carrier_code,enabled),
