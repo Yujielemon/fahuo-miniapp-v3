@@ -182,6 +182,22 @@ public class AdminShippingService {
                 if(activeWaybillId==null)bad("SHIPPING_TRACKING_DUPLICATE","物流单号已被其他运单占用");
                 String activeProvider=jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
                     r->r.next()?r.getString(1):null,m,activeWaybillId);
+                if("KUAIDI100".equals(activeProvider)){
+                    LabelReadiness readiness=jdbc.query("""
+                        SELECT l.label_order_status,l.label_url,l.print_status,
+                               JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType'))
+                        FROM logistics_waybill l
+                        JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
+                        WHERE l.merchant_id=? AND l.id=?
+                        """,r->r.next()?new LabelReadiness(r.getString(1),r.getString(2),r.getString(3),r.getString(4)):null,
+                        m,activeWaybillId);
+                    if(readiness==null||!"SUCCESS".equals(readiness.orderStatus()))
+                        bad("SHIPPING_LABEL_NOT_READY","快递100电子面单尚未成功，请先核对下单结果");
+                    if(Set.of("IMAGE","HTML").contains(readiness.printType())&&!org.springframework.util.StringUtils.hasText(readiness.labelUrl()))
+                        bad("SHIPPING_LABEL_LINK_PENDING","电子面单链接仍在生成，请刷新面单后再确认发货");
+                    if(Set.of("CLOUD","ORDERFIRST").contains(readiness.printType())&&!"SUCCESS".equals(readiness.printStatus()))
+                        bad("SHIPPING_LABEL_PRINT_PENDING","云打印/平台复打尚未确认成功，请先完成打印再确认发货");
+                }
                 if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(activeProvider)){
                     jdbc.update("""
                         INSERT IGNORE INTO logistics_provider_job
@@ -247,6 +263,7 @@ public class AdminShippingService {
     public record Detail(Row order,List<Item> items,List<Event> events,String fulfillmentBlockReason){}
     public record Page(List<Row> items,long total){}
     public record CheckItem(Long itemId,Integer quantity){}
+    private record LabelReadiness(String orderStatus,String labelUrl,String printStatus,String printType){}
     public record ShipCommand(String carrierCode,String trackingNo){}
     public record BatchItem(String orderNo,String carrierCode,String trackingNo){}
     public record BatchResult(String orderNo,boolean success,String code){}
