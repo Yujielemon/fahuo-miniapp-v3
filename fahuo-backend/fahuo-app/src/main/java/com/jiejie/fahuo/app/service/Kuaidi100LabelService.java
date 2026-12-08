@@ -208,10 +208,17 @@ public class Kuaidi100LabelService {
         put(p,"expType",policy.expType());
         put(p,"remark",command.remark());
         p.put("printType",policy.printType());
+        String net=credentials.getOrDefault("net","").toLowerCase(Locale.ROOT);
+        boolean platformAccount=Set.of("taobao","cainiao","jdalpha","pinduoduoWx","douyin","kuaishou",
+                "weipinhui","wechatChannels","xiaohongshu").contains(net);
+        if(Set.of("IMAGE","HTML","CLOUD").contains(policy.printType())
+                && !platformAccount && !StringUtils.hasText(policy.templateId()))
+            bad("KUAIDI100_TEMPLATE_REQUIRED","当前网点账号必须配置快递100面单模板ID");
+        if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())&&!StringUtils.hasText(policy.printerSiid()))
+            bad("KUAIDI100_SIID_REQUIRED","云打印或先下单后打印模式必须配置打印设备SIID");
         put(p,"tempId",policy.templateId());put(p,"childTempId",policy.childTemplateId());
         put(p,"backTempId",policy.backTemplateId());put(p,"siid",policy.printerSiid());
         p.put("needChild","0");p.put("needBack","0");
-        p.put("needDesensitization",true);p.put("needLogo",true);
         p.put("orderId",prepared.providerOrderId());p.put("reorder",false);
         if(StringUtils.hasText(labelCallbackUrl)&&isHttps(labelCallbackUrl)&&StringUtils.hasText(callbackSalt)) {
             p.put("callBackUrl",labelCallbackUrl);p.put("salt",callbackSalt);
@@ -279,6 +286,10 @@ public class Kuaidi100LabelService {
             if("VOID".equals(row.waybillStatus())&&"SUCCESS".equals(row.cancelStatus()))return row;
             if(!"KUAIDI100".equals(row.provider())||!"ACTIVE".equals(row.waybillStatus()))
                 bad("KUAIDI100_CANCEL_SCOPE","仅快递100创建的有效电子面单允许在线取消");
+            Integer canCancel=jdbc.query("SELECT supports_cancel FROM logistics_carrier WHERE carrier_code=?",
+                    r->r.next()?r.getInt(1):null,row.carrierCode());
+            if(canCancel==null||canCancel!=1)
+                bad("KUAIDI100_CARRIER_CANCEL_UNSUPPORTED","该快递公司未在快递100能力字典中标记支持在线取消，请联系网点核实");
             if(!"PACKED".equals(row.taskStatus()))bad("KUAIDI100_CANCEL_SHIPPED","仅未发货的已打包运单允许取消");
             if("PENDING".equals(row.cancelStatus())||"UNKNOWN".equals(row.cancelStatus()))
                 bad("KUAIDI100_CANCEL_UNKNOWN","取消结果正在确认或未知，请先核对快递100，不要重复取消");
@@ -297,6 +308,11 @@ public class Kuaidi100LabelService {
         put(parameters,"checkMan",credentials.get("checkMan"));
         parameters.put("kuaidicom",context.carrierCode());parameters.put("kuaidinum",context.trackingNo());
         put(parameters,"orderId",context.carrierOrderNo());parameters.put("reason",reason.trim());
+        String expType=jdbc.query("""
+                SELECT JSON_UNQUOTE(JSON_EXTRACT(request_snapshot,'$.expType'))
+                FROM logistics_label_order WHERE merchant_id=? AND order_id=?
+                """,r->r.next()?r.getString(1):null,merchantId,context.providerOrderId());
+        put(parameters,"expType",expType);
         try {
             client.cancel(parameters);
             tx.executeWithoutResult(status -> {
