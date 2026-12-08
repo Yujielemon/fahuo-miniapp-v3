@@ -254,10 +254,10 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         if (!StringUtils.hasText(carrierCode)) {
             throw new IllegalStateException("快递公司编码不能为空");
         }
-        String mapped = TO_KUAIDI100_COM.get(carrierCode.trim().toUpperCase(Locale.ROOT));
-        if (mapped == null) {
-            throw new IllegalStateException("暂不支持该快递公司: " + carrierCode);
-        }
+        String normalized=carrierCode.trim().toLowerCase(Locale.ROOT);
+        String mapped=TO_KUAIDI100_COM.get(normalized.toUpperCase(Locale.ROOT));
+        if(mapped==null)mapped=TO_KUAIDI100_COM.get(normalized);
+        if(mapped==null)throw new IllegalStateException("暂不支持该快递公司: " + carrierCode);
         return mapped;
     }
 
@@ -265,11 +265,11 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         if (!StringUtils.hasText(com)) {
             throw new IllegalStateException("快递100公司编码不能为空");
         }
-        String mapped = FROM_KUAIDI100_COM.get(com.trim().toLowerCase(Locale.ROOT));
-        if (mapped == null) {
-            throw new IllegalStateException("未知快递100公司编码: " + com);
-        }
-        return mapped;
+        String normalized=com.trim().toLowerCase(Locale.ROOT);
+        String legacy=FROM_KUAIDI100_COM.get(normalized);
+        if(legacy!=null)return legacy;
+        if(TO_KUAIDI100_COM.containsValue(normalized))return normalized;
+        throw new IllegalStateException("未知快递100公司编码: " + com);
     }
 
     static List<Track> parseQueryResponse(JsonNode root, String expectedCom, String expectedNu) {
