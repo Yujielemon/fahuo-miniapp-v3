@@ -359,14 +359,14 @@ public class Kuaidi100LabelService {
     public LabelView reprint(long merchantId,long actor,long waybillId) {
         if(!client.enabled())bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用");
         ReprintContext context=jdbc.query("""
-                SELECT l.id,l.kuaidi100_task_id,l.account_id,l.carrier_code,l.status,t.status,
+                SELECT l.id,l.kuaidi100_task_id,l.account_id,l.carrier_code,l.status,t.status,l.print_status,
                        JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid'))
                 FROM logistics_waybill l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                 WHERE l.merchant_id=? AND l.id=?
                 """,r->r.next()?new ReprintContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
-                r.getString(5),r.getString(6),r.getString(7)):null,merchantId,waybillId);
+                r.getString(5),r.getString(6),r.getString(7),r.getString(8)):null,merchantId,waybillId);
         if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
         if(!"KUAIDI100".equals(jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
                 r->r.next()?r.getString(1):null,merchantId,waybillId)))bad("KUAIDI100_REPRINT_SCOPE","仅快递100电子面单支持平台复打");
@@ -380,12 +380,30 @@ public class Kuaidi100LabelService {
                 """,r->r.next()?r.getString(1):null,merchantId,merchantId,waybillId);
         if(printType==null||!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(printType))
             bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
-        client.reprint(context.taskId(),context.siid());
+        if("PENDING".equals(context.printStatus())||"UNKNOWN".equals(context.printStatus()))
+            bad("KUAIDI100_REPRINT_IN_PROGRESS","已有打印任务正在处理或结果未知，请先核对快递100打印状态");
         tx.executeWithoutResult(status -> {
-            jdbc.update("UPDATE logistics_waybill SET print_status='PENDING' WHERE merchant_id=? AND id=?",merchantId,waybillId);
+            jdbc.update("UPDATE logistics_waybill SET print_status='PENDING',provider_error_code=NULL,provider_error_message=NULL WHERE merchant_id=? AND id=?",
+                    merchantId,waybillId);
             logs.record(merchantId,actor,"LOGISTICS","LABEL_REPRINT_SUBMIT","WAYBILL",waybillId,
                     "提交快递100面单复打任务；实际打印结果以回调为准",null,null);
         });
+        try {
+            client.reprint(context.taskId(),context.siid());
+        } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
+            tx.executeWithoutResult(status -> jdbc.update("""
+                    UPDATE logistics_waybill SET print_status='FAILED',provider_error_code=?,provider_error_message=?
+                    WHERE merchant_id=? AND id=? AND print_status='PENDING'
+                    """,rejected.providerCode(),sanitize(rejected.getMessage()),merchantId,waybillId));
+            throw BusinessException.conflict("KUAIDI100_REPRINT_REJECTED","快递100拒绝复打："+rejected.getMessage());
+        } catch(RuntimeException unknown) {
+            tx.executeWithoutResult(status -> jdbc.update("""
+                    UPDATE logistics_waybill SET print_status='UNKNOWN',provider_error_code='NETWORK_UNKNOWN',
+                    provider_error_message='复打结果未知，请先核对快递100打印状态'
+                    WHERE merchant_id=? AND id=? AND print_status='PENDING'
+                    """,merchantId,waybillId));
+            throw BusinessException.conflict("KUAIDI100_REPRINT_UNKNOWN","复打结果未知，请勿重复提交，先核对快递100打印状态");
+        }
         return getWaybill(merchantId,waybillId);
     }
 
@@ -699,7 +717,7 @@ public class Kuaidi100LabelService {
             String providerTaskId,String carrierOrderNo,String carrierCode,String trackingNo,String waybillStatus,
             String cancelStatus,String taskStatus,long warehouseId) {}
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
-            String taskStatus,String siid) {}
+            String taskStatus,String printStatus,String siid) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
     private record ReconcileContext(long id,long taskId,String orderId,String orderNo,long warehouseId,String taskStatus,
             String carrierCode,long accountId,String status,String requestPayloadCiphertext,String labelUrl,
