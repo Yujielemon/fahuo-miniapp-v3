@@ -21,7 +21,6 @@ const accountDialog=ref(false),editingAccountId=ref<number|null>(null)
 const accountForm=reactive({warehouseId:0,carrierCode:'',accountName:'',enabled:true,
   credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',code:'',checkMan:''}})
 const sender=reactive<Sender>({warehouseId:0,senderName:'',senderMobile:'',senderCompany:'',province:'',city:'',district:'',detailAddress:''})
-const selectedWarehouse=computed(()=>warehouses.value.find(w=>w.id===selectedWarehouseId.value)||null)
 const canManage= computed(()=>auth.hasPermission('LOGISTICS_ACCOUNT_MANAGE'))
 const canPolicy= computed(()=>auth.hasPermission('LOGISTICS_POLICY_MANAGE'))
 
