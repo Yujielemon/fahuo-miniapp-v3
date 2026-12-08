@@ -204,6 +204,11 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
             JsonNode root = json.readTree(rawParam);
             JsonNode lastResult = root.path("lastResult");
             if (!lastResult.isObject()) {
+                String callbackStatus = root.path("status").asText("");
+                // Terminal monitor notifications may carry no track payload; acknowledge them without retry loops.
+                if ("abort".equalsIgnoreCase(callbackStatus) || "shutdown".equalsIgnoreCase(callbackStatus)) {
+                    return null;
+                }
                 throw new IllegalStateException("快递100回调缺少 lastResult");
             }
             String com = lastResult.path("com").asText("");
