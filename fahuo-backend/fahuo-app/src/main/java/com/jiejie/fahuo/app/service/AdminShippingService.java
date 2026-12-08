@@ -26,7 +26,37 @@ public class AdminShippingService {
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;
     }
-    public static final Map<String,String> CARRIERS=Map.of("SF","顺丰速运","ZTO","中通快递","YTO","圆通速递","STO","申通快递","YUNDA","韵达快递","JD","京东物流","EMS","邮政EMS","JT","极兔速递");
+    public static final Map<String,String> CARRIERS=Map.ofEntries(
+        Map.entry("SF","顺丰速运"),Map.entry("ZTO","中通快递"),Map.entry("YTO","圆通速递"),
+        Map.entry("STO","申通快递"),Map.entry("YUNDA","韵达快递"),Map.entry("JD","京东物流"),
+        Map.entry("EMS","邮政EMS"),Map.entry("JT","极兔速递"),
+        Map.entry("annengwuliu","安能快运"),Map.entry("baishiwuliu","百世快运"),
+        Map.entry("baitengwuliu","百腾物流"),Map.entry("benniaosuyun","笨鸟速运"),
+        Map.entry("cccc58","中集冷云"),Map.entry("cdxinchen56","鑫宸物流"),Map.entry("cfss","银雁专送"),
+        Map.entry("chaoyun","超运快递"),Map.entry("czlbwl","凌邦物流"),Map.entry("debangkuaidi","德邦快递"),
+        Map.entry("debangwuliu","德邦物流"),Map.entry("douyue","逗悦快运"),Map.entry("dsukuaidi","D速快递"),
+        Map.entry("dushisc","渡石冷链"),Map.entry("ems","EMS"),Map.entry("ewe","EWE全球快递"),
+        Map.entry("fengwang","丰网速运"),Map.entry("flysman","飞力士"),Map.entry("frd","富润德"),
+        Map.entry("gaotian56","高田物流"),Map.entry("honghua","鸿华物流"),Map.entry("huisenky","汇森速运"),
+        Map.entry("huitongkuaidi","百世汇通"),Map.entry("idamalu","大马鹿"),Map.entry("jd","京东快递"),
+        Map.entry("jiayiwuliu","佳怡物流"),Map.entry("jiayunmeiwuliu","加运美速递"),
+        Map.entry("jingdongkuaiyun","京东快运"),Map.entry("jinguangsudikuaijian","京广速递"),
+        Map.entry("jtexpress","极兔速递"),Map.entry("kqtwl","凯骐通物流"),Map.entry("kuayue","跨越速运"),
+        Map.entry("lbex","龙邦快递"),Map.entry("lianhaowuliu","联昊通速递"),Map.entry("nezhasuyun","哪吒速运"),
+        Map.entry("pjbest","品骏快递"),Map.entry("rongyu","融跃物流"),Map.entry("shengtai","晟泰物流"),
+        Map.entry("shentong","申通快递"),Map.entry("shunfeng","顺丰速运"),Map.entry("shunfengkuaiyun","顺丰快运"),
+        Map.entry("shunfenglengyun","顺丰冷运"),Map.entry("suer","速尔快递"),Map.entry("sunjex","新杰物流"),
+        Map.entry("suteng","速腾快递"),Map.entry("sxjdfreight","顺心捷达"),Map.entry("tiandihuayu","天地华宇"),
+        Map.entry("weitepai","微特派"),Map.entry("xinfengwuliu","信丰物流"),Map.entry("xlair","快弟来了"),
+        Map.entry("yimidida","壹米滴答"),Map.entry("youshuwuliu","优速快递"),Map.entry("youzhengdsbk","邮政电商标快"),
+        Map.entry("youzhengguonei","邮政快递包裹"),Map.entry("ytchengnuoda","圆通承诺达"),
+        Map.entry("yuantong","圆通速递"),Map.entry("yuantongguoji","圆通国际"),Map.entry("yunda","韵达快递"),
+        Map.entry("yundadiantongda","韵达点通达"),Map.entry("yundakuaiyun","韵达快运"),Map.entry("yztex","一站通速运"),
+        Map.entry("zhaijisong","宅急送"),Map.entry("zhengqian","正乾物流"),Map.entry("zhongtongkuaiyun","中通快运"),
+        Map.entry("zhongtong","中通快递"),Map.entry("zhongyouex","众邮快递"),Map.entry("datianwuliu","大田物流"),
+        Map.entry("city56","城市映急"),Map.entry("pingandatengfei","平安达腾飞"),Map.entry("rcwl","融诚物流"),
+        Map.entry("quanyikuaidi","全一快递"),Map.entry("danniao","菜鸟速递")
+    );
     private static final String SELECT="""
         SELECT o.id,o.order_no,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
         o.payment_review_reason,t.id AS task_id,t.status AS task_status,t.carrier_code,t.tracking_no,t.packed_at,t.shipped_at,o.created_at,
