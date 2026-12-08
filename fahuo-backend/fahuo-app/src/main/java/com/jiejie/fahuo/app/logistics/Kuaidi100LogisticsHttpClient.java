@@ -36,10 +36,13 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
     private static final DateTimeFormatter KUAIDI_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private static final Map<String, String> TO_KUAIDI100_COM = Map.ofEntries(
-            Map.entry("SF","shunfeng"), Map.entry("ZTO","zhongtong"),
-            Map.entry("YTO","yuantong"), Map.entry("STO","shentong"),
-            Map.entry("YUNDA","yunda"), Map.entry("JD","jd"),
-            Map.entry("EMS","ems"), Map.entry("JT","jtexpress"),
+            Map.entry("SF","shunfeng"), Map.entry("shunfeng","shunfeng"),
+            Map.entry("ZTO","zhongtong"), Map.entry("zhongtong","zhongtong"),
+            Map.entry("YTO","yuantong"), Map.entry("yuantong","yuantong"),
+            Map.entry("STO","shentong"), Map.entry("shentong","shentong"),
+            Map.entry("YUNDA","yunda"), Map.entry("yunda","yunda"),
+            Map.entry("JD","jd"), Map.entry("jd","jd"),
+            Map.entry("EMS","ems"), Map.entry("JT","jtexpress"), Map.entry("jtexpress","jtexpress"),
             Map.entry("annengwuliu","annengwuliu"), Map.entry("baishiwuliu","baishiwuliu"),
             Map.entry("baitengwuliu","baitengwuliu"), Map.entry("benniaosuyun","benniaosuyun"),
             Map.entry("cccc58","cccc58"), Map.entry("cdxinchen56","cdxinchen56"),
