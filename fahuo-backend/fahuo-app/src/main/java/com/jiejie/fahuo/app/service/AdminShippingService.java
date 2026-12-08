@@ -141,15 +141,19 @@ public class AdminShippingService {
         });
     }
     public Row ship(long m,String no,long actor,ShipCommand c){
-        if(c==null||c.carrierCode()==null||!CARRIERS.containsKey(c.carrierCode())||c.trackingNo()==null
+        if(c==null||c.carrierCode()==null||c.trackingNo()==null
             ||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))bad("SHIPPING_TRACKING_INVALID","请选择物流公司并填写有效单号");
+        final String carrierCode;
+        try { carrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(c.carrierCode()); }
+        catch(IllegalArgumentException ex) { bad("SHIPPING_TRACKING_INVALID","请选择有效的快递公司"); return null; }
+        if(!CARRIERS.containsKey(carrierCode))bad("SHIPPING_TRACKING_INVALID","请选择有效的快递公司");
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
         ShipOutcome outcome;
         try{
             outcome=tx.execute(s->{
                 Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
                 if("SHIPPED".equals(t.status())){
-                    if(Objects.equals(t.carrier(),c.carrierCode())&&Objects.equals(t.tracking(),tracking))return new ShipOutcome(row(m,no),false);
+                    if(Objects.equals(t.carrier(),carrierCode)&&Objects.equals(t.tracking(),tracking))return new ShipOutcome(row(m,no),false);
                     bad("SHIPPING_ALREADY_SHIPPED","已发货单不可重复修改");
                 }
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
@@ -157,15 +161,15 @@ public class AdminShippingService {
                 orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
                 var label=jdbc.query("SELECT carrier_code,tracking_no FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
                     r->r.next()?List.of(r.getString(1),r.getString(2)):null,m,t.id());
-                if(label!=null&&(!label.get(0).equals(c.carrierCode())||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
-                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,c.carrierCode(),tracking,t.id()).isEmpty())
+                if(label!=null&&(!label.get(0).equals(carrierCode)||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
+                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,tracking,t.id()).isEmpty())
                     bad("SHIPPING_WAYBILL_DUPLICATE","物流单号已登记在其他运单或已作废");
                 if(!jdbc.query("""
                     SELECT j.id FROM logistics_print_job j JOIN logistics_waybill l ON l.merchant_id=j.merchant_id AND l.id=j.waybill_id
                     WHERE l.merchant_id=? AND l.task_id=? AND l.status='ACTIVE' AND j.status IN ('QUEUED','CLAIMED') FOR UPDATE
                     """,(r,n)->r.getLong(1),m,t.id()).isEmpty())
                     bad("SHIPPING_PRINT_PENDING","先处理未完成面单打印任务");
-                jdbc.update("UPDATE shipping_task SET status='SHIPPED',carrier_code=?,tracking_no=?,shipped_by=?,shipped_at=NOW(3) WHERE merchant_id=? AND id=?",c.carrierCode(),tracking,actor,m,t.id());
+                jdbc.update("UPDATE shipping_task SET status='SHIPPED',carrier_code=?,tracking_no=?,shipped_by=?,shipped_at=NOW(3) WHERE merchant_id=? AND id=?",carrierCode,tracking,actor,m,t.id());
                 int changed=jdbc.update("UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED' WHERE merchant_id=? AND id=? AND order_status='PAID' AND fulfillment_status='UNFULFILLED'",m,o.id());
                 if(changed!=1)throw new IllegalStateException("订单发货状态发生变化");
                 // Persist the external waybill before subscribing so an early callback can be matched.
@@ -173,12 +177,12 @@ public class AdminShippingService {
                     INSERT IGNORE INTO logistics_waybill
                         (merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,status,created_by)
                     VALUES(?,?,'EXTERNAL',?,?,?,'ACTIVE',?)
-                    """,m,t.id(),no,c.carrierCode(),tracking,actor);
+                    """,m,t.id(),no,carrierCode,tracking,actor);
                 Long activeWaybillId=jdbc.query("""
                     SELECT id FROM logistics_waybill
                     WHERE merchant_id=? AND task_id=? AND status='ACTIVE'
                       AND carrier_code=? AND tracking_no=?
-                    """,r->r.next()?r.getLong(1):null,m,t.id(),c.carrierCode(),tracking);
+                    """,r->r.next()?r.getLong(1):null,m,t.id(),carrierCode,tracking);
                 if(activeWaybillId==null)bad("SHIPPING_TRACKING_DUPLICATE","物流单号已被其他运单占用");
                 String activeProvider=jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
                     r->r.next()?r.getString(1):null,m,activeWaybillId);
