@@ -80,9 +80,16 @@ public class Kuaidi100LabelService {
         for(Kuaidi100AccountService.ResolvedPolicy candidate:candidates) {
             PreparedAttempt prepared=prepareAttempt(merchantId,actor,command,candidate);
             if(prepared.existingWaybillId()!=null)return getWaybill(merchantId,prepared.existingWaybillId());
-            Map<String,Object> parameters=orderParameters(prepared,command);
+            final Map<String,Object> parameters;
             try {
+                parameters=orderParameters(prepared,command);
                 storeEncryptedRequest(merchantId,prepared.labelOrderId(),parameters);
+            } catch(RuntimeException localFailure) {
+                markAttempt(merchantId,prepared.labelOrderId(),"FAILED","LOCAL_VALIDATION",
+                        localFailure.getMessage(),null);
+                throw localFailure;
+            }
+            try {
                 Kuaidi100ElectronicWaybillClient.LabelOrderResponse response=client.order(parameters);
                 return persistSuccess(merchantId,actor,prepared,response);
             } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
