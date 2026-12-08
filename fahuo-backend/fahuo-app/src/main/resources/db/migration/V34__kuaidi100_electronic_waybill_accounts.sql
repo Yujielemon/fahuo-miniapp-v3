@@ -108,7 +108,9 @@ ON DUPLICATE KEY UPDATE
 -- Kuaidi100's official electronic-waybill cancellation document publishes a narrower supported list.
 -- Do not infer cancellation support merely because a carrier supports label creation.
 UPDATE logistics_carrier
-SET supports_cancel=CASE WHEN carrier_code IN (
+SET supports_cod=0,supports_pay_on_delivery=0,supports_insurance=0,
+    supports_child_waybill=0,supports_return_receipt=0,
+    supports_cancel=CASE WHEN carrier_code IN (
     'annengwuliu','baishiwuliu','huisenky','debangkuaidi','jd','jinguangsudikuaijian',
     'jtexpress','kuayue','quanyikuaidi','shunfeng','shunfengkuaiyun','suteng','sxjdfreight',
     'ytchengnuoda','yunda','yundadiantongda','yundakuaiyun','jingdongkuaiyun',
@@ -201,6 +203,7 @@ ALTER TABLE logistics_waybill
     ADD COLUMN provider_error_message VARCHAR(255) NULL AFTER provider_error_code,
     ADD COLUMN label_created_at DATETIME(3) NULL AFTER provider_error_message,
     ADD COLUMN cancelled_at DATETIME(3) NULL AFTER label_created_at,
+    ADD UNIQUE KEY uk_waybill_merchant_id (merchant_id,id),
     ADD KEY idx_waybill_kuaidi_task (kuaidi100_task_id),
     ADD CONSTRAINT fk_waybill_carrier_account FOREIGN KEY(merchant_id,account_id) REFERENCES logistics_carrier_account(merchant_id,id);
 
