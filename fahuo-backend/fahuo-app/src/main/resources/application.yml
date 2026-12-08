@@ -90,7 +90,9 @@ fahuo:
       key: ${KUAIDI100_KEY:}
       secret: ${KUAIDI100_SECRET:}
       label-enabled: ${KUAIDI100_LABEL_ENABLED:false}
-      label-url: ${KUAIDI100_LABEL_URL:https://api.kuaidi100.com/label/order}
+      label-order-url: ${KUAIDI100_LABEL_ORDER_URL:https://api.kuaidi100.com/label/order}
+      label-cancel-url: ${KUAIDI100_LABEL_CANCEL_URL:https://api.kuaidi100.com/label/order}
+      label-reprint-url: ${KUAIDI100_LABEL_REPRINT_URL:https://api.kuaidi100.com/label/order}
       label-callback-url: ${KUAIDI100_LABEL_CALLBACK_URL:}
       callback-url: ${KUAIDI100_CALLBACK_URL:}
       salt: ${KUAIDI100_SALT:}
