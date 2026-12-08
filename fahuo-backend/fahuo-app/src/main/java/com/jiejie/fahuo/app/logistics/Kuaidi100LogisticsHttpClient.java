@@ -420,15 +420,17 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         return trackingNo.trim().toUpperCase(Locale.ROOT);
     }
 
-    private static String sanitizePhone(String phone) {
-        if (!StringUtils.hasText(phone)) {
-            return "";
-        }
+    static String sanitizePhone(String phone) {
+        if (!StringUtils.hasText(phone)) return "";
         String value=phone.trim();
         int virtualSeparator=value.lastIndexOf('-');
         if(virtualSeparator>=0&&virtualSeparator<value.length()-1) {
+            String prefix=value.substring(0,virtualSeparator);
+            String prefixDigits=prefix.replaceAll("[^0-9]","");
             String suffix=value.substring(virtualSeparator+1).replaceAll("[^0-9]","");
-            if(suffix.length()==4)return suffix;
+            // A virtual number is typically "main-number-last4" or a masked number
+            // ending in "-last4". Do not truncate an ordinary hyphen-formatted phone.
+            if(suffix.length()==4&&(prefixDigits.length()>=11||prefix.matches("(?i).*[x*].*")))return suffix;
         }
         return value.replaceAll("[^0-9]", "");
     }
