@@ -31,9 +31,9 @@ function credentialDefault(code:string){return credentialField(code)?.defaultVal
 function carrierChanged(code:string){
   const carrier=carriers.value.find(c=>c.carrierCode===code)
   if(!carrier)return
+  const credentials=accountForm.credentials as unknown as Record<string,string>
   for(const field of carrier.credentialFields){
-    if(field.defaultValue&&!(accountForm.credentials as Record<string,string>)[field.fieldCode])
-      (accountForm.credentials as Record<string,string>)[field.fieldCode]=field.defaultValue
+    if(field.defaultValue&&!credentials[field.fieldCode])credentials[field.fieldCode]=field.defaultValue
   }
 }
 const canManage= computed(()=>auth.hasPermission('LOGISTICS_ACCOUNT_MANAGE'))
