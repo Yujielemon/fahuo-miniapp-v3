@@ -94,12 +94,12 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
 
     @Override
     public boolean enabled() {
-        return enabled && StringUtils.hasText(customer) && StringUtils.hasText(key);
+        return enabled && StringUtils.hasText(customer) && StringUtils.hasText(key) && isHttpsEndpoint(queryUrl);
     }
 
     @Override
     public boolean subscriptionEnabled() {
-        return enabled() && StringUtils.hasText(callbackUrl) && StringUtils.hasText(salt);
+        return enabled() && isHttpsEndpoint(pollUrl) && isHttpsEndpoint(callbackUrl) && StringUtils.hasText(salt);
     }
 
     @Override
@@ -388,6 +388,18 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
             return Integer.parseInt(value);
         } catch (NumberFormatException ex) {
             return fallback;
+        }
+    }
+
+    private static boolean isHttpsEndpoint(String value) {
+        if (!StringUtils.hasText(value)) {
+            return false;
+        }
+        try {
+            URI uri = URI.create(value.trim());
+            return "https".equalsIgnoreCase(uri.getScheme()) && StringUtils.hasText(uri.getHost());
+        } catch (IllegalArgumentException exception) {
+            return false;
         }
     }
 
