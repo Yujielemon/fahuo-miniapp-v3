@@ -232,6 +232,8 @@ public class Kuaidi100LabelService {
         if(Set.of("IMAGE","HTML","CLOUD").contains(policy.printType())
                 && !platformAccount && !StringUtils.hasText(policy.templateId()))
             bad("KUAIDI100_TEMPLATE_REQUIRED","当前网点账号必须配置快递100面单模板ID");
+        if(!accounts.supportsLabelTemplate(policy.carrierCode())&&!"NON".equals(policy.printType()))
+            bad("KUAIDI100_PROVIDER_PRINT_ONLY","该快递公司由快递网点打印面单，接口不返回面单模板/内容，请将打印模式设置为NON");
         if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())&&!StringUtils.hasText(policy.printerSiid()))
             bad("KUAIDI100_SIID_REQUIRED","云打印或先下单后打印模式必须配置打印设备SIID");
         if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())
@@ -423,13 +425,14 @@ public class Kuaidi100LabelService {
         return tx.execute(status -> {
             LocalPrintContext context=jdbc.query("""
                     SELECT l.provider,l.status,l.label_order_status,l.label_url,l.print_status,
-                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),t.status
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template,t.status
                     FROM logistics_waybill l
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                     JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                     WHERE l.merchant_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
-                    r.getString(4),r.getString(5),r.getString(6),r.getString(7)):null,merchantId,waybillId);
+                    r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8)):null,merchantId,waybillId);
             if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
             if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus()))
                 bad("KUAIDI100_LOCAL_PRINT_SCOPE","仅快递100有效运单允许确认本地打印");
@@ -452,6 +455,38 @@ public class Kuaidi100LabelService {
         });
     }
 
+    public LabelView confirmProviderPrint(long merchantId,long actor,long waybillId) {
+        return tx.execute(status -> {
+            LocalPrintContext context=jdbc.query("""
+                    SELECT l.provider,l.status,l.label_order_status,l.label_url,l.print_status,
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template,t.status
+                    FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
+                    JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
+                    r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8)):null,merchantId,waybillId);
+            if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus())
+                    ||context.supportsLabelTemplate())
+                bad("KUAIDI100_PROVIDER_PRINT_SCOPE","仅网点自行打印且不返回面单模板的快递公司允许此确认");
+            if(!"PACKED".equals(context.taskStatus())||!"SUCCESS".equals(context.labelOrderStatus())
+                    ||!"NON".equals(context.printType()))
+                bad("KUAIDI100_PROVIDER_PRINT_STATE","当前运单不处于网点打印待确认状态");
+            if("SUCCESS".equals(context.printStatus()))return getWaybill(merchantId,waybillId);
+            if(context.printStatus()!=null&&!Set.of("PENDING","FAILED").contains(context.printStatus()))
+                bad("KUAIDI100_PROVIDER_PRINT_UNKNOWN","当前打印状态未知，请先核对网点打印结果");
+            jdbc.update("""
+                    UPDATE logistics_waybill SET print_status='SUCCESS',provider_error_code=NULL,
+                    provider_error_message=NULL WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                    """,merchantId,waybillId);
+            logs.record(merchantId,actor,"LOGISTICS","LABEL_PROVIDER_PRINT_CONFIRMED","WAYBILL",waybillId,
+                    "员工确认快递网点已处理纸质面单",null,null);
+            return getWaybill(merchantId,waybillId);
+        });
+    }
+
     private void storeEncryptedRequest(long merchantId,long labelOrderId,Map<String,Object> parameters) {
         String encrypted=cipher.encrypt(writeJson(parameters));
         int changed=jdbc.update("""
@@ -467,17 +502,19 @@ public class Kuaidi100LabelService {
         return jdbc.query("""
                 SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,
                        JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.print_status,l.created_at,
+                       c.supports_label_template,
                        (SELECT w.id FROM logistics_waybill w WHERE w.merchant_id=l.merchant_id
                          AND w.provider='KUAIDI100' AND w.provider_order_no=l.order_id AND w.status='ACTIVE'
                          ORDER BY w.id DESC LIMIT 1) AS waybill_id
                 FROM logistics_label_order l
+                JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                 WHERE l.merchant_id=? AND o.order_no=?
                 ORDER BY l.id DESC LIMIT 10
                 """,(r,n)->new LabelOrderSummary(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
                 r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),
-                r.getObject(10,LocalDateTime.class),r.getObject(11,Long.class)),merchantId,orderNo);
+                r.getObject(10,LocalDateTime.class),r.getBoolean(11),r.getObject(12,Long.class)),merchantId,orderNo);
     }
 
     /**
@@ -751,7 +788,7 @@ public class Kuaidi100LabelService {
     public record CreateLabelCommand(String orderNo,String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
     public record LabelOrderSummary(long id,String carrierCode,String status,String trackingNo,String labelUrl,
             String providerCode,String providerMessage,String printType,String printStatus,LocalDateTime createdAt,
-            Long waybillId) {}
+            boolean supportsLabelTemplate,Long waybillId) {}
     public record LabelView(long id,String orderNo,long taskId,String provider,String carrierCode,String trackingNo,
             String status,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,String providerTaskId,
             String providerErrorCode,String providerErrorMessage,LocalDateTime createdAt,LocalDateTime labelCreatedAt,String printType) {}
@@ -769,7 +806,7 @@ public class Kuaidi100LabelService {
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
             String taskStatus,String printStatus,String siid) {}
     private record LocalPrintContext(String provider,String waybillStatus,String labelOrderStatus,String labelUrl,
-            String printStatus,String printType,String taskStatus) {}
+            String printStatus,String printType,boolean supportsLabelTemplate,String taskStatus) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
     private record ReconcileContext(long id,long taskId,String orderId,String orderNo,long warehouseId,String taskStatus,
             String carrierCode,long accountId,String status,String requestPayloadCiphertext,String labelUrl,
