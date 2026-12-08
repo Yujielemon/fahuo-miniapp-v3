@@ -61,6 +61,7 @@ public class SecurityConfig {
                                 "/api/v1/payments/wechat/notify",
                                 "/api/v1/payments/wechat/refund-notify",
                                 "/api/v1/logistics/kuaidi100/callback",
+                                "/api/v1/logistics/kuaidi100/label/callback",
                                 "/swagger-ui.html",
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**"
