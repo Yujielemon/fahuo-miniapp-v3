@@ -34,9 +34,7 @@ public class AdminShippingController{
     }
     @GetMapping public ApiResponse<AdminShippingService.Page> list(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String state,@RequestParam(required=false) String orderNo,@RequestParam(required=false) Long warehouseId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.list(p.merchantId(),state,orderNo,warehouseId,page,pageSize));}
     @GetMapping("/carriers") public ApiResponse<Map<String,String>> carriers(){
-        Map<String,String> canonical=new LinkedHashMap<>(AdminShippingService.CARRIERS);
-        List.of("SF","ZTO","YTO","STO","YUNDA","JD","EMS","JT").forEach(canonical::remove);
-        return ApiResponse.success(canonical);
+        return ApiResponse.success(s.carriers());
     }
     @GetMapping("/tasks/{no}") public ApiResponse<AdminShippingService.Detail> detail(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){return ApiResponse.success(s.detail(p.merchantId(),no));}
     @PostMapping("/tasks/{no}") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
