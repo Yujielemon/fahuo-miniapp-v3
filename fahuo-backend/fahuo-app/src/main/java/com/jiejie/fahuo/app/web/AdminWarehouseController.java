@@ -36,7 +36,7 @@ public class AdminWarehouseController {
     @PostMapping("/operations") @PreAuthorize("hasAuthority('WAREHOUSE_READ') and hasAuthority('INVENTORY_SUBMIT')")
     public ApiResponse<AdminWarehouseService.Operation> submit(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminWarehouseService.OperationCommand c){return ApiResponse.success(s.submit(p.merchantId(),p.staffId(),c));}
     @PostMapping("/operations/{id}/review") @PreAuthorize("hasAuthority('WAREHOUSE_READ') and hasAuthority('INVENTORY_APPROVE')")
-    public ApiResponse<AdminWarehouseService.Operation> review(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Review c){if(c.approve()==null)throw BusinessException.badRequest("INVENTORY_REVIEW_INVALID","复核结果不能为空");return ApiResponse.success(s.review(p.merchantId(),id,p.staffId(),c.approve(),c.note()));}
+    public ApiResponse<AdminWarehouseService.Operation> review(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Review c){if(c.approve()==null)throw BusinessException.badRequest("INVENTORY_REVIEW_INVALID","审批结果不能为空");boolean allowSelfReview=p.roles().contains("SUPER_ADMIN");return ApiResponse.success(s.review(p.merchantId(),id,p.staffId(),c.approve(),c.note(),allowSelfReview));}
     @GetMapping("/flows")
     public ApiResponse<AdminWarehouseService.Page<AdminWarehouseService.Flow>> flows(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) Long warehouseId,@RequestParam(required=false) Long skuId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.flows(p.merchantId(),warehouseId,skuId,page,pageSize));}
     public record Warning(Long quantity){}
