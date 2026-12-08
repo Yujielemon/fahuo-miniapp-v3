@@ -10,7 +10,7 @@ const auth=useAuthStore()
 const base='/v1/admin/logistics/kuaidi100'
 interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
 interface CredentialField {fieldCode:string;fieldLabel:string;required:boolean;defaultValue:string|null;sortOrder:number}
-interface Carrier {carrierCode:string;carrierName:string;supportsCod:boolean;supportsPayOnDelivery:boolean;supportsInsurance:boolean;supportsCancel:boolean;supportsChildWaybill:boolean;supportsReturnReceipt:boolean;productTypes:string[];credentialFields:CredentialField[]}
+interface Carrier {carrierCode:string;carrierName:string;supportsCod:boolean;supportsPayOnDelivery:boolean;supportsInsurance:boolean;supportsCancel:boolean;supportsChildWaybill:boolean;supportsReturnReceipt:boolean;supportsLabelTemplate:boolean;productTypes:string[];credentialFields:CredentialField[]}
 interface Account {id:number;warehouseId:number;carrierCode:string;carrierName:string;accountName:string;enabled:boolean;credentialConfigured:boolean}
 interface Policy {id?:number;warehouseId?:number;carrierCode:string;carrierName?:string;accountId:number;accountName?:string;priorityNo:number;autoSelect:boolean;enabled:boolean;payType:string;expType:string|null;printType:string;templateId:string|null;childTemplateId:string|null;backTemplateId:string|null;printerSiid:string|null;defaultCargo:string;defaultWeight:number|null}
 interface Status {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
@@ -173,6 +173,7 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
           <el-table-column label="取消" width="80"><template #default="{row}"><el-tag :type="row.supportsCancel?'success':'info'">{{row.supportsCancel?'支持':'未列明'}}</el-tag></template></el-table-column>
           <el-table-column label="子母单" width="90"><template #default="{row}">{{row.supportsChildWaybill?'支持':'未列明'}}</template></el-table-column>
           <el-table-column label="回单" width="80"><template #default="{row}">{{row.supportsReturnReceipt?'支持':'未列明'}}</template></el-table-column>
+          <el-table-column label="面单模板" width="110"><template #default="{row}"><el-tag :type="row.supportsLabelTemplate?'success':'warning'">{{row.supportsLabelTemplate?'接口返回':'网点打印'}}</el-tag></template></el-table-column>
         </el-table>
       </el-tab-pane>
       <el-tab-pane label="仓库寄件人" name="sender">
