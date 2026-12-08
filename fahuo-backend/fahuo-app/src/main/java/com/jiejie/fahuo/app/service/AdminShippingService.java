@@ -1,5 +1,9 @@
 package com.jiejie.fahuo.app.service;
+import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
 import com.jiejie.fahuo.common.exception.BusinessException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -10,11 +14,17 @@ import java.util.*;
 
 @Service
 public class AdminShippingService {
+    private static final Logger log = LoggerFactory.getLogger(AdminShippingService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
+    private final Kuaidi100LogisticsGateway kuaidi100;
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;
+        this(jdbc,manager,orders,null);
+    }
+    @Autowired
+    public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;
     }
     public static final Map<String,String> CARRIERS=Map.of("SF","顺丰速运","ZTO","中通快递","YTO","圆通速递","STO","申通快递","YUNDA","韵达快递","JD","京东物流","EMS","邮政EMS","JT","极兔速递");
     private static final String SELECT="""
@@ -104,11 +114,12 @@ public class AdminShippingService {
         if(c==null||c.carrierCode()==null||!CARRIERS.containsKey(c.carrierCode())||c.trackingNo()==null
             ||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))bad("SHIPPING_TRACKING_INVALID","请选择物流公司并填写有效单号");
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
+        ShipOutcome outcome;
         try{
-            return tx.execute(s->{
+            outcome=tx.execute(s->{
                 Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
                 if("SHIPPED".equals(t.status())){
-                    if(Objects.equals(t.carrier(),c.carrierCode())&&Objects.equals(t.tracking(),tracking))return row(m,no);
+                    if(Objects.equals(t.carrier(),c.carrierCode())&&Objects.equals(t.tracking(),tracking))return new ShipOutcome(row(m,no),false);
                     bad("SHIPPING_ALREADY_SHIPPED","已发货单不可重复修改");
                 }
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
@@ -127,11 +138,40 @@ public class AdminShippingService {
                 jdbc.update("UPDATE shipping_task SET status='SHIPPED',carrier_code=?,tracking_no=?,shipped_by=?,shipped_at=NOW(3) WHERE merchant_id=? AND id=?",c.carrierCode(),tracking,actor,m,t.id());
                 int changed=jdbc.update("UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED' WHERE merchant_id=? AND id=? AND order_status='PAID' AND fulfillment_status='UNFULFILLED'",m,o.id());
                 if(changed!=1)throw new IllegalStateException("订单发货状态发生变化");
+                // Persist the external waybill before subscribing so an early callback can be matched.
+                jdbc.update("""
+                    INSERT IGNORE INTO logistics_waybill
+                        (merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,status,created_by)
+                    VALUES(?,?,'EXTERNAL',?,?,?,'ACTIVE',?)
+                    """,m,t.id(),no,c.carrierCode(),tracking,actor);
+                Long activeWaybillId=jdbc.query("""
+                    SELECT id FROM logistics_waybill
+                    WHERE merchant_id=? AND task_id=? AND status='ACTIVE'
+                      AND carrier_code=? AND tracking_no=?
+                    """,r->r.next()?r.getLong(1):null,m,t.id(),c.carrierCode(),tracking);
+                if(activeWaybillId==null)bad("SHIPPING_TRACKING_DUPLICATE","物流单号已被其他运单占用");
                 event(m,t.id(),actor,"SHIP","商家确认发货");
                 // Stock was deducted at verified payment, never deduct again.
-                return row(m,no);
+                return new ShipOutcome(row(m,no),true);
             });
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
+        Row shipped=outcome.row();
+        String provider=jdbc.query("""
+            SELECT l.provider FROM logistics_waybill l
+            JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+            JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+            WHERE o.merchant_id=? AND o.order_no=? AND l.status='ACTIVE'
+            LIMIT 1
+            """,r->r.next()?r.getString(1):null,m,no);
+        if(outcome.newlyShipped()&&kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(provider)){
+            try{
+                String phone=jdbc.query("SELECT recipient_phone_snapshot FROM sales_order WHERE merchant_id=? AND order_no=?",r->r.next()?r.getString(1):null,m,no);
+                kuaidi100.subscribe(c.carrierCode(),tracking,phone,null);
+            }catch(RuntimeException ex){
+                log.warn("Best-effort Kuaidi100 subscribe failed for order {}",no,ex);
+            }
+        }
+        return shipped;
     }
     public List<BatchResult> batch(long m,long actor,List<BatchItem> requests){
         if(requests==null||requests.isEmpty()||requests.size()>20)bad("SHIPPING_BATCH_INVALID","每批1至20个订单");
@@ -175,6 +215,7 @@ public class AdminShippingService {
         return new Row(r.getLong("id"),r.getString("order_no"),r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("payment_review_reason"),r.getObject("task_id",Long.class),r.getString("task_status"),r.getString("carrier_code"),r.getString("tracking_no"),r.getObject("packed_at",LocalDateTime.class),r.getObject("shipped_at",LocalDateTime.class),r.getObject("created_at",LocalDateTime.class),r.getBoolean("has_refund"));
     }
     private void bad(String code,String message){throw BusinessException.conflict(code,message);}
+    private record ShipOutcome(Row row,boolean newlyShipped){}
     private record Locked(long id,long warehouseId,String fulfillment){}
     private record Task(long id,long warehouseId,String status,String carrier,String tracking){}
     public record Row(long orderId,String orderNo,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason,Long taskId,String taskStatus,String carrierCode,String trackingNo,LocalDateTime packedAt,LocalDateTime shippedAt,LocalDateTime createdAt,boolean hasRefund){}

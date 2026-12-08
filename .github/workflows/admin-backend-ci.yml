@@ -9,6 +9,7 @@ on:
       - feature/stage0-integration
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
+      - feature/kuaidi100-account-config
       - feature/consumer-profile-customer-no
     paths:
       - "fahuo-backend/**"
@@ -20,6 +21,7 @@ on:
       - feature/stage0-integration
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
+      - feature/kuaidi100-account-config
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"

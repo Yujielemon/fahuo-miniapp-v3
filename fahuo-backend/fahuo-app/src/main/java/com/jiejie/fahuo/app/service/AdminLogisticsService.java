@@ -175,28 +175,53 @@ public class AdminLogisticsService {
         });
     }
     public Waybill sync(long m,long id,long actor,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,String merchantCode){
-        if(!gateway.enabled())bad("LOGISTICS_SYNC_DISABLED","微信物流查询未启用");
+        return sync(m,id,actor,gateway,null,merchantCode);
+    }
+    public Waybill sync(long m,long id,long actor,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,
+            com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100,String merchantCode){
+        boolean wechatEnabled=gateway!=null&&gateway.enabled();
+        boolean kuaidiEnabled=kuaidi100!=null&&kuaidi100.enabled();
+        if(!wechatEnabled&&!kuaidiEnabled)bad("LOGISTICS_SYNC_DISABLED","物流轨迹查询未启用");
         String key=UUID.randomUUID().toString();
         SyncInput input=tx.execute(s->{
             Waybill w=lock(m,id);
-            if(!"WECHAT".equals(w.provider())||!"ACTIVE".equals(w.status())||!"SHIPPED".equals(w.taskStatus()))bad("LOGISTICS_SYNC_SCOPE","仅已发货微信物流助手运单支持查询");
-            String openid=jdbc.query("""
-                SELECT c.wx_openid FROM shipping_task t JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
-                JOIN customer c ON c.merchant_id=o.merchant_id AND c.id=o.customer_id
-                JOIN sys_merchant m ON m.id=o.merchant_id AND m.status=1
-                WHERE t.merchant_id=? AND t.id=? AND t.carrier_code=? AND t.tracking_no=? AND m.merchant_code=?
-                """,r->r.next()?r.getString(1):null,m,w.taskId(),w.carrierCode(),w.trackingNo(),merchantCode);
-            if(openid==null||openid.isBlank())bad("LOGISTICS_SYNC_SCOPE","商家或微信身份不匹配");
+            if(!"ACTIVE".equals(w.status())||!"SHIPPED".equals(w.taskStatus()))bad("LOGISTICS_SYNC_SCOPE","仅已发货有效运单支持查询");
+            boolean useWechat=wechatEnabled&&"WECHAT".equals(w.provider());
+            if(!useWechat&&!kuaidiEnabled)bad("LOGISTICS_SYNC_DISABLED","快递100轨迹查询未启用，当前仅支持已启用微信物流运单");
+            String openid=null,recipientPhone=null;
+            if(useWechat){
+                openid=jdbc.query("""
+                    SELECT c.wx_openid FROM shipping_task t JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                    JOIN customer c ON c.merchant_id=o.merchant_id AND c.id=o.customer_id
+                    JOIN sys_merchant m ON m.id=o.merchant_id AND m.status=1
+                    WHERE t.merchant_id=? AND t.id=? AND t.carrier_code=? AND t.tracking_no=? AND m.merchant_code=?
+                    """,r->r.next()?r.getString(1):null,m,w.taskId(),w.carrierCode(),w.trackingNo(),merchantCode);
+                if(openid==null||openid.isBlank()){
+                    if(!kuaidiEnabled)bad("LOGISTICS_SYNC_SCOPE","商家或微信身份不匹配");
+                    useWechat=false;
+                }
+            }
+            if(!useWechat){
+                recipientPhone=jdbc.query("""
+                    SELECT o.recipient_phone_snapshot FROM shipping_task t JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                    WHERE t.merchant_id=? AND t.id=?
+                    """,r->r.next()?r.getString(1):null,m,w.taskId());
+            }
             int changed=jdbc.update("""
                 UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='QUERYING'
                 WHERE merchant_id=? AND id=? AND (sync_at IS NULL OR sync_at<DATE_SUB(NOW(3),INTERVAL 60 SECOND))
                 """,key,m,id);
             if(changed!=1)bad("LOGISTICS_SYNC_LIMIT","请勿频繁查询");
             log(m,actor,"TRACK_START",id);
-            return new SyncInput(w.providerOrderNo(),openid,w.carrierCode(),w.trackingNo());
+            return new SyncInput(w.providerOrderNo(),openid,w.carrierCode(),w.trackingNo(),recipientPhone,useWechat);
         });
         String track=null;
-        try{track=json.writeValueAsString(gateway.path(input.providerNo(),input.openid(),input.carrier(),input.tracking()));}catch(Exception ignored){}
+        try{
+            var tracks=input.useWechat()
+                ?gateway.path(input.providerNo(),input.openid(),input.carrier(),input.tracking())
+                :kuaidi100.query(input.carrier(),input.tracking(),input.recipientPhone());
+            track=json.writeValueAsString(tracks);
+        }catch(Exception ignored){}
         String result=track;
         return tx.execute(s->{
             lock(m,id);
@@ -206,7 +231,49 @@ public class AdminLogisticsService {
             return get(m,id);
         });
     }
-    private record SyncInput(String providerNo,String openid,String carrier,String tracking){}
+    public Waybill syncByOrderNo(long m,String orderNo,long actor,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,
+            com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100,String merchantCode){
+        Long waybillId=tx.execute(s->{
+            Long orderId=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,orderNo);
+            if(orderId==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");
+            Task t=jdbc.query("SELECT id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",
+                r->r.next()?new Task(r.getLong(1),r.getString(2),r.getString(3),r.getString(4)):null,m,orderId);
+            if(t==null||!"SHIPPED".equals(t.status()))bad("LOGISTICS_SYNC_SCOPE","仅已发货订单支持同步物流轨迹");
+            Long existing=jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' AND carrier_code=? AND tracking_no=? FOR UPDATE",
+                r->r.next()?r.getLong(1):null,m,t.id(),t.carrier(),t.tracking());
+            if(existing!=null)return existing;
+            jdbc.update("INSERT IGNORE INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,'EXTERNAL',?,?,?,?)",
+                m,t.id(),orderNo,t.carrier(),t.tracking(),actor);
+            Long created=jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' AND carrier_code=? AND tracking_no=?",
+                r->r.next()?r.getLong(1):null,m,t.id(),t.carrier(),t.tracking());
+            if(created==null)bad("LOGISTICS_NOT_FOUND","未能登记运单记录");
+            return created;
+        });
+        return sync(m,waybillId,actor,gateway,kuaidi100,merchantCode);
+    }
+    public void applyKuaidi100Callback(String merchantCode,com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway.CallbackPayload payload){
+        if(payload==null||payload.tracks()==null)return;
+        final String trackJson;
+        try{trackJson=json.writeValueAsString(payload.tracks());}
+        catch(Exception ex){throw new IllegalStateException("序列化物流轨迹失败",ex);}
+        tx.executeWithoutResult(s->{
+            Long waybillId=jdbc.query("""
+                SELECT l.id FROM logistics_waybill l
+                JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                JOIN sys_merchant m ON m.id=l.merchant_id AND m.status=1
+                WHERE m.merchant_code=? AND l.carrier_code=? AND l.tracking_no=? AND l.status='ACTIVE' AND t.status='SHIPPED'
+                LIMIT 1 FOR UPDATE
+                """,r->r.next()?r.getLong(1):null,merchantCode,payload.carrierCode(),payload.trackingNo());
+            if(waybillId==null)return;
+            // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
+            String callbackKey=UUID.randomUUID().toString();
+            jdbc.update("""
+                UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',track_json=?,track_at=NOW(3)
+                WHERE id=? AND status='ACTIVE'
+                """,callbackKey,trackJson,waybillId);
+        });
+    }
+    private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
     public PrintJob cancelQueued(long m,long id,long actor,String note){
         PrintJob j=job(m,id,false);
         return finish(m,id,actor,j.mode(),new Finish("CANCELLED",note));
