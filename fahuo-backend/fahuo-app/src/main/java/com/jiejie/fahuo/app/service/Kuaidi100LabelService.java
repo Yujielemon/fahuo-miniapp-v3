@@ -318,19 +318,26 @@ public class Kuaidi100LabelService {
             return row;
         });
         if("VOID".equals(context.waybillStatus())&&"SUCCESS".equals(context.cancelStatus()))return getWaybill(merchantId,waybillId);
-        Map<String,String> credentials=accounts.credentialsForAccount(merchantId,context.accountId());
-        Map<String,Object> parameters=new LinkedHashMap<>();
-        put(parameters,"partnerId",credentials.get("partnerId"));put(parameters,"partnerKey",credentials.get("partnerKey"));
-        put(parameters,"partnerSecret",credentials.get("partnerSecret"));put(parameters,"partnerName",credentials.get("partnerName"));
-        put(parameters,"net",credentials.get("net"));put(parameters,"code",credentials.get("code"));
-        put(parameters,"checkMan",credentials.get("checkMan"));
-        parameters.put("kuaidicom",context.carrierCode());parameters.put("kuaidinum",context.trackingNo());
-        put(parameters,"orderId",context.carrierOrderNo());parameters.put("reason",reason.trim());
-        String expType=jdbc.query("""
-                SELECT JSON_UNQUOTE(JSON_EXTRACT(request_snapshot,'$.expType'))
-                FROM logistics_label_order WHERE merchant_id=? AND order_id=?
-                """,r->r.next()?r.getString(1):null,merchantId,context.providerOrderId());
-        put(parameters,"expType",expType);
+        final Map<String,Object> parameters;
+        try {
+            Map<String,String> credentials=accounts.credentialsForAccount(merchantId,context.accountId());
+            Map<String,Object> values=new LinkedHashMap<>();
+            put(values,"partnerId",credentials.get("partnerId"));put(values,"partnerKey",credentials.get("partnerKey"));
+            put(values,"partnerSecret",credentials.get("partnerSecret"));put(values,"partnerName",credentials.get("partnerName"));
+            put(values,"net",credentials.get("net"));put(values,"code",credentials.get("code"));
+            put(values,"checkMan",credentials.get("checkMan"));
+            values.put("kuaidicom",context.carrierCode());values.put("kuaidinum",context.trackingNo());
+            put(values,"orderId",context.carrierOrderNo());values.put("reason",reason.trim());
+            String expType=jdbc.query("""
+                    SELECT JSON_UNQUOTE(JSON_EXTRACT(request_snapshot,'$.expType'))
+                    FROM logistics_label_order WHERE merchant_id=? AND order_id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,context.providerOrderId());
+            put(values,"expType",expType);
+            parameters=values;
+        } catch(RuntimeException localFailure) {
+            markCancel(merchantId,waybillId,"FAILED","LOCAL_CONFIG",localFailure.getMessage());
+            throw BusinessException.conflict("KUAIDI100_CANCEL_CONFIG","取消请求准备失败，未调用快递100："+sanitize(localFailure.getMessage()));
+        }
         try {
             client.cancel(parameters);
             tx.executeWithoutResult(status -> {
