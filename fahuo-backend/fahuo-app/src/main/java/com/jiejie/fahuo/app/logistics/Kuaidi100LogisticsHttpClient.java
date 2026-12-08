@@ -1,0 +1,397 @@
+package com.jiejie.fahuo.app.logistics;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+@Component
+public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
+    private static final Logger log = LoggerFactory.getLogger(Kuaidi100LogisticsHttpClient.class);
+    private static final ZoneOffset CHINA_OFFSET = ZoneOffset.ofHours(8);
+    private static final DateTimeFormatter KUAIDI_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private static final Map<String, String> TO_KUAIDI100_COM = Map.of(
+            "SF", "shunfeng",
+            "ZTO", "zhongtong",
+            "YTO", "yuantong",
+            "STO", "shentong",
+            "YUNDA", "yunda",
+            "JD", "jd",
+            "EMS", "ems",
+            "JT", "jtexpress"
+    );
+
+    private static final Map<String, String> FROM_KUAIDI100_COM = Map.of(
+            "shunfeng", "SF",
+            "zhongtong", "ZTO",
+            "yuantong", "YTO",
+            "shentong", "STO",
+            "yunda", "YUNDA",
+            "jd", "JD",
+            "ems", "EMS",
+            "jtexpress", "JT"
+    );
+
+    private final boolean enabled;
+    private final String customer;
+    private final String key;
+    private final String callbackUrl;
+    private final String salt;
+    private final String queryUrl;
+    private final String pollUrl;
+    private final ObjectMapper json;
+    private final HttpClient http;
+
+    @Autowired
+    public Kuaidi100LogisticsHttpClient(
+            @Value("${fahuo.logistics.kuaidi100.enabled:false}") boolean enabled,
+            @Value("${fahuo.logistics.kuaidi100.customer:}") String customer,
+            @Value("${fahuo.logistics.kuaidi100.key:}") String key,
+            @Value("${fahuo.logistics.kuaidi100.callback-url:}") String callbackUrl,
+            @Value("${fahuo.logistics.kuaidi100.salt:}") String salt,
+            @Value("${fahuo.logistics.kuaidi100.query-url:https://poll.kuaidi100.com/poll/query.do}") String queryUrl,
+            @Value("${fahuo.logistics.kuaidi100.poll-url:https://poll.kuaidi100.com/poll}") String pollUrl,
+            ObjectMapper json
+    ) {
+        this.enabled = enabled;
+        this.customer = trim(customer);
+        this.key = trim(key);
+        this.callbackUrl = trim(callbackUrl);
+        this.salt = trim(salt);
+        this.queryUrl = trim(queryUrl);
+        this.pollUrl = trim(pollUrl);
+        this.json = json == null ? new ObjectMapper() : json;
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(5))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+    }
+
+    @Override
+    public boolean enabled() {
+        return enabled && StringUtils.hasText(customer) && StringUtils.hasText(key);
+    }
+
+    @Override
+    public boolean subscriptionEnabled() {
+        return enabled() && StringUtils.hasText(callbackUrl) && StringUtils.hasText(salt);
+    }
+
+    @Override
+    public boolean callbackEnabled() {
+        return enabled && StringUtils.hasText(salt);
+    }
+
+    @Override
+    public List<Track> query(String carrierCode, String trackingNo, String recipientPhone) {
+        if (!enabled()) {
+            throw new IllegalStateException("快递100查询未启用");
+        }
+        String com = toKuaidi100Code(carrierCode);
+        String num = normalizeTracking(trackingNo);
+
+        Map<String, Object> param = new LinkedHashMap<>();
+        param.put("com", com);
+        param.put("num", num);
+        String phone = sanitizePhone(recipientPhone);
+        if (StringUtils.hasText(phone)) {
+            param.put("phone", phone);
+        }
+        param.put("resultv2", "1");
+
+        final String paramJson;
+        try {
+            paramJson = json.writeValueAsString(param);
+        } catch (Exception ex) {
+            throw new IllegalStateException("构造快递100查询参数失败", ex);
+        }
+
+        String sign = signQuery(paramJson, key, customer);
+        String form = "customer=" + urlEncode(customer)
+                + "&sign=" + urlEncode(sign)
+                + "&param=" + urlEncode(paramJson);
+
+        JsonNode root = postForm(queryUrl, form);
+        return parseQueryResponse(root, com, num);
+    }
+
+    @Override
+    public void subscribe(String carrierCode, String trackingNo, String recipientPhone, String toAddress) {
+        if (!subscriptionEnabled()) {
+            return;
+        }
+        String com = toKuaidi100Code(carrierCode);
+        String num = normalizeTracking(trackingNo);
+
+        Map<String, Object> parameters = new LinkedHashMap<>();
+        parameters.put("callbackurl", callbackUrl);
+        parameters.put("salt", salt);
+        parameters.put("resultv2", "1");
+        String phone = sanitizePhone(recipientPhone);
+        if (StringUtils.hasText(phone)) {
+            parameters.put("phone", phone);
+        }
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("company", com);
+        body.put("number", num);
+        if (StringUtils.hasText(toAddress)) {
+            String safeTo = toAddress.trim();
+            body.put("to", safeTo.length() > 100 ? safeTo.substring(0, 100) : safeTo);
+        }
+        body.put("key", key);
+        body.put("parameters", parameters);
+
+        final String paramJson;
+        try {
+            paramJson = json.writeValueAsString(body);
+        } catch (Exception ex) {
+            throw new IllegalStateException("构造快递100订阅参数失败", ex);
+        }
+
+        String form = "schema=json&param=" + urlEncode(paramJson);
+        JsonNode root = postForm(pollUrl, form);
+        if (!root.path("result").asBoolean(false)) {
+            String code = root.path("returnCode").asText("");
+            // 501 表示重复订阅（此前已订阅过相同单号），视为幂等成功
+            if (!"501".equals(code)) {
+                throw new IllegalStateException("快递100订阅失败: " + code);
+            }
+        }
+    }
+
+    @Override
+    public boolean verifyCallbackSign(String rawParam, String sign) {
+        if (!callbackEnabled() || !StringUtils.hasText(rawParam) || !StringUtils.hasText(sign)) {
+            return false;
+        }
+        String expected = md5Hex(rawParam + salt).toLowerCase(Locale.ROOT);
+        String actual = sign.trim().toLowerCase(Locale.ROOT);
+        return MessageDigest.isEqual(
+                expected.getBytes(StandardCharsets.UTF_8),
+                actual.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    @Override
+    public CallbackPayload parseCallback(String rawParam) {
+        try {
+            JsonNode root = json.readTree(rawParam);
+            JsonNode lastResult = root.path("lastResult");
+            if (!lastResult.isObject()) {
+                throw new IllegalStateException("快递100回调缺少 lastResult");
+            }
+            String com = lastResult.path("com").asText("");
+            String nu = normalizeTracking(lastResult.path("nu").asText(""));
+            String carrierCode = fromKuaidi100Code(com);
+            List<Track> tracks = parseTracksNode(lastResult);
+            return new CallbackPayload(carrierCode, nu, tracks);
+        } catch (IllegalStateException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalStateException("解析快递100回调失败", ex);
+        }
+    }
+
+    public static String signQuery(String paramJson, String key, String customer) {
+        return md5Hex(paramJson + key + customer).toUpperCase(Locale.ROOT);
+    }
+
+    public static String toKuaidi100Code(String carrierCode) {
+        if (!StringUtils.hasText(carrierCode)) {
+            throw new IllegalStateException("快递公司编码不能为空");
+        }
+        String mapped = TO_KUAIDI100_COM.get(carrierCode.trim().toUpperCase(Locale.ROOT));
+        if (mapped == null) {
+            throw new IllegalStateException("暂不支持该快递公司: " + carrierCode);
+        }
+        return mapped;
+    }
+
+    public static String fromKuaidi100Code(String com) {
+        if (!StringUtils.hasText(com)) {
+            throw new IllegalStateException("快递100公司编码不能为空");
+        }
+        String mapped = FROM_KUAIDI100_COM.get(com.trim().toLowerCase(Locale.ROOT));
+        if (mapped == null) {
+            throw new IllegalStateException("未知快递100公司编码: " + com);
+        }
+        return mapped;
+    }
+
+    static List<Track> parseQueryResponse(JsonNode root, String expectedCom, String expectedNu) {
+        if (root == null || !root.isObject()) {
+            throw new IllegalStateException("快递100响应无效");
+        }
+        String status = root.path("status").asText("");
+        if (!"200".equals(status)) {
+            String message = root.path("message").asText("查询失败");
+            log.warn("Kuaidi100 query returned non-200 status={}, message={}", status, sanitizeDescription(message));
+            throw new IllegalStateException("快递100查询未返回有效结果");
+        }
+        String com = root.path("com").asText("");
+        String nu = root.path("nu").asText("");
+        if ((StringUtils.hasText(com) && !expectedCom.equalsIgnoreCase(com))
+                || (StringUtils.hasText(nu) && !expectedNu.equalsIgnoreCase(nu.trim()))) {
+            throw new IllegalStateException("快递100运单身份不一致");
+        }
+        return parseTracksNode(root);
+    }
+
+    static List<Track> parseTracksNode(JsonNode node) {
+        JsonNode data = node.path("data");
+        if (!data.isArray() || data.size() > 200) {
+            throw new IllegalStateException("快递100轨迹格式无效");
+        }
+        int overallState = parseInt(node.path("state").asText("-1"), -1);
+        List<Track> tracks = new ArrayList<>();
+        for (int i = 0; i < data.size(); i++) {
+            JsonNode item = data.get(i);
+            long time = parseTime(item.path("ftime").asText(""), item.path("time").asText(""));
+            if (time <= 0) {
+                continue;
+            }
+            String rawContext = item.path("context").asText("");
+            String itemStatus = item.path("status").asText("");
+            int actionType = mapActionType(i == 0 ? overallState : -1, itemStatus, rawContext);
+            String description = sanitizeDescription(rawContext);
+            tracks.add(new Track(time, actionType, description));
+        }
+        return tracks.stream()
+                .distinct()
+                .sorted(Comparator.comparingLong(Track::time).reversed())
+                .toList();
+    }
+
+    private static int mapActionType(int latestState, String itemStatus, String context) {
+        String text = (itemStatus + " " + context).trim();
+        if (text.contains("退签") || text.contains("拒收") || text.contains("签收失败")) return 300004;
+        if (text.contains("签收") || latestState == 3) return 300003;
+        if (text.contains("派送") || text.contains("派件") || latestState == 5) return 300002;
+        if (text.contains("揽收") || text.contains("收件") || latestState == 1) return 100001;
+        if (text.contains("疑难") || text.contains("滞留") || text.contains("退回") || latestState == 2 || latestState == 6) {
+            return 400002;
+        }
+        return 200001;
+    }
+
+    static String sanitizeDescription(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "物流状态更新";
+        }
+        String masked = raw.replaceAll("(?<!\\d)(1[3-9]\\d)(\\d{4})(\\d{4})(?!\\d)", "$1****$3")
+                .replaceAll("[\\r\\n\\t]+", " ")
+                .trim();
+        if (masked.isEmpty()) {
+            return "物流状态更新";
+        }
+        return masked.length() > 120 ? masked.substring(0, 120) : masked;
+    }
+
+    private static long parseTime(String ftime, String time) {
+        String candidate = StringUtils.hasText(ftime) ? ftime.trim() : (time == null ? "" : time.trim());
+        if (!StringUtils.hasText(candidate)) {
+            return 0L;
+        }
+        try {
+            LocalDateTime ldt = LocalDateTime.parse(candidate, KUAIDI_TIME);
+            long epoch = ldt.toEpochSecond(CHINA_OFFSET);
+            if (epoch <= 0 || epoch > Instant.now().plusSeconds(86400).getEpochSecond()) {
+                return 0L;
+            }
+            return epoch;
+        } catch (Exception ex) {
+            return 0L;
+        }
+    }
+
+    private JsonNode postForm(String url, String formBody) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                    .timeout(Duration.ofSeconds(15))
+                    .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+                    .POST(HttpRequest.BodyPublishers.ofString(formBody, StandardCharsets.UTF_8))
+                    .build();
+            HttpResponse<byte[]> response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() != 200 || response.body().length > 1024 * 1024) {
+                throw new IllegalStateException("快递100 HTTP 状态异常: " + response.statusCode());
+            }
+            return json.readTree(response.body());
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("快递100请求中断", ex);
+        } catch (IllegalStateException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new IllegalStateException("快递100网络请求失败", ex);
+        }
+    }
+
+    private static String md5Hex(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("MD5").digest(value.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format("%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception ex) {
+            throw new IllegalStateException("MD5 计算失败", ex);
+        }
+    }
+
+    private static String urlEncode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static String normalizeTracking(String trackingNo) {
+        if (!StringUtils.hasText(trackingNo)) {
+            throw new IllegalStateException("运单号不能为空");
+        }
+        return trackingNo.trim().toUpperCase(Locale.ROOT);
+    }
+
+    private static String sanitizePhone(String phone) {
+        if (!StringUtils.hasText(phone)) {
+            return "";
+        }
+        return phone.replaceAll("[^0-9]", "");
+    }
+
+    private static int parseInt(String value, int fallback) {
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException ex) {
+            return fallback;
+        }
+    }
+
+    private static String trim(String value) {
+        return value == null ? "" : value.trim();
+    }
+}
