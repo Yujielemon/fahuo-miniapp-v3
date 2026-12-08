@@ -179,6 +179,12 @@ public class AdminShippingService {
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
                 // Same order lock as payment settlement/refund creation. Re-check at final confirmation.
                 orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+                Integer unresolvedLabelOrders=jdbc.query("""
+                        SELECT COUNT(*) FROM logistics_label_order
+                        WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN')
+                        """,r->r.next()?r.getInt(1):0,m,t.id());
+                if(unresolvedLabelOrders!=null&&unresolvedLabelOrders>0)
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对/刷新申请结果，禁止直接换单发货");
                 var label=jdbc.query("SELECT carrier_code,tracking_no FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
                     r->r.next()?List.of(r.getString(1),r.getString(2)):null,m,t.id());
                 String labelCarrier=label==null?null:com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label.get(0));
