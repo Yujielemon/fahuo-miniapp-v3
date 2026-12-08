@@ -32,10 +32,12 @@ class Kuaidi100LogisticsHttpClientTest {
         assertEquals("drxb", Kuaidi100LogisticsHttpClient.toKuaidi100Code("drxb"));
         assertEquals("feisu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("feisu"));
         assertEquals("kaiyuan", Kuaidi100LogisticsHttpClient.toKuaidi100Code("kaiyuan"));
+        assertEquals("futurecarrier", Kuaidi100LogisticsHttpClient.toKuaidi100Code("futurecarrier"));
+        assertEquals("futurecarrier", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("futurecarrier"));
         assertEquals("SF", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("shunfeng"));
         assertEquals("YUNDA", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("YUNDA"));
-        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN"));
-        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.fromKuaidi100Code("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN_CARRIER"));
+        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.fromKuaidi100Code("unknown_carrier"));
     }
 
     @Test
