@@ -89,7 +89,7 @@ class Kuaidi100LogisticsHttpClientTest {
     void verifiesCallbackSignatureAndParsesPayload() throws Exception {
         String salt = "callback-salt-123";
         Kuaidi100LogisticsHttpClient client = new Kuaidi100LogisticsHttpClient(
-                true, "cust", "key", "https://example.com/cb", salt,
+                true, true, "cust", "key", "https://example.com/cb", salt,
                 "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
         assertTrue(client.enabled());
         assertTrue(client.subscriptionEnabled());
@@ -105,7 +105,7 @@ class Kuaidi100LogisticsHttpClientTest {
         assertFalse(client.verifyCallbackSign("", validSign));
 
         Kuaidi100LogisticsHttpClient noSalt = new Kuaidi100LogisticsHttpClient(
-                true, "cust", "key", "https://example.com/cb", "",
+                true, true, "cust", "key", "https://example.com/cb", "",
                 "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
         assertFalse(noSalt.callbackEnabled());
         assertFalse(noSalt.verifyCallbackSign(rawParam, validSign));
@@ -125,7 +125,7 @@ class Kuaidi100LogisticsHttpClientTest {
     void callbackControllerEnforcesSignatureAndDelegates() throws Exception {
         String salt = "ctrl-salt";
         Kuaidi100LogisticsHttpClient client = new Kuaidi100LogisticsHttpClient(
-                true, "cust", "key", "https://example.com/cb", salt,
+                true, true, "cust", "key", "https://example.com/cb", salt,
                 "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
 
         final Kuaidi100LogisticsGateway.CallbackPayload[] captured = new Kuaidi100LogisticsGateway.CallbackPayload[1];
@@ -166,13 +166,13 @@ class Kuaidi100LogisticsHttpClientTest {
     @Test
     void rejectsInsecureProviderAndCallbackUrls() {
         Kuaidi100LogisticsHttpClient insecureCallback = new Kuaidi100LogisticsHttpClient(
-                true, "cust", "key", "http://example.com/callback", "salt",
+                true, true, "cust", "key", "http://example.com/callback", "salt",
                 "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
         assertTrue(insecureCallback.enabled());
         assertFalse(insecureCallback.subscriptionEnabled());
 
         Kuaidi100LogisticsHttpClient insecureQuery = new Kuaidi100LogisticsHttpClient(
-                true, "cust", "key", "https://example.com/callback", "salt",
+                true, true, "cust", "key", "https://example.com/callback", "salt",
                 "http://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
         assertFalse(insecureQuery.enabled());
         assertFalse(insecureQuery.subscriptionEnabled());
