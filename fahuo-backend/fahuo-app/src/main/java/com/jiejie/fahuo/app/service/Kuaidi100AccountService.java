@@ -287,7 +287,7 @@ public class Kuaidi100AccountService {
         if(c==null)return map;
         put(map,"partnerId",c.partnerId());put(map,"partnerKey",c.partnerKey());
         put(map,"partnerSecret",c.partnerSecret());put(map,"partnerName",c.partnerName());
-        put(map,"net",c.net());put(map,"code",c.code());put(map,"checkMan",c.checkMan());
+        put(map,"net",c.net());put(map,"tbNet",c.tbNet());put(map,"code",c.code());put(map,"checkMan",c.checkMan());
         return map;
     }
 
@@ -328,7 +328,7 @@ public class Kuaidi100AccountService {
     public record Carrier(String carrierCode,String carrierName,boolean supportsCod,boolean supportsPayOnDelivery,
             boolean supportsInsurance,boolean supportsCancel,boolean supportsChildWaybill,boolean supportsReturnReceipt) {}
     public record CredentialsCommand(String partnerId,String partnerKey,String partnerSecret,String partnerName,
-            String net,String code,String checkMan) {}
+            String net,String tbNet,String code,String checkMan) {}
     public record AccountCommand(Long id,Long warehouseId,String carrierCode,String accountName,Boolean enabled,
             CredentialsCommand credentials) {}
     public record AccountView(long id,long warehouseId,String carrierCode,String carrierName,String accountName,
