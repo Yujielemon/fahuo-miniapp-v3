@@ -360,13 +360,11 @@ public class Kuaidi100LabelService {
         if(!client.enabled())bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用");
         ReprintContext context=jdbc.query("""
                 SELECT l.id,l.kuaidi100_task_id,l.account_id,l.carrier_code,l.status,t.status,
-                       p.printer_siid
+                       JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid'))
                 FROM logistics_waybill l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
-                LEFT JOIN warehouse_logistics_policy p ON p.merchant_id=l.merchant_id
-                    AND p.warehouse_id=t.warehouse_id AND p.account_id=l.account_id AND p.carrier_code=l.carrier_code
+                JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                 WHERE l.merchant_id=? AND l.id=?
-                ORDER BY p.id DESC LIMIT 1
                 """,r->r.next()?new ReprintContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
                 r.getString(5),r.getString(6),r.getString(7)):null,merchantId,waybillId);
         if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
