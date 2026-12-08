@@ -19,7 +19,7 @@ const warehouses=ref<Warehouse[]>([]),carriers=ref<Carrier[]>([]),accounts=ref<A
 const selectedWarehouseId=ref<number|null>(null),status=ref<Status|null>(null)
 const accountDialog=ref(false),editingAccountId=ref<number|null>(null)
 const accountForm=reactive({warehouseId:0,carrierCode:'',accountName:'',enabled:true,
-  credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',code:'',checkMan:''}})
+  credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',tbNet:'',code:'',checkMan:''}})
 const sender=reactive<Sender>({warehouseId:0,senderName:'',senderMobile:'',senderCompany:'',province:'',city:'',district:'',detailAddress:''})
 const canManage= computed(()=>auth.hasPermission('LOGISTICS_ACCOUNT_MANAGE'))
 const canPolicy= computed(()=>auth.hasPermission('LOGISTICS_POLICY_MANAGE'))
@@ -54,13 +54,13 @@ async function load(){
 function resetAccount(){
   editingAccountId.value=null
   Object.assign(accountForm,{warehouseId:selectedWarehouseId.value||0,carrierCode:'',accountName:'',enabled:true,
-    credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',code:'',checkMan:''}})
+    credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',tbNet:'',code:'',checkMan:''}})
 }
 function openCreateAccount(){resetAccount();accountDialog.value=true}
 function openEditAccount(row:Account){
   editingAccountId.value=row.id
   Object.assign(accountForm,{warehouseId:row.warehouseId,carrierCode:row.carrierCode,accountName:row.accountName,enabled:row.enabled,
-    credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',code:'',checkMan:''}})
+    credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',tbNet:'',code:'',checkMan:''}})
   accountDialog.value=true
 }
 async function saveAccount(){
@@ -187,7 +187,8 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
       <el-form-item label="partnerKey"><el-input v-model="accountForm.credentials.partnerKey" maxlength="256" show-password placeholder="按快递公司要求填写"/></el-form-item>
       <el-form-item label="partnerSecret"><el-input v-model="accountForm.credentials.partnerSecret" maxlength="256" show-password placeholder="按快递公司要求填写"/></el-form-item>
       <el-form-item label="partnerName"><el-input v-model="accountForm.credentials.partnerName" maxlength="256"/></el-form-item>
-      <el-form-item label="net 网点"><el-input v-model="accountForm.credentials.net" maxlength="256"/></el-form-item>
+      <el-form-item label="net 网点/授权"><el-input v-model="accountForm.credentials.net" maxlength="256" placeholder="taobao/cainiao/jdalpha等平台授权，或网点名称"/></el-form-item>
+      <el-form-item label="tbNet 网点信息"><el-input v-model="accountForm.credentials.tbNet" maxlength="256" placeholder="多网点授权时：网点名称,网点编号"/></el-form-item>
       <el-form-item label="code 承载编号"><el-input v-model="accountForm.credentials.code" maxlength="256"/></el-form-item>
       <el-form-item label="checkMan 快递员"><el-input v-model="accountForm.credentials.checkMan" maxlength="256"/></el-form-item>
       <el-form-item label="启用账号"><el-switch v-model="accountForm.enabled"/></el-form-item>
