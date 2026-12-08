@@ -23,6 +23,7 @@ public class AdminLogisticsService {
     }
     private static final String WAY="""
         SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
+          l.label_url,l.label_order_status,l.print_status,l.cancel_status,l.kuaidi100_task_id,
           l.sync_status,l.track_at,l.created_at,t.status AS task_status
         FROM logistics_waybill l JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
         JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
@@ -305,11 +306,13 @@ public class AdminLogisticsService {
     private void log(long m,long actor,String action,long id){logs.record(m,actor,"LOGISTICS",action,"WAYBILL",id,"物流面单操作",null,null);}
     private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
     private void missing(){throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流任务不存在");}
-    private Waybill mapWay(java.sql.ResultSet r)throws java.sql.SQLException{return new Waybill(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class),r.getString(13));}
+    private Waybill mapWay(java.sql.ResultSet r)throws java.sql.SQLException{return new Waybill(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),r.getObject(17,LocalDateTime.class),r.getString(18));}
     private PrintJob mapJob(java.sql.ResultSet r)throws java.sql.SQLException{return new PrintJob(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getObject(8,Long.class),r.getObject(9,LocalDateTime.class),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class));}
     private record Task(long id,String status,String carrier,String tracking){}
     public record Register(String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo){}
-    public record Waybill(long id,long taskId,String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo,String status,String labelSha256,String syncStatus,LocalDateTime trackAt,LocalDateTime createdAt,String taskStatus){}
+    public record Waybill(long id,long taskId,String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo,
+        String status,String labelSha256,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,
+        String kuaidi100TaskId,String syncStatus,LocalDateTime trackAt,LocalDateTime createdAt,String taskStatus){}
     public record PrintCommand(Long waybillId,String mode,String requestKey,String reason){}
     public record Finish(String status,String note){}
     public record PrintJob(long id,long waybillId,String mode,String status,String labelSha256,String reason,long createdBy,Long claimedBy,LocalDateTime claimAt,String resultNote,LocalDateTime finishedAt,LocalDateTime createdAt){}
