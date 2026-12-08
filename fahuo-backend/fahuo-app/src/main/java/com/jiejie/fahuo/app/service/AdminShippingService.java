@@ -114,12 +114,12 @@ public class AdminShippingService {
         if(c==null||c.carrierCode()==null||!CARRIERS.containsKey(c.carrierCode())||c.trackingNo()==null
             ||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))bad("SHIPPING_TRACKING_INVALID","请选择物流公司并填写有效单号");
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
-        Row shipped;
+        ShipOutcome outcome;
         try{
-            shipped=tx.execute(s->{
+            outcome=tx.execute(s->{
                 Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
                 if("SHIPPED".equals(t.status())){
-                    if(Objects.equals(t.carrier(),c.carrierCode())&&Objects.equals(t.tracking(),tracking))return row(m,no);
+                    if(Objects.equals(t.carrier(),c.carrierCode())&&Objects.equals(t.tracking(),tracking))return new ShipOutcome(row(m,no),false);
                     bad("SHIPPING_ALREADY_SHIPPED","已发货单不可重复修改");
                 }
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
@@ -146,9 +146,10 @@ public class AdminShippingService {
                     """,m,t.id(),no,c.carrierCode(),tracking,actor);
                 event(m,t.id(),actor,"SHIP","商家确认发货");
                 // Stock was deducted at verified payment, never deduct again.
-                return row(m,no);
+                return new ShipOutcome(row(m,no),true);
             });
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
+        Row shipped=outcome.row();
         String provider=jdbc.query("""
             SELECT l.provider FROM logistics_waybill l
             JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
@@ -156,7 +157,7 @@ public class AdminShippingService {
             WHERE o.merchant_id=? AND o.order_no=? AND l.status='ACTIVE'
             LIMIT 1
             """,r->r.next()?r.getString(1):null,m,no);
-        if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(provider)){
+        if(outcome.newlyShipped()&&kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(provider)){
             try{
                 String phone=jdbc.query("SELECT recipient_phone_snapshot FROM sales_order WHERE merchant_id=? AND order_no=?",r->r.next()?r.getString(1):null,m,no);
                 kuaidi100.subscribe(c.carrierCode(),tracking,phone,null);
@@ -208,6 +209,7 @@ public class AdminShippingService {
         return new Row(r.getLong("id"),r.getString("order_no"),r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("payment_review_reason"),r.getObject("task_id",Long.class),r.getString("task_status"),r.getString("carrier_code"),r.getString("tracking_no"),r.getObject("packed_at",LocalDateTime.class),r.getObject("shipped_at",LocalDateTime.class),r.getObject("created_at",LocalDateTime.class),r.getBoolean("has_refund"));
     }
     private void bad(String code,String message){throw BusinessException.conflict(code,message);}
+    private record ShipOutcome(Row row,boolean newlyShipped){}
     private record Locked(long id,long warehouseId,String fulfillment){}
     private record Task(long id,long warehouseId,String status,String carrier,String tracking){}
     public record Row(long orderId,String orderNo,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason,Long taskId,String taskStatus,String carrierCode,String trackingNo,LocalDateTime packedAt,LocalDateTime shippedAt,LocalDateTime createdAt,boolean hasRefund){}
