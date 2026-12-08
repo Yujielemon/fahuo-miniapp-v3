@@ -9,7 +9,8 @@ const auth=useAuthStore(),base='/v1/admin/logistics'
 interface Waybill {id:number;orderNo:string;provider:string;providerOrderNo:string;carrierCode:string;trackingNo:string;status:string;labelSha256:string|null;syncStatus:string|null;trackAt:string|null;taskStatus:string}
 interface Job {id:number;waybillId:number;mode:string;status:string;createdBy:number;claimedBy:number|null;reason:string;resultNote:string|null}
 interface Page<T>{items:T[];total:number}
-const tab=ref('waybills'),rows=ref<Waybill[]>([]),jobs=ref<Job[]>([]),page=ref(1),total=ref(0),no=ref(''),mode=ref(''),status=ref(''),busy=ref(false),dialog=ref(false)
+interface KuaidiStatus {queryEnabled:boolean;subscriptionReady:boolean;callbackVerificationReady:boolean;labelSigningCredentialsReady:boolean}
+const tab=ref('waybills'),rows=ref<Waybill[]>([]),jobs=ref<Job[]>([]),page=ref(1),total=ref(0),no=ref(''),mode=ref(''),status=ref(''),busy=ref(false),dialog=ref(false),kuaidiStatus=ref<KuaidiStatus|null>(null)
 const form=reactive({orderNo:'',provider:'EXTERNAL',providerOrderNo:'',carrierCode:'SF',trackingNo:''})
 const carriers:Record<string,string>={SF:'顺丰',ZTO:'中通',YTO:'圆通',STO:'申通',YUNDA:'韵达',JD:'京东',EMS:'邮政EMS',JT:'极兔'}
 let seq=0
@@ -34,12 +35,26 @@ function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMes
 function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/claim');ElMessage.success('领取成功，可下载面单')})}
 function download(row:Job){void run(async()=>{const r=await http.get<Blob>(base+'/prints/'+row.id+'/pdf',{responseType:'blob'});if(!String(r.headers['content-type']).includes('application/octet-stream'))throw new Error('面单下载失败');const u=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=u;a.download='waybill-'+row.id+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);ElMessage.info('请使用可信PDF阅读器选择本地打印机，打印后记录结果')})}
 function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});if(result==='CANCELLED')await post<Job>('/prints/'+row.id+'/cancel',{note:r.value});else await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}
-onMounted(load)
+async function loadKuaidiStatus(){
+  try{const {data}=await http.get<ApiResponse<KuaidiStatus>>(base+'/kuaidi100/status');if(data.code!=='SUCCESS')throw new Error(data.message);kuaidiStatus.value=data.data}
+  catch(e){kuaidiStatus.value=null;ElMessage.error(getErrorMessage(e))}
+}
+onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus()])})
 </script>
 <template>
   <el-card>
     <template #header><strong>物流及面单打印中心</strong></template>
-    <el-alert title="仅登记外部真实运单与原始PDF；暂不自动下单、取消、上报微信发货。云端任务需独立授权打印代理；回执仅为提交打印，不代表纸质输出。" type="warning" :closable="false"/>
+    <el-alert title="仅登记外部真实运单与原始PDF；暂不自动申请或取消电子面单，也不自动上报微信发货。云端任务需独立授权打印代理；回执仅为提交打印，不代表纸质输出。" type="warning" :closable="false"/>
+    <el-alert v-if="kuaidiStatus" type="info" :closable="false" style="margin-top:12px">
+      <template #title>快递100接入状态（仅显示是否配置，不回显任何密钥）</template>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
+        <el-tag :type="kuaidiStatus.queryEnabled?'success':'info'">物流查询：{{kuaidiStatus.queryEnabled?'已启用':'未启用/缺少凭证'}}</el-tag>
+        <el-tag :type="kuaidiStatus.subscriptionReady?'success':'info'">订阅推送：{{kuaidiStatus.subscriptionReady?'已配置':'未配置'}}</el-tag>
+        <el-tag :type="kuaidiStatus.callbackVerificationReady?'success':'info'">回调验签：{{kuaidiStatus.callbackVerificationReady?'已配置':'未配置'}}</el-tag>
+        <el-tag :type="kuaidiStatus.labelSigningCredentialsReady?'success':'warning'">电子面单签名凭证：{{kuaidiStatus.labelSigningCredentialsReady?'已配置':'未配置'}}</el-tag>
+      </div>
+      <div style="margin-top:8px;color:#909399">电子面单真实下单接口尚未开放；凭证已配置不代表快递100个人版已获得该接口权限。</div>
+    </el-alert>
     <el-tabs v-model="tab" @tab-change="search"><el-tab-pane label="电子面单登记" name="waybills"/><el-tab-pane label="打印任务" name="prints"/></el-tabs>
     <el-form inline>
       <el-form-item v-if="tab==='waybills'" label="订单号"><el-input v-model="no" clearable maxlength="32"/></el-form-item>
@@ -54,7 +69,7 @@ onMounted(load)
           <template v-if="row.labelSha256&&auth.hasPermission('LOGISTICS_PRINT')"><el-button link :disabled="busy" @click="enqueue(row,'LOCAL')">本地打印</el-button><el-button link :disabled="busy" @click="enqueue(row,'CLOUD')">云端任务</el-button></template>
           <el-button v-if="auth.hasPermission('LOGISTICS_MANAGE')" link type="danger" :disabled="busy" @click="voidWaybill(row)">外部取消后作废</el-button>
         </template>
-        <el-button v-if="row.status==='ACTIVE'&&row.taskStatus==='SHIPPED'&&row.provider==='WECHAT'&&auth.hasPermission('LOGISTICS_SYNC')" link :disabled="busy" @click="sync(row)">同步轨迹</el-button>
+        <el-button v-if="row.status==='ACTIVE'&&row.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" link :disabled="busy" @click="sync(row)">同步轨迹</el-button>
       </template></el-table-column>
     </el-table>
     <el-table v-else :data="jobs" row-key="id">
