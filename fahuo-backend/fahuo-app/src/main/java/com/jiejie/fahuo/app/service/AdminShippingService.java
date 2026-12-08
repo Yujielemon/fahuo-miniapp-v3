@@ -144,6 +144,12 @@ public class AdminShippingService {
                         (merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,status,created_by)
                     VALUES(?,?,'EXTERNAL',?,?,?,'ACTIVE',?)
                     """,m,t.id(),no,c.carrierCode(),tracking,actor);
+                Long activeWaybillId=jdbc.query("""
+                    SELECT id FROM logistics_waybill
+                    WHERE merchant_id=? AND task_id=? AND status='ACTIVE'
+                      AND carrier_code=? AND tracking_no=?
+                    """,r->r.next()?r.getLong(1):null,m,t.id(),c.carrierCode(),tracking);
+                if(activeWaybillId==null)bad("SHIPPING_TRACKING_DUPLICATE","物流单号已被其他运单占用");
                 event(m,t.id(),actor,"SHIP","商家确认发货");
                 // Stock was deducted at verified payment, never deduct again.
                 return new ShipOutcome(row(m,no),true);
