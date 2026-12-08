@@ -229,11 +229,11 @@ public class Kuaidi100LabelService {
         String net=credentials.getOrDefault("net","").toLowerCase(Locale.ROOT);
         boolean platformAccount=Set.of("taobao","cainiao","jdalpha","pinduoduowx","douyin","kuaishou",
                 "weipinhui","wechatchannels","xiaohongshu").contains(net);
+        if(!accounts.supportsLabelTemplate(policy.carrierCode())&&!"NON".equals(policy.printType()))
+            bad("KUAIDI100_PROVIDER_PRINT_ONLY","该快递公司由快递网点打印面单，接口不返回面单模板/内容，请将打印模式设置为NON");
         if(Set.of("IMAGE","HTML","CLOUD").contains(policy.printType())
                 && !platformAccount && !StringUtils.hasText(policy.templateId()))
             bad("KUAIDI100_TEMPLATE_REQUIRED","当前网点账号必须配置快递100面单模板ID");
-        if(!accounts.supportsLabelTemplate(policy.carrierCode())&&!"NON".equals(policy.printType()))
-            bad("KUAIDI100_PROVIDER_PRINT_ONLY","该快递公司由快递网点打印面单，接口不返回面单模板/内容，请将打印模式设置为NON");
         if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())&&!StringUtils.hasText(policy.printerSiid()))
             bad("KUAIDI100_SIID_REQUIRED","云打印或先下单后打印模式必须配置打印设备SIID");
         if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())
