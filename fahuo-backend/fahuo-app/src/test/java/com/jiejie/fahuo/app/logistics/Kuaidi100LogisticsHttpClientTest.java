@@ -115,6 +115,9 @@ class Kuaidi100LogisticsHttpClientTest {
         assertEquals("ZTO99887766", payload.trackingNo());
         assertEquals(1, payload.tracks().size());
         assertEquals(300003, payload.tracks().get(0).type());
+
+        assertNull(client.parseCallback("{\\"status\\":\\"abort\\"}"));
+        assertNull(client.parseCallback("{\\"status\\":\\"shutdown\\"}"));
     }
 
     @Test
