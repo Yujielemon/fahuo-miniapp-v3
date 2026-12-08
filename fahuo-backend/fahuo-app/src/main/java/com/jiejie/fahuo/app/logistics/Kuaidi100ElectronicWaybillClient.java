@@ -28,6 +28,8 @@ public class Kuaidi100ElectronicWaybillClient {
     private final String key;
     private final String secret;
     private final String orderUrl;
+    private final String cancelUrl;
+    private final String reprintUrl;
     private final ObjectMapper json;
     private final HttpClient http;
 
@@ -35,12 +37,16 @@ public class Kuaidi100ElectronicWaybillClient {
             @Value("${fahuo.logistics.kuaidi100.label-enabled:false}") boolean enabled,
             @Value("${fahuo.logistics.kuaidi100.key:}") String key,
             @Value("${fahuo.logistics.kuaidi100.secret:}") String secret,
-            @Value("${fahuo.logistics.kuaidi100.label-url:https://api.kuaidi100.com/label/order}") String orderUrl,
+            @Value("${fahuo.logistics.kuaidi100.label-order-url:https://api.kuaidi100.com/label/order}") String orderUrl,
+            @Value("${fahuo.logistics.kuaidi100.label-cancel-url:https://api.kuaidi100.com/label/order}") String cancelUrl,
+            @Value("${fahuo.logistics.kuaidi100.label-reprint-url:https://api.kuaidi100.com/label/order}") String reprintUrl,
             ObjectMapper json) {
         this.enabled = enabled;
         this.key = trim(key);
         this.secret = trim(secret);
         this.orderUrl = trim(orderUrl);
+        this.cancelUrl = trim(cancelUrl);
+        this.reprintUrl = trim(reprintUrl);
         this.json = json == null ? new ObjectMapper() : json;
         this.http = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
@@ -49,12 +55,13 @@ public class Kuaidi100ElectronicWaybillClient {
     }
 
     public boolean enabled() {
-        return enabled && StringUtils.hasText(key) && StringUtils.hasText(secret) && isHttps(orderUrl);
+        return enabled && StringUtils.hasText(key) && StringUtils.hasText(secret)
+                && isHttps(orderUrl) && isHttps(cancelUrl) && isHttps(reprintUrl);
     }
 
     public LabelOrderResponse order(Map<String, Object> parameters) {
         if (!enabled()) throw new IllegalStateException("快递100电子面单接口未启用或缺少企业版 API 凭证");
-        JsonNode root = invoke("order", parameters);
+        JsonNode root = invoke("order", parameters, orderUrl);
         JsonNode data = root.path("data");
         String trackingNo = text(data, "kuaidinum");
         if (!StringUtils.hasText(trackingNo)) {
@@ -76,7 +83,7 @@ public class Kuaidi100ElectronicWaybillClient {
 
     public void cancel(Map<String, Object> parameters) {
         if (!enabled()) throw new IllegalStateException("快递100电子面单接口未启用或缺少企业版 API 凭证");
-        invoke("cancel", parameters);
+        invoke("cancel", parameters, cancelUrl);
     }
 
     public void reprint(String taskId, String siid) {
@@ -87,10 +94,10 @@ public class Kuaidi100ElectronicWaybillClient {
         Map<String, Object> parameters = new LinkedHashMap<>();
         parameters.put("taskId", taskId.trim());
         if (StringUtils.hasText(siid)) parameters.put("siid", siid.trim());
-        invoke("printOld", parameters);
+        invoke("printOld", parameters, reprintUrl);
     }
 
-    private JsonNode invoke(String method, Map<String, Object> parameters) {
+    private JsonNode invoke(String method, Map<String, Object> parameters, String endpoint) {
         final String param;
         try {
             param = json.writeValueAsString(parameters);
@@ -105,7 +112,7 @@ public class Kuaidi100ElectronicWaybillClient {
                 + "&t=" + encode(timestamp)
                 + "&param=" + encode(param);
         try {
-            HttpRequest request = HttpRequest.newBuilder(URI.create(orderUrl))
+            HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint))
                     .timeout(Duration.ofSeconds(25))
                     .header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                     .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
