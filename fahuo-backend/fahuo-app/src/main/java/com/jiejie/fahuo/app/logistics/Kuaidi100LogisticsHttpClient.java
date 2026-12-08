@@ -211,10 +211,13 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
                 }
                 throw new IllegalStateException("快递100回调缺少 lastResult");
             }
+            List<Track> tracks = parseTracksNode(lastResult);
+            if (tracks.isEmpty()) {
+                return null;
+            }
             String com = lastResult.path("com").asText("");
             String nu = normalizeTracking(lastResult.path("nu").asText(""));
             String carrierCode = fromKuaidi100Code(com);
-            List<Track> tracks = parseTracksNode(lastResult);
             return new CallbackPayload(carrierCode, nu, tracks);
         } catch (IllegalStateException ex) {
             throw ex;
