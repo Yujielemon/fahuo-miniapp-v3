@@ -135,9 +135,14 @@ public class Kuaidi100LabelService {
                     SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE
                     """,r->r.next()?r.getLong(1):null,merchantId,task.id());
             if(active!=null) {
-                String provider=jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
-                        r->r.next()?r.getString(1):null,merchantId,active);
-                if("KUAIDI100".equals(provider))return PreparedAttempt.existing(active);
+                String[] existing=jdbc.query("SELECT provider,carrier_code FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                        r->r.next()?new String[]{r.getString(1),r.getString(2)}:null,merchantId,active);
+                if(existing!=null&&"KUAIDI100".equals(existing[0])){
+                    if(command.carrierCode()!=null&&!command.carrierCode().isBlank()
+                            &&!candidate.carrierCode().equals(existing[1]))
+                        bad("KUAIDI100_ACTIVE_CARRIER_MISMATCH","该订单已有其他快递公司的有效电子面单，请先取消原面单");
+                    return PreparedAttempt.existing(active);
+                }
                 bad("KUAIDI100_ACTIVE_WAYBILL","当前发货任务已有外部有效运单，请先核实并取消旧单");
             }
 
