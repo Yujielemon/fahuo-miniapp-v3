@@ -42,12 +42,35 @@ public class Kuaidi100AccountService {
     }
 
     public List<Carrier> carriers() {
-        return jdbc.query("""
+        List<Carrier> base = jdbc.query("""
                 SELECT carrier_code,carrier_name,supports_cod,supports_pay_on_delivery,
                        supports_insurance,supports_cancel,supports_child_waybill,supports_return_receipt
                 FROM logistics_carrier WHERE status=1 ORDER BY sort_order,carrier_code
                 """, (r,n) -> new Carrier(r.getString(1),r.getString(2),r.getBoolean(3),r.getBoolean(4),
-                r.getBoolean(5),r.getBoolean(6),r.getBoolean(7),r.getBoolean(8)));
+                r.getBoolean(5),r.getBoolean(6),r.getBoolean(7),r.getBoolean(8),List.of(),List.of()));
+        Map<String,List<String>> products = new LinkedHashMap<>();
+        for (CarrierProduct row : jdbc.query("""
+                SELECT p.carrier_code,p.exp_type FROM logistics_carrier_product p
+                JOIN logistics_carrier c ON c.carrier_code=p.carrier_code
+                WHERE c.status=1 AND p.status=1 ORDER BY c.sort_order,p.sort_order,p.id
+                """,(r,n)->new CarrierProduct(r.getString(1),r.getString(2)))) {
+            products.computeIfAbsent(row.carrierCode(),ignored->new ArrayList<>()).add(row.expType());
+        }
+        Map<String,List<CredentialField>> fields = new LinkedHashMap<>();
+        for (CredentialRule row : jdbc.query("""
+                SELECT f.carrier_code,f.field_code,f.field_label,f.is_required,f.default_value,f.sort_order
+                FROM logistics_carrier_credential_field f
+                JOIN logistics_carrier c ON c.carrier_code=f.carrier_code
+                WHERE c.status=1 ORDER BY c.sort_order,f.sort_order,f.field_code
+                """,(r,n)->new CredentialRule(r.getString(1),r.getString(2),r.getString(3),
+                r.getBoolean(4),r.getString(5),r.getInt(6)))) {
+            fields.computeIfAbsent(row.carrierCode(),ignored->new ArrayList<>()).add(
+                    new CredentialField(row.fieldCode(),row.fieldLabel(),row.required(),row.defaultValue(),row.sortOrder()));
+        }
+        return base.stream().map(c->new Carrier(c.carrierCode(),c.carrierName(),c.supportsCod(),
+                c.supportsPayOnDelivery(),c.supportsInsurance(),c.supportsCancel(),c.supportsChildWaybill(),
+                c.supportsReturnReceipt(),products.getOrDefault(c.carrierCode(),List.of()),
+                fields.getOrDefault(c.carrierCode(),List.of()))).toList();
     }
 
     public List<AccountView> accounts(long merchantId, Long warehouseId) {
@@ -91,8 +114,7 @@ public class Kuaidi100AccountService {
                 merged.putAll(decrypt(old.ciphertext()));
             }
             incoming.forEach((k,v)->{if(StringUtils.hasText(v))merged.put(k,v.trim());});
-            if (!StringUtils.hasText(merged.get("partnerId")) || merged.get("partnerId").length()>128)
-                bad("KUAIDI100_PARTNER_ID_REQUIRED","必须填写快递网点提供的 partnerId");
+            validateRequiredCredentialFields(command.carrierCode(),merged);
             for (Map.Entry<String,String> entry:merged.entrySet()) {
                 if (entry.getValue()!=null && entry.getValue().length()>256) bad("KUAIDI100_CREDENTIAL_INVALID","快递账号凭证字段过长");
             }
@@ -259,6 +281,33 @@ public class Kuaidi100AccountService {
                 r.getString(11),r.getString(12),r.getBigDecimal(13),decrypt(r.getString(14)),r.getString(15)),args.toArray());
     }
 
+    public void validateCredentials(String carrierCode,Map<String,String> credentials) {
+        if(carrierCode==null||carrierCode.isBlank())bad("KUAIDI100_CARRIER_REQUIRED","请选择快递公司");
+        Map<String,String> copy=new LinkedHashMap<>();
+        if(credentials!=null)copy.putAll(credentials);
+        validateRequiredCredentialFields(carrierCode,copy);
+    }
+
+    private void validateRequiredCredentialFields(String carrierCode,Map<String,String> values) {
+        List<CredentialRule> rules=jdbc.query("""
+                SELECT carrier_code,field_code,field_label,is_required,default_value,sort_order
+                FROM logistics_carrier_credential_field WHERE carrier_code=? ORDER BY sort_order,field_code
+                """,(r,n)->new CredentialRule(r.getString(1),r.getString(2),r.getString(3),
+                r.getBoolean(4),r.getString(5),r.getInt(6)),carrierCode);
+        if(rules.isEmpty())bad("KUAIDI100_CREDENTIAL_SCHEMA_MISSING","该快递公司缺少账号参数字典，请先更新承运商字典");
+        for(CredentialRule rule:rules) {
+            String value=values.get(rule.fieldCode());
+            if(!StringUtils.hasText(value)&&StringUtils.hasText(rule.defaultValue())) {
+                value=rule.defaultValue();
+                values.put(rule.fieldCode(),value);
+            }
+            if(rule.required()&&!StringUtils.hasText(value))
+                bad("KUAIDI100_CREDENTIAL_FIELD_REQUIRED","请填写"+rule.fieldLabel()+"（"+rule.fieldCode()+"）");
+            if(StringUtils.hasText(value)&&value.length()>256)
+                bad("KUAIDI100_CREDENTIAL_INVALID",rule.fieldLabel()+"长度不能超过256个字符");
+        }
+    }
+
     public Map<String,String> credentialsForAccount(long merchantId,long accountId) {
         String ciphertext=jdbc.query("""
                 SELECT credentials_ciphertext FROM logistics_carrier_account
@@ -326,7 +375,12 @@ public class Kuaidi100AccountService {
     private void missingAccount() { throw BusinessException.notFound("KUAIDI100_ACCOUNT_NOT_FOUND","快递网点账号不存在"); }
 
     public record Carrier(String carrierCode,String carrierName,boolean supportsCod,boolean supportsPayOnDelivery,
-            boolean supportsInsurance,boolean supportsCancel,boolean supportsChildWaybill,boolean supportsReturnReceipt) {}
+            boolean supportsInsurance,boolean supportsCancel,boolean supportsChildWaybill,boolean supportsReturnReceipt,
+            List<String> productTypes,List<CredentialField> credentialFields) {}
+    public record CredentialField(String fieldCode,String fieldLabel,boolean required,String defaultValue,int sortOrder) {}
+    private record CarrierProduct(String carrierCode,String expType) {}
+    private record CredentialRule(String carrierCode,String fieldCode,String fieldLabel,boolean required,
+            String defaultValue,int sortOrder) {}
     public record CredentialsCommand(String partnerId,String partnerKey,String partnerSecret,String partnerName,
             String net,String tbNet,String code,String checkMan) {}
     public record AccountCommand(Long id,Long warehouseId,String carrierCode,String accountName,Boolean enabled,
