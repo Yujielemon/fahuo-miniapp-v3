@@ -49,7 +49,7 @@ onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus()])})
       <template #title>快递100接入状态（仅显示是否配置，不回显任何密钥）</template>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
         <el-tag :type="kuaidiStatus.queryEnabled?'success':'info'">物流查询：{{kuaidiStatus.queryEnabled?'已启用':'未启用/缺少凭证'}}</el-tag>
-        <el-tag :type="kuaidiStatus.subscriptionReady?'success':'info'">订阅推送：{{kuaidiStatus.subscriptionReady?'已配置':'未配置'}}</el-tag>
+        <el-tag :type="kuaidiStatus.subscriptionReady?'success':'info'">订阅推送：{{kuaidiStatus.subscriptionReady?'已启用':'未启用/未配置'}}</el-tag>
         <el-tag :type="kuaidiStatus.callbackVerificationReady?'success':'info'">回调验签：{{kuaidiStatus.callbackVerificationReady?'已配置':'未配置'}}</el-tag>
         <el-tag :type="kuaidiStatus.labelSigningCredentialsReady?'success':'warning'">电子面单签名凭证：{{kuaidiStatus.labelSigningCredentialsReady?'已配置':'未配置'}}</el-tag>
       </div>
