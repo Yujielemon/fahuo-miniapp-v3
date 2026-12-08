@@ -342,7 +342,7 @@ public class Kuaidi100LabelService {
             client.cancel(parameters);
             tx.executeWithoutResult(status -> {
                 jdbc.update("""
-                        UPDATE logistics_waybill SET status='VOID',cancel_status='SUCCESS',cancelled_at=NOW(3),
+                        UPDATE logistics_waybill SET status='VOID',label_order_status='CANCELLED',cancel_status='SUCCESS',cancelled_at=NOW(3),
                         label_pdf=NULL,label_url=NULL,provider_error_code=NULL,provider_error_message=NULL
                         WHERE merchant_id=? AND id=? AND status='ACTIVE'
                         """,merchantId,waybillId);
