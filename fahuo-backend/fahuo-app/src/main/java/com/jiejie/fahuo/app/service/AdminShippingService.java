@@ -149,7 +149,14 @@ public class AdminShippingService {
                 return row(m,no);
             });
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
-        if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()){
+        String provider=jdbc.query("""
+            SELECT l.provider FROM logistics_waybill l
+            JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+            JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+            WHERE o.merchant_id=? AND o.order_no=? AND l.status='ACTIVE'
+            LIMIT 1
+            """,r->r.next()?r.getString(1):null,m,no);
+        if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(provider)){
             try{
                 String phone=jdbc.query("SELECT recipient_phone_snapshot FROM sales_order WHERE merchant_id=? AND order_no=?",r->r.next()?r.getString(1):null,m,no);
                 kuaidi100.subscribe(c.carrierCode(),tracking,phone,null);
