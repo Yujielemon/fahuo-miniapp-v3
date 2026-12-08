@@ -44,10 +44,11 @@ public class Kuaidi100AccountService {
     public List<Carrier> carriers() {
         List<Carrier> base = jdbc.query("""
                 SELECT carrier_code,carrier_name,supports_cod,supports_pay_on_delivery,
-                       supports_insurance,supports_cancel,supports_child_waybill,supports_return_receipt
+                       supports_insurance,supports_cancel,supports_child_waybill,supports_return_receipt,
+                       supports_label_template
                 FROM logistics_carrier WHERE status=1 ORDER BY sort_order,carrier_code
                 """, (r,n) -> new Carrier(r.getString(1),r.getString(2),r.getBoolean(3),r.getBoolean(4),
-                r.getBoolean(5),r.getBoolean(6),r.getBoolean(7),r.getBoolean(8),List.of(),List.of()));
+                r.getBoolean(5),r.getBoolean(6),r.getBoolean(7),r.getBoolean(8),r.getBoolean(9),List.of(),List.of()));
         Map<String,List<String>> products = new LinkedHashMap<>();
         for (CarrierProduct row : jdbc.query("""
                 SELECT p.carrier_code,p.exp_type FROM logistics_carrier_product p
@@ -69,8 +70,14 @@ public class Kuaidi100AccountService {
         }
         return base.stream().map(c->new Carrier(c.carrierCode(),c.carrierName(),c.supportsCod(),
                 c.supportsPayOnDelivery(),c.supportsInsurance(),c.supportsCancel(),c.supportsChildWaybill(),
-                c.supportsReturnReceipt(),products.getOrDefault(c.carrierCode(),List.of()),
+                c.supportsReturnReceipt(),c.supportsLabelTemplate(),products.getOrDefault(c.carrierCode(),List.of()),
                 fields.getOrDefault(c.carrierCode(),List.of()))).toList();
+    }
+
+    public boolean supportsLabelTemplate(String carrierCode) {
+        Integer value=jdbc.query("SELECT supports_label_template FROM logistics_carrier WHERE carrier_code=? AND status=1",
+                r->r.next()?r.getInt(1):null,carrierCode);
+        return value==null||value==1;
     }
 
     public List<AccountView> accounts(long merchantId, Long warehouseId) {
@@ -376,7 +383,7 @@ public class Kuaidi100AccountService {
 
     public record Carrier(String carrierCode,String carrierName,boolean supportsCod,boolean supportsPayOnDelivery,
             boolean supportsInsurance,boolean supportsCancel,boolean supportsChildWaybill,boolean supportsReturnReceipt,
-            List<String> productTypes,List<CredentialField> credentialFields) {}
+            boolean supportsLabelTemplate,List<String> productTypes,List<CredentialField> credentialFields) {}
     public record CredentialField(String fieldCode,String fieldLabel,boolean required,String defaultValue,int sortOrder) {}
     private record CarrierProduct(String carrierCode,String expType) {}
     private record CredentialRule(String carrierCode,String fieldCode,String fieldLabel,boolean required,
