@@ -180,28 +180,21 @@ public class AdminShippingService {
                       AND carrier_code=? AND tracking_no=?
                     """,r->r.next()?r.getLong(1):null,m,t.id(),c.carrierCode(),tracking);
                 if(activeWaybillId==null)bad("SHIPPING_TRACKING_DUPLICATE","物流单号已被其他运单占用");
+                String activeProvider=jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                    r->r.next()?r.getString(1):null,m,activeWaybillId);
+                if(kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(activeProvider)){
+                    jdbc.update("""
+                        INSERT IGNORE INTO logistics_provider_job
+                        (merchant_id,waybill_id,job_type,status,next_attempt_at)
+                        VALUES(?,?,'TRACK_SUBSCRIBE','PENDING',NOW(3))
+                        """,m,activeWaybillId);
+                }
                 event(m,t.id(),actor,"SHIP","商家确认发货");
                 // Stock was deducted at verified payment, never deduct again.
                 return new ShipOutcome(row(m,no),true);
             });
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
-        Row shipped=outcome.row();
-        String provider=jdbc.query("""
-            SELECT l.provider FROM logistics_waybill l
-            JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
-            JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
-            WHERE o.merchant_id=? AND o.order_no=? AND l.status='ACTIVE'
-            LIMIT 1
-            """,r->r.next()?r.getString(1):null,m,no);
-        if(outcome.newlyShipped()&&kuaidi100!=null&&kuaidi100.subscriptionEnabled()&&!"WECHAT".equals(provider)){
-            try{
-                String phone=jdbc.query("SELECT recipient_phone_snapshot FROM sales_order WHERE merchant_id=? AND order_no=?",r->r.next()?r.getString(1):null,m,no);
-                kuaidi100.subscribe(c.carrierCode(),tracking,phone,null);
-            }catch(RuntimeException ex){
-                log.warn("Best-effort Kuaidi100 subscribe failed for order {}",no,ex);
-            }
-        }
-        return shipped;
+        return outcome.row();
     }
     public List<BatchResult> batch(long m,long actor,List<BatchItem> requests){
         if(requests==null||requests.isEmpty()||requests.size()>20)bad("SHIPPING_BATCH_INVALID","每批1至20个订单");
