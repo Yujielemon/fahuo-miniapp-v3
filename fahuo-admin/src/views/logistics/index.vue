@@ -9,7 +9,7 @@ const auth=useAuthStore(),base='/v1/admin/logistics'
 interface Waybill {id:number;orderNo:string;provider:string;providerOrderNo:string;carrierCode:string;trackingNo:string;status:string;labelSha256:string|null;labelUrl:string|null;labelOrderStatus:string|null;printStatus:string|null;cancelStatus:string|null;kuaidi100TaskId:string|null;syncStatus:string|null;trackAt:string|null;taskStatus:string}
 interface Job {id:number;waybillId:number;mode:string;status:string;createdBy:number;claimedBy:number|null;reason:string;resultNote:string|null}
 interface Page<T>{items:T[];total:number}
-interface KuaidiStatus {queryEnabled:boolean;subscriptionReady:boolean;callbackVerificationReady:boolean;labelSigningCredentialsReady:boolean}
+interface KuaidiStatus {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
 const tab=ref('waybills'),rows=ref<Waybill[]>([]),jobs=ref<Job[]>([]),page=ref(1),total=ref(0),no=ref(''),mode=ref(''),status=ref(''),busy=ref(false),dialog=ref(false),kuaidiStatus=ref<KuaidiStatus|null>(null)
 const form=reactive({orderNo:'',provider:'EXTERNAL',providerOrderNo:'',carrierCode:'SF',trackingNo:''})
 const carriers:Record<string,string>={SF:'顺丰',ZTO:'中通',YTO:'圆通',STO:'申通',YUNDA:'韵达',JD:'京东',EMS:'邮政EMS',JT:'极兔'}
@@ -38,7 +38,7 @@ function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/c
 function download(row:Job){void run(async()=>{const r=await http.get<Blob>(base+'/prints/'+row.id+'/pdf',{responseType:'blob'});if(!String(r.headers['content-type']).includes('application/octet-stream'))throw new Error('面单下载失败');const u=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=u;a.download='waybill-'+row.id+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);ElMessage.info('请使用可信PDF阅读器选择本地打印机，打印后记录结果')})}
 function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});if(result==='CANCELLED')await post<Job>('/prints/'+row.id+'/cancel',{note:r.value});else await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}
 async function loadKuaidiStatus(){
-  try{const {data}=await http.get<ApiResponse<KuaidiStatus>>(base+'/kuaidi100/status');if(data.code!=='SUCCESS')throw new Error(data.message);kuaidiStatus.value=data.data}
+  try{const {data}=await http.get<ApiResponse<KuaidiStatus>>('/v1/admin/logistics/kuaidi100/status');if(data.code!=='SUCCESS')throw new Error(data.message);kuaidiStatus.value=data.data}
   catch(e){kuaidiStatus.value=null;ElMessage.error(getErrorMessage(e))}
 }
 onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus()])})
@@ -51,11 +51,12 @@ onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus()])})
       <template #title>快递100接入状态（仅显示是否配置，不回显任何密钥）</template>
       <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
         <el-tag :type="kuaidiStatus.queryEnabled?'success':'info'">物流查询：{{kuaidiStatus.queryEnabled?'已启用':'未启用/缺少凭证'}}</el-tag>
-        <el-tag :type="kuaidiStatus.subscriptionReady?'success':'info'">订阅推送：{{kuaidiStatus.subscriptionReady?'已启用':'未启用/未配置'}}</el-tag>
-        <el-tag :type="kuaidiStatus.callbackVerificationReady?'success':'info'">回调验签：{{kuaidiStatus.callbackVerificationReady?'已配置':'未配置'}}</el-tag>
-        <el-tag :type="kuaidiStatus.labelSigningCredentialsReady?'success':'warning'">电子面单签名凭证：{{kuaidiStatus.labelSigningCredentialsReady?'已配置':'未配置'}}</el-tag>
+        <el-tag :type="kuaidiStatus.subscriptionEnabled?'success':'info'">订阅推送：{{kuaidiStatus.subscriptionEnabled?'已启用':'未启用/未配置'}}</el-tag>
+        <el-tag :type="kuaidiStatus.trackCallbackReady?'success':'info'">轨迹回调验签：{{kuaidiStatus.trackCallbackReady?'已配置':'未配置'}}</el-tag>
+        <el-tag :type="kuaidiStatus.electronicWaybillApiEnabled?'success':'warning'">电子面单API：{{kuaidiStatus.electronicWaybillApiEnabled?'已启用':'未启用/缺少企业凭证'}}</el-tag>
+        <el-tag :type="kuaidiStatus.accountEncryptionKeyConfigured?'success':'danger'">网点账号加密密钥：{{kuaidiStatus.accountEncryptionKeyConfigured?'已配置':'未配置'}}</el-tag>
       </div>
-      <div style="margin-top:8px;color:#909399">电子面单真实下单接口尚未开放；凭证已配置不代表快递100个人版已获得该接口权限。</div>
+      <div style="margin-top:8px;color:#909399">电子面单 API 仅在服务器开关和企业凭证齐备时启用；快递100个人版是否具备电子面单权限仍需平台确认。</div>
     </el-alert>
     <el-tabs v-model="tab" @tab-change="search"><el-tab-pane label="电子面单登记" name="waybills"/><el-tab-pane label="打印任务" name="prints"/></el-tabs>
     <el-form inline>
