@@ -256,21 +256,42 @@ public class AdminLogisticsService {
         final String trackJson;
         try{trackJson=json.writeValueAsString(payload.tracks());}
         catch(Exception ex){throw new IllegalStateException("序列化物流轨迹失败",ex);}
+        final String eventHash;
+        try{
+            eventHash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest((payload.carrierCode()+"|"+payload.trackingNo()+"|"+trackJson).getBytes(StandardCharsets.UTF_8)));
+        }catch(Exception ex){throw new IllegalStateException("物流回调摘要计算失败",ex);}
         tx.executeWithoutResult(s->{
+            Long merchantId=jdbc.query("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",
+                r->r.next()?r.getLong(1):null,merchantCode);
+            if(merchantId==null)return;
+            int inserted=jdbc.update("""
+                INSERT IGNORE INTO logistics_callback_event
+                (merchant_id,event_type,event_hash,carrier_code,tracking_no,event_status)
+                VALUES(?,'TRACK',?,?,?,'RECEIVED')
+                """,merchantId,eventHash,payload.carrierCode(),payload.trackingNo());
+            if(inserted!=1)return;
+            String canonical=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(payload.carrierCode());
             Long waybillId=jdbc.query("""
                 SELECT l.id FROM logistics_waybill l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
-                JOIN sys_merchant m ON m.id=l.merchant_id AND m.status=1
-                WHERE m.merchant_code=? AND l.carrier_code=? AND l.tracking_no=? AND l.status='ACTIVE' AND t.status='SHIPPED'
+                WHERE l.merchant_id=? AND l.carrier_code IN (?,?) AND l.tracking_no=?
+                  AND l.status='ACTIVE' AND t.status='SHIPPED'
                 LIMIT 1 FOR UPDATE
-                """,r->r.next()?r.getLong(1):null,merchantCode,payload.carrierCode(),payload.trackingNo());
-            if(waybillId==null)return;
+                """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+            if(waybillId==null){
+                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
+                    merchantId,eventHash);
+                return;
+            }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
             String callbackKey=UUID.randomUUID().toString();
             jdbc.update("""
                 UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',track_json=?,track_at=NOW(3)
-                WHERE id=? AND status='ACTIVE'
-                """,callbackKey,trackJson,waybillId);
+                WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                """,callbackKey,trackJson,merchantId,waybillId);
+            jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
+                merchantId,eventHash);
         });
     }
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
