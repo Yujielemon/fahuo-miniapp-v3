@@ -59,7 +59,7 @@ public class Kuaidi100LabelService {
                     command.weight(),command.cargo(),command.remark());
         }
         if(!client.enabled()) bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用或缺少企业版 Key/Secret");
-        LabelView byKey=findByRequestKey(merchantId,command.requestKey());
+        LabelView byKey=findByRequestKey(merchantId,command.requestKey(),command.orderNo());
         if(byKey!=null)return byKey;
 
         Long warehouseId=jdbc.query("""
@@ -437,23 +437,26 @@ public class Kuaidi100LabelService {
         return view;
     }
 
-    private LabelView findByRequestKey(long merchantId,String requestKey) {
-        Long id=jdbc.query("""
-                SELECT id FROM logistics_label_order WHERE merchant_id=?
-                  AND (request_key=? OR LEFT(request_key,CHAR_LENGTH(?)+1)=CONCAT(?,'-'))
-                ORDER BY id DESC LIMIT 1
-                """,r->r.next()?r.getLong(1):null,merchantId,requestKey,requestKey,requestKey);
-        if(id==null)return null;
-        String state=jdbc.query("SELECT status FROM logistics_label_order WHERE merchant_id=? AND id=?",
-                r->r.next()?r.getString(1):null,merchantId,id);
-        if("SUCCESS".equals(state)) {
-            String orderId=jdbc.query("SELECT order_id FROM logistics_label_order WHERE merchant_id=? AND id=?",
-                    r->r.next()?r.getString(1):null,merchantId,id);
+    private LabelView findByRequestKey(long merchantId,String requestKey,String orderNo) {
+        RequestRef ref=jdbc.query("""
+                SELECT l.id,l.status,l.order_id,o.order_no
+                FROM logistics_label_order l
+                JOIN shipping_task t ON t.id=l.task_id AND t.merchant_id=l.merchant_id
+                JOIN sales_order o ON o.id=t.order_id AND o.merchant_id=t.merchant_id
+                WHERE l.merchant_id=?
+                  AND (l.request_key=? OR LEFT(l.request_key,CHAR_LENGTH(?)+1)=CONCAT(?,'-'))
+                ORDER BY l.id DESC LIMIT 1
+                """,r->r.next()?new RequestRef(r.getLong(1),r.getString(2),r.getString(3),r.getString(4)):null,
+                merchantId,requestKey,requestKey,requestKey);
+        if(ref==null)return null;
+        if(!Objects.equals(ref.orderNo(),orderNo))
+            bad("KUAIDI100_REQUEST_KEY_CONFLICT","请求编号已被其他订单使用，请生成新的请求编号");
+        if("SUCCESS".equals(ref.status())) {
             Long waybill=jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND provider_order_no=?",
-                    r->r.next()?r.getLong(1):null,merchantId,orderId);
+                    r->r.next()?r.getLong(1):null,merchantId,ref.orderId());
             if(waybill!=null)return getWaybill(merchantId,waybill);
         }
-        if("PENDING".equals(state)||"UNKNOWN".equals(state))
+        if("PENDING".equals(ref.status())||"UNKNOWN".equals(ref.status()))
             bad("KUAIDI100_LABEL_UNKNOWN","该请求已有处理中或结果未知的记录，请先核对快递100，不要重复下单");
         bad("KUAIDI100_REQUEST_KEY_USED","该请求编号已有失败记录，请核对失败原因后使用新的请求编号");
         return null;
@@ -538,4 +541,5 @@ public class Kuaidi100LabelService {
             String cancelStatus,String taskStatus,long warehouseId) {}
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
             String taskStatus,String siid) {}
+    private record RequestRef(long id,String status,String orderId,String orderNo) {}
 }
