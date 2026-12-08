@@ -91,8 +91,8 @@ async function createKuaidi100Label(){
     if(data.code!=='SUCCESS')throw new Error(data.message)
     carrier.value=data.data.carrierCode;tracking.value=data.data.trackingNo;labelUrl.value=data.data.labelUrl
     ElMessage.success('快递100已返回运单号；请先核对面单，再确认发货')
-    await load()
-  }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
+    await loadLabelAttempts(orderNo);await load()
+  }catch(e){if(e!=='cancel'&&e!=='close'){ElMessage.error(getErrorMessage(e));const orderNo=detail.value?.order.orderNo;if(orderNo)await loadLabelAttempts(orderNo)}}
   finally{busy.value=false}
 }
 async function reconcileLabel(row:LabelOrderSummary){
