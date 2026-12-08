@@ -79,3 +79,10 @@ jobs:
       - name: Build admin
         working-directory: fahuo-admin
         run: npm run build
+      - name: Upload admin distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahuo-admin-${{ github.sha }}
+          path: fahuo-admin/dist/
+          if-no-files-found: error
+          retention-days: 7
