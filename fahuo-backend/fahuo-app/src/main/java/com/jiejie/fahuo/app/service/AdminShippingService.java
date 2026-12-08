@@ -26,6 +26,21 @@ public class AdminShippingService {
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;
     }
+    public Map<String,String> carriers(){
+        return jdbc.query("""
+                SELECT carrier_code,carrier_name FROM logistics_carrier
+                WHERE status=1 ORDER BY sort_order,carrier_name,carrier_code
+                """,rs->{
+            Map<String,String> result=new LinkedHashMap<>();
+            while(rs.next())result.put(rs.getString(1),rs.getString(2));
+            return result;
+        });
+    }
+    private boolean isSupportedCarrier(String carrierCode){
+        Integer count=jdbc.query("SELECT COUNT(*) FROM logistics_carrier WHERE carrier_code=? AND status=1",
+                r->r.next()?r.getInt(1):0,carrierCode);
+        return count!=null&&count>0;
+    }
     public static final Map<String,String> CARRIERS=Map.ofEntries(
         Map.entry("SF","顺丰速运"),Map.entry("ZTO","中通快递"),Map.entry("YTO","圆通速递"),
         Map.entry("STO","申通快递"),Map.entry("YUNDA","韵达快递"),Map.entry("JD","京东物流"),
@@ -55,7 +70,8 @@ public class AdminShippingService {
         Map.entry("zhaijisong","宅急送"),Map.entry("zhengqian","正乾物流"),Map.entry("zhongtongkuaiyun","中通快运"),
         Map.entry("zhongtong","中通快递"),Map.entry("zhongyouex","众邮快递"),Map.entry("datianwuliu","大田物流"),
         Map.entry("city56","城市映急"),Map.entry("pingandatengfei","平安达腾飞"),Map.entry("rcwl","融诚物流"),
-        Map.entry("quanyikuaidi","全一快递"),Map.entry("danniao","菜鸟速递")
+        Map.entry("quanyikuaidi","全一快递"),Map.entry("danniao","菜鸟速递"),Map.entry("drxb","德润鲜邦冷链"),
+        Map.entry("feisu","飞速物流"),Map.entry("kaiyuan","开源物流")
     );
     private static final String SELECT="""
         SELECT o.id,o.order_no,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
@@ -146,7 +162,7 @@ public class AdminShippingService {
         final String carrierCode;
         try { carrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(c.carrierCode()); }
         catch(IllegalArgumentException ex) { bad("SHIPPING_TRACKING_INVALID","请选择有效的快递公司"); return null; }
-        if(!CARRIERS.containsKey(carrierCode))bad("SHIPPING_TRACKING_INVALID","请选择有效的快递公司");
+        if(!isSupportedCarrier(carrierCode))bad("SHIPPING_TRACKING_INVALID","该快递公司未在当前启用的快递公司字典中");
         String legacyCarrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(carrierCode);
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
         ShipOutcome outcome;
