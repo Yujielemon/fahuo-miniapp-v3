@@ -80,6 +80,15 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM logistics_carrier_credential_field
                 WHERE carrier_code='yundadiantongda' AND field_code='code' AND is_required=1
                 """,Integer.class));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT supports_label_template FROM logistics_carrier WHERE carrier_code='sunjex'
+                """,Integer.class));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT supports_label_template FROM logistics_carrier WHERE carrier_code='dushisc'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT supports_label_template FROM logistics_carrier WHERE carrier_code='shunfeng'
+                """,Integer.class));
     }
 
     @Test
@@ -88,7 +97,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(35, jdbc.queryForObject(
+        assertEquals(36, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
