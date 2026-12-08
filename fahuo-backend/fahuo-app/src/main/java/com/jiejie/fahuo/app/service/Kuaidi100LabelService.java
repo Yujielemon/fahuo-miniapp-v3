@@ -400,14 +400,14 @@ public class Kuaidi100LabelService {
             throw BusinessException.badRequest("KUAIDI100_ORDER_NO_INVALID","订单编号无效");
         return jdbc.query("""
                 SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,
-                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.created_at
+                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.print_status,l.created_at
                 FROM logistics_label_order l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                 WHERE l.merchant_id=? AND o.order_no=?
                 ORDER BY l.id DESC LIMIT 10
                 """,(r,n)->new LabelOrderSummary(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
-                r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getObject(9,LocalDateTime.class)),merchantId,orderNo);
+                r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getObject(10,LocalDateTime.class)),merchantId,orderNo);
     }
 
     /**
@@ -556,7 +556,10 @@ public class Kuaidi100LabelService {
         LabelView view=jdbc.query("""
                 SELECT l.id,o.order_no,l.task_id,l.provider,l.carrier_code,l.tracking_no,l.status,
                        l.label_url,l.label_order_status,l.print_status,l.cancel_status,l.kuaidi100_task_id,
-                       l.provider_error_code,l.provider_error_message,l.created_at,l.label_created_at
+                       l.provider_error_code,l.provider_error_message,l.created_at,l.label_created_at,
+                       (SELECT JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType'))
+                        FROM logistics_label_order lo
+                        WHERE lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no LIMIT 1) AS print_type
                 FROM logistics_waybill l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
@@ -564,7 +567,7 @@ public class Kuaidi100LabelService {
                 """,r->r.next()?new LabelView(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
                 r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),
                 r.getString(11),r.getString(12),r.getString(13),r.getString(14),
-                r.getObject(15,LocalDateTime.class),r.getObject(16,LocalDateTime.class)):null,merchantId,id);
+                r.getObject(15,LocalDateTime.class),r.getObject(16,LocalDateTime.class),r.getString(17)):null,merchantId,id);
         if(view==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
         return view;
     }
@@ -658,10 +661,10 @@ public class Kuaidi100LabelService {
 
     public record CreateLabelCommand(String orderNo,String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
     public record LabelOrderSummary(long id,String carrierCode,String status,String trackingNo,String labelUrl,
-            String providerCode,String providerMessage,String printType,LocalDateTime createdAt) {}
+            String providerCode,String providerMessage,String printType,String printStatus,LocalDateTime createdAt) {}
     public record LabelView(long id,String orderNo,long taskId,String provider,String carrierCode,String trackingNo,
             String status,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,String providerTaskId,
-            String providerErrorCode,String providerErrorMessage,LocalDateTime createdAt,LocalDateTime labelCreatedAt) {}
+            String providerErrorCode,String providerErrorMessage,LocalDateTime createdAt,LocalDateTime labelCreatedAt,String printType) {}
     private record OrderContext(long id,String orderNo,long warehouseId,String orderStatus,String paymentStatus,
             String fulfillmentStatus,String recipientName,String recipientPhone,String addressSnapshot) {}
     private record Task(long id,long warehouseId,String status) {}
