@@ -1,7 +1,12 @@
 package com.jiejie.fahuo.app.web;
+import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
+import com.jiejie.fahuo.app.service.AdminLogisticsService;
 import com.jiejie.fahuo.app.service.AdminShippingService;
+import com.jiejie.fahuo.app.wechat.WechatLogisticsGateway;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
@@ -12,7 +17,20 @@ import java.util.Map;
 @PreAuthorize("hasAuthority('SHIPPING_READ')")
 public class AdminShippingController{
     private final AdminShippingService s;
-    public AdminShippingController(AdminShippingService s){this.s=s;}
+    private final AdminLogisticsService logistics;
+    private final WechatLogisticsGateway wechatLogistics;
+    private final Kuaidi100LogisticsGateway kuaidi100;
+    private final String merchantCode;
+    public AdminShippingController(AdminShippingService s){this(s,null,null,null,"fahuo");}
+    @Autowired
+    public AdminShippingController(AdminShippingService s,AdminLogisticsService logistics,WechatLogisticsGateway wechatLogistics,
+        Kuaidi100LogisticsGateway kuaidi100,@Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode){
+        this.s=s;this.logistics=logistics;this.wechatLogistics=wechatLogistics;this.kuaidi100=kuaidi100;this.merchantCode=merchantCode;
+    }
+    @PostMapping("/tasks/{no}/sync-track") @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_SYNC')")
+    public ApiResponse<AdminLogisticsService.Waybill> syncTrack(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){
+        return ApiResponse.success(logistics.syncByOrderNo(p.merchantId(),no,p.staffId(),wechatLogistics,kuaidi100,merchantCode));
+    }
     @GetMapping public ApiResponse<AdminShippingService.Page> list(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String state,@RequestParam(required=false) String orderNo,@RequestParam(required=false) Long warehouseId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.list(p.merchantId(),state,orderNo,warehouseId,page,pageSize));}
     @GetMapping("/carriers") public ApiResponse<Map<String,String>> carriers(){return ApiResponse.success(AdminShippingService.CARRIERS);}
     @GetMapping("/tasks/{no}") public ApiResponse<AdminShippingService.Detail> detail(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){return ApiResponse.success(s.detail(p.merchantId(),no));}
