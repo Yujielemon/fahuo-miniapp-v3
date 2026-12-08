@@ -57,13 +57,13 @@ public class AdminLogisticsService {
             if("SHIPPED".equals(t.status())&&(!Objects.equals(t.carrier(),c.carrierCode())||!Objects.equals(t.tracking(),tracking)))bad("LOGISTICS_TRACKING_MISMATCH","必须匹配已发货单号");
             Waybill existing=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.task_id=? AND l.status='ACTIVE' FOR UPDATE",r->r.next()?mapWay(r):null,m,t.id());
             if(existing!=null){
-                if(existing.provider().equals(c.provider())&&existing.providerOrderNo().equals(c.providerOrderNo())&&existing.carrierCode().equals(c.carrierCode())&&existing.trackingNo().equals(tracking))return existing;
+                if(existing.provider().equals(c.provider())&&existing.providerOrderNo().equals(c.providerOrderNo())&&com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(existing.carrierCode()).equals(carrierCode)&&existing.trackingNo().equals(tracking))return existing;
                 bad("LOGISTICS_ACTIVE_EXISTS","已有有效运单，须核实外部取消后作废");
             }
             // Prevent a pre-shipment registration from claiming a tracking number already shipped elsewhere.
-            var used=jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND id<>? FOR UPDATE",(r,n)->r.getLong(1),m,c.carrierCode(),tracking,t.id());
+            var used=jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND carrier_code IN (?,?) AND tracking_no=? AND id<>? FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,legacyCarrierCode,tracking,t.id());
             if(!used.isEmpty())bad("LOGISTICS_DUPLICATE","物流单号已使用");
-            jdbc.update("INSERT INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,?,?,?,?,?)",m,t.id(),c.provider(),c.providerOrderNo(),c.carrierCode(),tracking,actor);
+            jdbc.update("INSERT INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,?,?,?,?,?)",m,t.id(),c.provider(),c.providerOrderNo(),carrierCode,tracking,actor);
             long id=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
             log(m,actor,"REGISTER",id);
             return get(m,id);
