@@ -74,6 +74,27 @@ public class AdminWarehouseService {
         if(status==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","仓库不存在");
         if(active&&status!=1)throw BusinessException.conflict("WAREHOUSE_DISABLED","仓库已停用");
     }
+    public Page<SkuOption> skuOptions(long m,String rawKeyword,int page,int size){
+        validatePage(page,size);
+        String keyword=rawKeyword==null?"":rawKeyword.trim();
+        if(keyword.length()>128)throw BusinessException.badRequest("INVENTORY_SKU_QUERY_INVALID","SKU搜索内容过长");
+        String from=" FROM product_sku s JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id";
+        String where=" WHERE s.merchant_id=?";
+        List<Object> args=new ArrayList<>();args.add(m);
+        if(!keyword.isEmpty()){
+            String like="%"+keyword+"%";
+            where+=" AND (s.sku_code LIKE ? OR p.product_name LIKE ? OR p.style_code LIKE ? OR COALESCE(s.color_name,'') LIKE ? OR COALESCE(s.size_name,'') LIKE ?)";
+            args.add(like);args.add(like);args.add(like);args.add(like);args.add(like);
+        }
+        long total=count("SELECT COUNT(*)"+from+where,args);
+        args.add(size);args.add((long)(page-1)*size);
+        var rows=jdbc.query("""
+            SELECT s.id,s.sku_code,p.product_name,p.style_code,s.color_name,s.size_name,s.status,p.status
+            """+from+where+" ORDER BY p.sort_order DESC,p.id DESC,s.sort_order,s.id LIMIT ? OFFSET ?",
+            (r,n)->new SkuOption(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
+                    r.getString(5),r.getString(6),r.getInt(7),r.getInt(8)),args.toArray());
+        return new Page<>(rows,total);
+    }
     public Page<Stock> stocks(long m,Long warehouseId,Long skuId,boolean warningOnly,int page,int size){
         validatePage(page,size);
         String from=" FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id JOIN product_sku s ON s.merchant_id=i.merchant_id AND s.id=i.sku_id JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id";
@@ -84,8 +105,12 @@ public class AdminWarehouseService {
         long total=count("SELECT COUNT(*)"+from+where,args);
         args.add(size);args.add((long)(page-1)*size);
         var rows=jdbc.query("""
-            SELECT i.warehouse_id,w.warehouse_name,i.sku_id,s.sku_code,p.product_name,i.on_hand_qty,i.reserved_qty,i.warning_qty,i.updated_at
-            """+from+where+" ORDER BY i.warehouse_id,i.sku_id LIMIT ? OFFSET ?",(r,n)->new Stock(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),r.getString(5),r.getLong(6),r.getLong(7),r.getLong(6)-r.getLong(7),r.getObject(8,Long.class),r.getObject(9,LocalDateTime.class)),args.toArray());
+            SELECT i.warehouse_id,w.warehouse_name,i.sku_id,s.sku_code,p.product_name,s.color_name,s.size_name,
+                   i.on_hand_qty,i.reserved_qty,i.warning_qty,i.updated_at
+            """+from+where+" ORDER BY i.warehouse_id,i.sku_id LIMIT ? OFFSET ?",
+            (r,n)->new Stock(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),r.getString(5),
+                    r.getString(6),r.getString(7),r.getLong(8),r.getLong(9),r.getLong(8)-r.getLong(9),
+                    r.getObject(10,Long.class),r.getObject(11,LocalDateTime.class)),args.toArray());
         return new Page<>(rows,total);
     }
     public void warning(long m,long warehouse,long sku,long actor,Long qty){
@@ -253,7 +278,8 @@ public class AdminWarehouseService {
     }
     public record Warehouse(long id,String code,String name,String address,int status,boolean isDefault,int sortOrder){}
     public record WarehouseCommand(String code,String name,String address,Integer status,Boolean isDefault,Integer sortOrder){}
-    public record Stock(long warehouseId,String warehouseName,long skuId,String skuCode,String productName,long onHand,long reserved,long available,Long warningQty,LocalDateTime updatedAt){}
+    public record SkuOption(long skuId,String skuCode,String productName,String styleCode,String colorName,String sizeName,int skuStatus,int productStatus){}
+    public record Stock(long warehouseId,String warehouseName,long skuId,String skuCode,String productName,String colorName,String sizeName,long onHand,long reserved,long available,Long warningQty,LocalDateTime updatedAt){}
     private record Balance(long onHand,long reserved,LocalDateTime updatedAt){}
     public record OperationCommand(String requestKey,String type,Long warehouseId,Long targetWarehouseId,Long skuId,Long quantity,String reason){}
     public record Operation(long id,String type,long warehouseId,Long targetWarehouseId,long skuId,long quantity,String reason,String status,long submitterId,Long reviewerId,String reviewNote,Long expectedOnHand,Long expectedReserved,LocalDateTime expectedUpdatedAt,LocalDateTime createdAt,LocalDateTime reviewedAt,Long expectedFlowId){}
