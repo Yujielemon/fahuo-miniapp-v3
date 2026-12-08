@@ -160,7 +160,7 @@ public class Kuaidi100LabelService {
                     candidate.carrierCode(),candidate.accountId());
             if(policy==null)bad("KUAIDI100_POLICY_CHANGED","快递策略已变化，请刷新后重新申请");
             Map<String,String> credentials=accounts.credentialsForAccount(merchantId,candidate.accountId());
-            if(!StringUtils.hasText(credentials.get("partnerId")))bad("KUAIDI100_PARTNER_ID_REQUIRED","快递账号缺少 partnerId");
+            accounts.validateCredentials(candidate.carrierCode(),credentials);
             Kuaidi100AccountService.SenderProfile sender=accounts.sender(merchantId,task.warehouseId());
             if(sender==null)bad("KUAIDI100_SENDER_NOT_CONFIGURED","请先为该仓库配置寄件人姓名、电话和完整地址");
 
@@ -217,8 +217,8 @@ public class Kuaidi100LabelService {
         if(StringUtils.hasText(sender.senderCompany()))senderNode.put("company",sender.senderCompany());
         p.put("sendMan",senderNode);
         BigDecimal weight=command.weight()==null?policy.defaultWeight():command.weight();
-        if(Set.of("jd","jingdongkuaiyun","jtexpress").contains(policy.carrierCode())&&weight==null)
-            bad("KUAIDI100_WEIGHT_REQUIRED","京东快递、京东快运和极兔电子面单必须填写包裹重量（KG）");
+        if("jtexpress".equals(policy.carrierCode())&&weight==null)
+            bad("KUAIDI100_WEIGHT_REQUIRED","极兔电子面单必须填写包裹重量（KG）");
         if(weight!=null)p.put("weight",weight);
         p.put("cargo",StringUtils.hasText(command.cargo())?command.cargo().trim():policy.defaultCargo());
         p.put("count",1);
@@ -264,7 +264,7 @@ public class Kuaidi100LabelService {
                         VALUES(?,?,'KUAIDI100',?,?,?,?,?,?,'ACTIVE',?,?, 'SUCCESS',?,NOW(3))
                         """,merchantId,prepared.taskId(),prepared.providerOrderId(),prepared.policy().accountId(),
                         response.taskId(),response.carrierOrderNo(),prepared.policy().carrierCode(),response.trackingNo(),
-                        actor,response.labelUrl(),"CLOUD".equals(prepared.policy().printType())?"PENDING":null);
+                        actor,response.labelUrl(),Set.of("IMAGE","HTML","CLOUD","ORDERFIRST").contains(prepared.policy().printType())?"PENDING":null);
                 long waybillId=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
                 String responseJson=writeJson(Map.of("trackingNo",response.trackingNo(),
                         "taskId",response.taskId()==null?"":response.taskId(),
@@ -414,6 +414,39 @@ public class Kuaidi100LabelService {
             throw BusinessException.conflict("KUAIDI100_REPRINT_UNKNOWN","复打结果未知，请勿重复提交，先核对快递100打印状态");
         }
         return getWaybill(merchantId,waybillId);
+    }
+
+    public LabelView confirmLocalPrint(long merchantId,long actor,long waybillId) {
+        return tx.execute(status -> {
+            LocalPrintContext context=jdbc.query("""
+                    SELECT l.provider,l.status,l.label_order_status,l.label_url,l.print_status,
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),t.status
+                    FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
+                    r.getString(4),r.getString(5),r.getString(6),r.getString(7)):null,merchantId,waybillId);
+            if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus()))
+                bad("KUAIDI100_LOCAL_PRINT_SCOPE","仅快递100有效运单允许确认本地打印");
+            if(!"PACKED".equals(context.taskStatus()))
+                bad("KUAIDI100_LOCAL_PRINT_STATE","仅未发货的已打包任务允许确认本地打印");
+            if(!"SUCCESS".equals(context.labelOrderStatus())||!StringUtils.hasText(context.labelUrl()))
+                bad("KUAIDI100_LOCAL_PRINT_NOT_READY","电子面单链接尚未生成，请先刷新面单");
+            if(!Set.of("IMAGE","HTML").contains(context.printType()))
+                bad("KUAIDI100_LOCAL_PRINT_MODE","只有IMAGE/HTML本地打印模式可以人工确认");
+            if("SUCCESS".equals(context.printStatus()))return getWaybill(merchantId,waybillId);
+            if(context.printStatus()!=null&&!Set.of("PENDING","FAILED").contains(context.printStatus()))
+                bad("KUAIDI100_LOCAL_PRINT_UNKNOWN","当前打印状态未知，请先核对打印结果");
+            jdbc.update("""
+                    UPDATE logistics_waybill SET print_status='SUCCESS',provider_error_code=NULL,
+                    provider_error_message=NULL WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                    """,merchantId,waybillId);
+            logs.record(merchantId,actor,"LOGISTICS","LABEL_LOCAL_PRINT_CONFIRMED","WAYBILL",waybillId,
+                    "员工确认已完成本地纸质面单打印",null,null);
+            return getWaybill(merchantId,waybillId);
+        });
     }
 
     private void storeEncryptedRequest(long merchantId,long labelOrderId,Map<String,Object> parameters) {
@@ -727,6 +760,8 @@ public class Kuaidi100LabelService {
             String cancelStatus,String printStatus,String taskStatus,long warehouseId) {}
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
             String taskStatus,String printStatus,String siid) {}
+    private record LocalPrintContext(String provider,String waybillStatus,String labelOrderStatus,String labelUrl,
+            String printStatus,String printType,String taskStatus) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
     private record ReconcileContext(long id,long taskId,String orderId,String orderNo,long warehouseId,String taskStatus,
             String carrierCode,long accountId,String status,String requestPayloadCiphertext,String labelUrl,
