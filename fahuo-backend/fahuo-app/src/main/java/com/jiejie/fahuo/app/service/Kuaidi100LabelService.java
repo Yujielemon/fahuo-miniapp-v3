@@ -375,7 +375,7 @@ public class Kuaidi100LabelService {
                     SELECT provider_order_no FROM logistics_waybill WHERE merchant_id=? AND id=?
                 )
                 """,r->r.next()?r.getString(1):null,merchantId,merchantId,waybillId);
-        if(!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(printType))
+        if(printType==null||!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(printType))
             bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
         client.reprint(context.taskId(),context.siid());
         tx.executeWithoutResult(status -> {
@@ -453,7 +453,7 @@ public class Kuaidi100LabelService {
         });
         if(context.waybillId()!=null) {
             boolean imageLinkPending="SUCCESS".equals(context.status())
-                    && Set.of("IMAGE","HTML").contains(context.printType())
+                    && context.printType()!=null && Set.of("IMAGE","HTML").contains(context.printType())
                     && !StringUtils.hasText(context.labelUrl());
             if(!imageLinkPending)return getWaybill(merchantId,context.waybillId());
             // A successful IMAGE/HTML order can return its label link asynchronously. Re-fetching the same orderId is safe.
