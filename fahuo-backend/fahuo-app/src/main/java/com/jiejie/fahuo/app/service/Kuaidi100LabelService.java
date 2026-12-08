@@ -408,8 +408,11 @@ public class Kuaidi100LabelService {
     }
 
     private LabelView findByRequestKey(long merchantId,String requestKey) {
-        Long id=jdbc.query("SELECT id FROM logistics_label_order WHERE merchant_id=? AND request_key=?",
-                r->r.next()?r.getLong(1):null,merchantId,requestKey);
+        Long id=jdbc.query("""
+                SELECT id FROM logistics_label_order WHERE merchant_id=?
+                  AND (request_key=? OR request_key LIKE CONCAT(?,'-%'))
+                ORDER BY id DESC LIMIT 1
+                """,r->r.next()?r.getLong(1):null,merchantId,requestKey,requestKey);
         if(id==null)return null;
         String state=jdbc.query("SELECT status FROM logistics_label_order WHERE merchant_id=? AND id=?",
                 r->r.next()?r.getString(1):null,merchantId,id);
