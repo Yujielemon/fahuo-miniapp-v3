@@ -41,6 +41,10 @@ public class Kuaidi100CallbackController {
             @RequestParam(value = "param", required = false) String param,
             @RequestParam(value = "sign", required = false) String sign
     ) {
+        if (param == null || param.length() > 262144 || sign == null || sign.length() > 128) {
+            return ResponseEntity.badRequest()
+                    .body(Map.of("result", false, "returnCode", "400", "message", "回调参数无效"));
+        }
         if (!kuaidi100.callbackEnabled() || !kuaidi100.verifyCallbackSign(param, sign)) {
             log.warn("Rejected Kuaidi100 callback due to disabled callback or invalid signature");
             return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
