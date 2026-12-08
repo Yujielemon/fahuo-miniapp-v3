@@ -105,6 +105,17 @@ ON DUPLICATE KEY UPDATE
  supports_cancel=VALUES(supports_cancel),supports_child_waybill=VALUES(supports_child_waybill),
  supports_return_receipt=VALUES(supports_return_receipt),status=1,sort_order=VALUES(sort_order);
 
+-- Kuaidi100's official electronic-waybill cancellation document publishes a narrower supported list.
+-- Do not infer cancellation support merely because a carrier supports label creation.
+UPDATE logistics_carrier
+SET supports_cancel=CASE WHEN carrier_code IN (
+    'annengwuliu','baishiwuliu','huisenky','debangkuaidi','jd','jinguangsudikuaijian',
+    'jtexpress','kuayue','quanyikuaidi','shunfeng','shunfengkuaiyun','suteng','sxjdfreight',
+    'ytchengnuoda','yunda','yundadiantongda','yundakuaiyun','jingdongkuaiyun',
+    'youzhengdsbk','youzhengguonei','ems','zhongtongkuaiyun','dushisc','honghua',
+    'zhengqian','shentong','shunfenglengyun','pingandatengfei'
+) THEN 1 ELSE 0 END;
+
 CREATE TABLE logistics_carrier_account (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     merchant_id BIGINT UNSIGNED NOT NULL,
