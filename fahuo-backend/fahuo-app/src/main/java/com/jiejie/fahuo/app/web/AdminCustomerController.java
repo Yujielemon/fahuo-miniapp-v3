@@ -14,9 +14,10 @@ public class AdminCustomerController {
     public AdminCustomerController(AdminCustomerService service){this.service=service;}
     @GetMapping @PreAuthorize("hasAuthority('CUSTOMER_READ')")
     public ApiResponse<AdminCustomerService.Page> list(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) Long id,
-       @RequestParam(required=false) String keyword,@RequestParam(required=false) Integer status,@RequestParam(required=false) String level,
+       @RequestParam(required=false) String customerNo,@RequestParam(required=false) String keyword,
+       @RequestParam(required=false) Integer status,@RequestParam(required=false) String level,
        @RequestParam(required=false) String tag,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){
-        return ApiResponse.success(service.list(p.merchantId(),id,keyword,status,level,tag,page,pageSize));
+        return ApiResponse.success(service.list(p.merchantId(),id,customerNo,keyword,status,level,tag,page,pageSize));
     }
     @GetMapping("/{id}") @PreAuthorize("hasAuthority('CUSTOMER_READ')")
     public ApiResponse<AdminCustomerService.CustomerView> get(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(service.get(p.merchantId(),id));}

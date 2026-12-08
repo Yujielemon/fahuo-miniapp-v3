@@ -103,6 +103,70 @@ function refreshSession() {
   return pending
 }
 
+
+function sendUpload(options) {
+  const baseUrl = env.apiBaseUrl
+  if (!baseUrl) return Promise.reject(new Error('尚未配置 API 地址，请先设置 miniprogram/config/env.js'))
+  if (!options.filePath) return Promise.reject(new Error('请选择要上传的图片'))
+
+  const header = { ...(options.header || {}) }
+  if (!options.skipAuthHeader) {
+    const accessToken = getAccessToken()
+    if (accessToken) header.Authorization = 'Bearer ' + accessToken
+  }
+
+  return new Promise((resolve, reject) => {
+    wx.uploadFile({
+      url: baseUrl.replace(/\/$/, '') + options.url,
+      filePath: options.filePath,
+      name: options.name || 'file',
+      formData: options.formData || {},
+      header,
+      timeout: options.timeout || 30000,
+      success(response) {
+        let body = response.data || {}
+        if (typeof body === 'string') {
+          try { body = JSON.parse(body) } catch (_) {
+            const error = new Error('服务器返回格式异常')
+            error.statusCode = response.statusCode
+            reject(error)
+            return
+          }
+        }
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          resolve(body)
+          return
+        }
+        const error = new Error(body.message || '文件上传失败，请稍后重试')
+        error.statusCode = response.statusCode
+        error.code = body.code || ''
+        reject(error)
+      },
+      fail(error) {
+        reject(new Error(error.errMsg || '图片上传失败，请检查网络'))
+      }
+    })
+  })
+}
+
+function uploadFile(options) {
+  const settings = options || {}
+  const epoch = sessionEpoch
+  return sendUpload(settings).catch((error) => {
+    if (error.statusCode !== 401 || settings.skipAuthRefresh) throw error
+    if (epoch !== sessionEpoch) throw error
+    return refreshSession()
+      .catch(() => {
+        if (epoch === sessionEpoch) clearAuthSession()
+        throw error
+      })
+      .then(() => {
+        if (epoch !== sessionEpoch) throw new Error('登录状态已变化')
+        return sendUpload(settings)
+      })
+  })
+}
+
 function request(options) {
   const settings = options || {}
   const epoch = sessionEpoch
@@ -127,6 +191,7 @@ function request(options) {
 
 module.exports = {
   request,
+  uploadFile,
   storeAuthSession,
   clearAuthSession,
   getAccessToken,

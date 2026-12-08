@@ -6,18 +6,18 @@ import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
-interface Customer {id:number;displayName:string|null;alias:string|null;level:string|null;remark:string|null;tags:string[];status:number;wechatBound:boolean;maskedPhone:string|null;createdAt:string;lastLoginAt:string|null;orderCount:number;paidOrderCount:number;grossPaid:number;refunded:number;netPaid:number;activePriceCount:number}
+interface Customer {id:number;customerNo:string;displayName:string|null;alias:string|null;level:string|null;remark:string|null;tags:string[];status:number;wechatBound:boolean;maskedPhone:string|null;createdAt:string;lastLoginAt:string|null;orderCount:number;paidOrderCount:number;grossPaid:number;refunded:number;netPaid:number;activePriceCount:number}
 interface Page {items:Customer[];total:number}
 interface Order {orderNo:string;orderStatus:string;paymentStatus:string;fulfillmentStatus:string;payableAmount:number;paidAmount:number;createdAt:string}
 const auth=useAuthStore(),router=useRouter()
 const rows=ref<Customer[]>([]),total=ref(0),page=ref(1),loading=ref(false),busy=ref(false)
-const keyword=ref(''),id=ref<number>(),status=ref<number>(),level=ref(''),tag=ref('')
+const keyword=ref(''),id=ref<number>(),customerNo=ref(''),status=ref<number>(),level=ref(''),tag=ref('')
 const visible=ref(false),selected=ref<Customer|null>(null),alias=ref(''),editLevel=ref(''),remark=ref(''),tags=ref<string[]>([]),phone=ref<string|null>(null),phoneLoaded=ref(false)
 const orders=ref<Order[]>([]),orderPage=ref(1)
 let seq=0,detailSeq=0,orderSeq=0
 async function load(){
   const n=++seq;loading.value=true
-  try{const {data}=await http.get<ApiResponse<Page>>('/v1/admin/customers',{params:{id:id.value,keyword:keyword.value||undefined,status:status.value,level:level.value||undefined,tag:tag.value||undefined,page:page.value,pageSize:20}})
+  try{const {data}=await http.get<ApiResponse<Page>>('/v1/admin/customers',{params:{id:id.value,customerNo:customerNo.value||undefined,keyword:keyword.value||undefined,status:status.value,level:level.value||undefined,tag:tag.value||undefined,page:page.value,pageSize:20}})
     if(data.code!=='SUCCESS')throw new Error(data.message)
     if(n===seq){rows.value=data.data.items;total.value=data.data.total}
   }catch(e){if(n===seq){rows.value=[];total.value=0;ElMessage.error(getErrorMessage(e))}}
@@ -67,6 +67,7 @@ onMounted(load)
     <el-alert title="客户身份由微信登录验证绑定；等级标签仅用于分类，不自动改变方案E价格。净收款为成功收款减成功退款，不等于银行到账。" type="info" :closable="false"/>
     <el-form inline style="margin-top:16px" @submit.prevent="search">
       <el-form-item label="客户ID"><el-input-number v-model="id" :min="1" :controls="false"/></el-form-item>
+      <el-form-item label="客户编号"><el-input v-model="customerNo" maxlength="24" clearable placeholder="KH000001"/></el-form-item>
       <el-form-item label="名称/称呼"><el-input v-model="keyword" maxlength="128" clearable/></el-form-item>
       <el-form-item label="状态"><el-select v-model="status" clearable style="width:120px"><el-option label="正常" :value="1"/><el-option label="停用" :value="0"/></el-select></el-form-item>
       <el-form-item label="等级"><el-input v-model="level" maxlength="32" clearable/></el-form-item>
@@ -74,7 +75,7 @@ onMounted(load)
       <el-form-item><el-button type="primary" native-type="submit" :loading="loading">查询</el-button></el-form-item>
     </el-form>
     <el-table :data="rows" v-loading="loading" row-key="id" stripe>
-      <el-table-column prop="id" label="客户ID" width="95"/><el-table-column prop="displayName" label="客户名称" min-width="130"/><el-table-column prop="alias" label="内部称呼" min-width="130"/><el-table-column prop="level" label="等级" width="105"/>
+      <el-table-column prop="customerNo" label="客户编号" width="135"/><el-table-column prop="id" label="客户ID" width="85"/><el-table-column prop="displayName" label="客户名称" min-width="130"/><el-table-column prop="alias" label="内部称呼" min-width="130"/><el-table-column prop="level" label="等级" width="105"/>
       <el-table-column label="标签" min-width="150"><template #default="{row}"><el-tag v-for="t in row.tags" :key="t" style="margin:2px">{{t}}</el-tag></template></el-table-column>
       <el-table-column label="微信绑定" width="100"><template #default="{row}">{{row.wechatBound?'已绑定':'未绑定'}}</template></el-table-column>
       <el-table-column prop="maskedPhone" label="登记手机号" min-width="130"/><el-table-column prop="paidOrderCount" label="已付订单" width="100"/><el-table-column prop="netPaid" label="净收款（元）" width="125"/>
@@ -85,7 +86,7 @@ onMounted(load)
     <el-dialog v-model="visible" title="客户详情" width="min(1000px, 96vw)" @closed="detailSeq++;orderSeq++;selected=null;phone=null;phoneLoaded=false">
       <template v-if="selected">
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="客户ID">{{selected.id}}</el-descriptions-item><el-descriptions-item label="微信身份">{{selected.wechatBound?'已绑定':'未绑定'}}（不显示OpenID）</el-descriptions-item>
+          <el-descriptions-item label="客户编号">{{selected.customerNo}}</el-descriptions-item><el-descriptions-item label="客户ID">{{selected.id}}</el-descriptions-item><el-descriptions-item label="微信身份">{{selected.wechatBound?'已绑定':'未绑定'}}（不显示OpenID）</el-descriptions-item>
           <el-descriptions-item label="创建时间">{{selected.createdAt}}</el-descriptions-item><el-descriptions-item label="最后登录">{{selected.lastLoginAt||'—'}}</el-descriptions-item>
           <el-descriptions-item label="手机号">{{phoneLoaded?(phone||'未登记'):(selected.maskedPhone||'未登记')}} <el-button v-if="auth.hasPermission('CUSTOMER_PHONE_READ')&&!phoneLoaded" link :loading="busy" @click="reveal">查看（记录日志）</el-button></el-descriptions-item>
           <el-descriptions-item label="状态">{{selected.status===1?'正常':'停用'}}</el-descriptions-item><el-descriptions-item label="历史订单">{{selected.orderCount}}</el-descriptions-item><el-descriptions-item label="已付订单">{{selected.paidOrderCount}}</el-descriptions-item>

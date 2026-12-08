@@ -6,11 +6,13 @@ on:
       - feature/consumer-miniapp-foundation
       - feature/stage0-integration
       - feature/stage1-price-center
+      - feature/consumer-profile-customer-no
   pull_request:
     branches:
       - main
       - feature/stage0-integration
       - feature/stage1-price-center
+      - feature/fix-miniprogram-bottom-nav
 
 permissions:
   contents: read

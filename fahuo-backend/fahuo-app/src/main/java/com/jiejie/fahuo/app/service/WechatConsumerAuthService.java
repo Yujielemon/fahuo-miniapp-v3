@@ -29,17 +29,20 @@ public class WechatConsumerAuthService {
     private final JdbcTemplate jdbc;
     private final JwtTokenService jwtTokens;
     private final WechatCodeSessionClient wechat;
+    private final CustomerNumberService customerNumbers;
     private final String merchantCode;
 
     public WechatConsumerAuthService(
             JdbcTemplate jdbc,
             JwtTokenService jwtTokens,
             WechatCodeSessionClient wechat,
+            CustomerNumberService customerNumbers,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
     ) {
         this.jdbc = jdbc;
         this.jwtTokens = jwtTokens;
         this.wechat = wechat;
+        this.customerNumbers = customerNumbers;
         this.merchantCode = merchantCode;
     }
 
@@ -58,15 +61,19 @@ public class WechatConsumerAuthService {
 
         long merchantId = requireMerchantId();
 
-        // INSERT IGNORE makes concurrent first logins converge on the unique
-        // (merchant_id, wx_openid) identity instead of creating duplicate customers.
-        jdbc.update("""
-                INSERT IGNORE INTO customer
-                    (merchant_id, wx_openid, unionid, display_name, status, last_login_at)
-                VALUES (?, ?, ?, '微信用户', 1, NOW(3))
-                """, merchantId, session.openId(), session.unionId());
-
+        // Allocate a readable customer number only when this WeChat identity
+        // does not already exist. INSERT IGNORE still makes concurrent first
+        // logins converge on the unique (merchant_id, wx_openid) identity.
         CustomerAccount customer = findByOpenId(merchantId, session.openId());
+        if (customer == null) {
+            String customerNo = customerNumbers.nextCustomerNo(merchantId);
+            jdbc.update("""
+                    INSERT IGNORE INTO customer
+                        (merchant_id, customer_no, wx_openid, unionid, display_name, status, last_login_at)
+                    VALUES (?, ?, ?, ?, '微信用户', 1, NOW(3))
+                    """, merchantId, customerNo, session.openId(), session.unionId());
+            customer = findByOpenId(merchantId, session.openId());
+        }
         if (customer == null) {
             throw new IllegalStateException("微信身份已验证，但未能创建或读取客户记录");
         }
@@ -165,6 +172,62 @@ public class WechatConsumerAuthService {
         return toProfile(customer);
     }
 
+    @Transactional
+    public ConsumerProfile updateProfile(ConsumerPrincipal principal, String displayName) {
+        if (principal == null) {
+            throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录");
+        }
+        String normalized = normalizeDisplayName(displayName);
+        CustomerAccount customer = findActiveCustomer(principal.merchantId(), principal.customerId());
+        if (customer == null || customer.authVersion() != principal.authVersion()) {
+            throw BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用");
+        }
+        int updated = jdbc.update("""
+                UPDATE customer
+                SET display_name=?
+                WHERE merchant_id=? AND id=? AND status=1 AND auth_version=?
+                """, normalized, principal.merchantId(), principal.customerId(), principal.authVersion());
+        if (updated != 1) {
+            throw BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用");
+        }
+        return toProfile(findById(principal.merchantId(), principal.customerId()));
+    }
+
+    @Transactional
+    public ConsumerProfile updateAvatar(ConsumerPrincipal principal, String avatarUrl) {
+        if (principal == null) {
+            throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录");
+        }
+        if (!StringUtils.hasText(avatarUrl) || avatarUrl.length() > 512
+                || !(avatarUrl.startsWith("https://") || avatarUrl.startsWith("/uploads/"))) {
+            throw BusinessException.badRequest("CUSTOMER_AVATAR_INVALID", "头像地址无效");
+        }
+        CustomerAccount customer = findActiveCustomer(principal.merchantId(), principal.customerId());
+        if (customer == null || customer.authVersion() != principal.authVersion()) {
+            throw BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用");
+        }
+        int updated = jdbc.update("""
+                UPDATE customer
+                SET avatar_url=?
+                WHERE merchant_id=? AND id=? AND status=1 AND auth_version=?
+                """, avatarUrl, principal.merchantId(), principal.customerId(), principal.authVersion());
+        if (updated != 1) {
+            throw BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用");
+        }
+        return toProfile(findById(principal.merchantId(), principal.customerId()));
+    }
+
+    private String normalizeDisplayName(String value) {
+        if (!StringUtils.hasText(value)) {
+            throw BusinessException.badRequest("CUSTOMER_DISPLAY_NAME_INVALID", "昵称不能为空");
+        }
+        String normalized = value.trim();
+        if (normalized.length() > 32 || normalized.codePoints().anyMatch(Character::isISOControl)) {
+            throw BusinessException.badRequest("CUSTOMER_DISPLAY_NAME_INVALID", "昵称不能超过32个字符或包含控制字符");
+        }
+        return normalized;
+    }
+
     private long requireMerchantId() {
         List<Long> ids = jdbc.queryForList("""
                 SELECT id FROM sys_merchant
@@ -178,7 +241,8 @@ public class WechatConsumerAuthService {
 
     private CustomerAccount findByOpenId(long merchantId, String openId) {
         List<CustomerAccount> rows = jdbc.query("""
-                SELECT id, merchant_id, wx_openid, unionid, display_name, phone, status, created_at,auth_version
+                SELECT id, merchant_id, customer_no, wx_openid, unionid, display_name, avatar_url,
+                       phone, status, created_at, auth_version
                 FROM customer
                 WHERE merchant_id=? AND wx_openid=?
                 LIMIT 1
@@ -188,7 +252,8 @@ public class WechatConsumerAuthService {
 
     private CustomerAccount findById(long merchantId, long customerId) {
         List<CustomerAccount> rows = jdbc.query("""
-                SELECT id, merchant_id, wx_openid, unionid, display_name, phone, status, created_at,auth_version
+                SELECT id, merchant_id, customer_no, wx_openid, unionid, display_name, avatar_url,
+                       phone, status, created_at, auth_version
                 FROM customer
                 WHERE merchant_id=? AND id=?
                 LIMIT 1
@@ -198,8 +263,8 @@ public class WechatConsumerAuthService {
 
     private CustomerAccount findActiveCustomer(long merchantId, long customerId) {
         List<CustomerAccount> rows = jdbc.query("""
-                SELECT c.id, c.merchant_id, c.wx_openid, c.unionid, c.display_name,
-                       c.phone, c.status, c.created_at,c.auth_version
+                SELECT c.id, c.merchant_id, c.customer_no, c.wx_openid, c.unionid,
+                       c.display_name, c.avatar_url, c.phone, c.status, c.created_at, c.auth_version
                 FROM customer c
                 JOIN sys_merchant m ON m.id=c.merchant_id AND m.status=1
                 WHERE c.merchant_id=? AND c.id=? AND c.status=1
@@ -213,9 +278,11 @@ public class WechatConsumerAuthService {
         return new CustomerAccount(
                 rs.getLong("id"),
                 rs.getLong("merchant_id"),
+                rs.getString("customer_no"),
                 rs.getString("wx_openid"),
                 rs.getString("unionid"),
                 rs.getString("display_name"),
+                rs.getString("avatar_url"),
                 rs.getString("phone"),
                 rs.getInt("status"),
                 createdAt == null ? null : createdAt.toLocalDateTime(),rs.getLong("auth_version"));
@@ -256,8 +323,10 @@ public class WechatConsumerAuthService {
     private ConsumerProfile toProfile(CustomerAccount customer) {
         return new ConsumerProfile(
                 customer.id(),
+                customer.customerNo(),
                 customer.merchantId(),
                 displayName(customer.displayName()),
+                customer.avatarUrl(),
                 customer.phone(),
                 customer.createdAt());
     }
@@ -294,9 +363,11 @@ public class WechatConsumerAuthService {
     private record CustomerAccount(
             long id,
             long merchantId,
+            String customerNo,
             String openId,
             String unionId,
             String displayName,
+            String avatarUrl,
             String phone,
             int status,
             LocalDateTime createdAt,long authVersion

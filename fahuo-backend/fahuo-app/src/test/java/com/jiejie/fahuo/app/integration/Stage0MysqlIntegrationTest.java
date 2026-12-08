@@ -2,6 +2,7 @@ package com.jiejie.fahuo.app.integration;
 
 import com.jiejie.fahuo.app.bootstrap.AuthBootstrapRunner;
 import com.jiejie.fahuo.app.service.WechatConsumerAuthService;
+import com.jiejie.fahuo.app.service.CustomerNumberService;
 import com.jiejie.fahuo.app.service.ConsumerCartService;
 import com.jiejie.fahuo.app.service.ConsumerAddressService;
 import com.jiejie.fahuo.app.service.ConsumerOrderService;
@@ -64,7 +65,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(32, jdbc.queryForObject(
+        assertEquals(33, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
@@ -107,6 +108,41 @@ class Stage0MysqlIntegrationTest {
                 WHERE r.role_code='PRODUCT_MANAGER'
                   AND p.permission_code IN ('PRICE_READ','PRICE_RULE_MANAGE','PRICE_ADJUST','PRICE_QUOTE')
                 """, Integer.class));
+    }
+
+    @Test
+    void v33BackfillsCustomerNumbersAndAllocatesTheNextNumber() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration")
+                .target(org.flywaydb.core.api.MigrationVersion.fromVersion("32"))
+                .load().migrate();
+
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('customer-no-test','客户编号迁移测试')");
+        Long merchantId = jdbc.queryForObject(
+                "SELECT id FROM sys_merchant WHERE merchant_code='customer-no-test'", Long.class);
+        jdbc.update("""
+                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
+                VALUES(?, 'legacy-openid-001', '旧客户一', 1),
+                      (?, 'legacy-openid-002', '旧客户二', 1)
+                """, merchantId, merchantId);
+        Long firstId = jdbc.queryForObject(
+                "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='legacy-openid-001'",
+                Long.class, merchantId);
+        Long maxId = jdbc.queryForObject(
+                "SELECT MAX(id) FROM customer WHERE merchant_id=?", Long.class, merchantId);
+
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        assertEquals("KH" + String.format("%06d", firstId), jdbc.queryForObject(
+                "SELECT customer_no FROM customer WHERE merchant_id=? AND id=?",
+                String.class, merchantId, firstId));
+
+        CustomerNumberService numbers = new CustomerNumberService(jdbc);
+        TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        String next = tx.execute(status -> numbers.nextCustomerNo(merchantId));
+        assertEquals("KH" + String.format("%06d", maxId + 1), next);
     }
 
     @Test
@@ -332,8 +368,8 @@ class Stage0MysqlIntegrationTest {
                 "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='E-SKU-XL'",
                 Long.class, merchantId);
         jdbc.update("""
-                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
-                VALUES(?, 'scheme-e-openid', '方案E专属客户', 1)
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KHSCHEME001', 'scheme-e-openid', '方案E专属客户', 1)
                 """, merchantId);
         Long customerId = jdbc.queryForObject(
                 "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='scheme-e-openid'",
@@ -407,8 +443,8 @@ class Stage0MysqlIntegrationTest {
                 "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='QUOTE-SKU'",
                 Long.class, merchantId);
         jdbc.update("""
-                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
-                VALUES(?, 'quote-openid', '专属客户', 1)
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KHQUOTE001', 'quote-openid', '专属客户', 1)
                 """, merchantId);
         Long customerId = jdbc.queryForObject(
                 "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='quote-openid'",
@@ -511,8 +547,8 @@ class Stage0MysqlIntegrationTest {
                 "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='MANAGE-SKU'",
                 Long.class, merchantId);
         jdbc.update("""
-                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
-                VALUES(?, 'manage-openid', '价格管理客户', 1)
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KHMANAGE001', 'manage-openid', '价格管理客户', 1)
                 """, merchantId);
         Long customerId = jdbc.queryForObject(
                 "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='manage-openid'",
@@ -653,11 +689,13 @@ class Stage0MysqlIntegrationTest {
                     "openid-consumer-001", "session-key-must-not-leave-server", "unionid-consumer-001");
         };
         WechatConsumerAuthService auth = new WechatConsumerAuthService(
-                jdbc, jwt, wechat, "wechat-auth-test");
+                jdbc, jwt, wechat, new CustomerNumberService(jdbc), "wechat-auth-test");
 
         var firstLogin = auth.login("one-time-code-1", "127.0.0.1", "JUnit");
         assertEquals("Bearer", firstLogin.tokenType());
         assertEquals("微信用户", firstLogin.user().displayName());
+        assertEquals("KH" + String.format("%06d", firstLogin.user().customerId()), firstLogin.user().customerNo());
+        assertNull(firstLogin.user().avatarUrl());
         assertNull(firstLogin.user().phone());
         assertFalse(firstLogin.toString().contains("session-key-must-not-leave-server"));
 
@@ -665,8 +703,8 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM customer
                 WHERE merchant_id=? AND id=? AND wx_openid='openid-consumer-001'
-                  AND unionid='unionid-consumer-001' AND status=1
-                """, Integer.class, merchantId, customerId));
+                  AND unionid='unionid-consumer-001' AND status=1 AND customer_no=?
+                """, Integer.class, merchantId, customerId, firstLogin.user().customerNo()));
 
         Object parsedPrincipal = jwt.parsePrincipal(firstLogin.accessToken());
         assertInstanceOf(ConsumerPrincipal.class, parsedPrincipal);
@@ -680,6 +718,7 @@ class Stage0MysqlIntegrationTest {
         // Repeated login for the same OpenID must reuse the same customer.
         var secondLogin = auth.login("one-time-code-2", "127.0.0.1", "JUnit");
         assertEquals(customerId, secondLogin.user().customerId());
+        assertEquals(firstLogin.user().customerNo(), secondLogin.user().customerNo());
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM customer
                 WHERE merchant_id=? AND wx_openid='openid-consumer-001'
@@ -732,11 +771,18 @@ class Stage0MysqlIntegrationTest {
         assertTrue(edited.wechatBound());
         assertEquals(1L,edited.activePriceCount());
         assertEquals(1L,customers.list(merchantId,null,"常客",1,"VIP","复购",1,20).total());
+        assertEquals(1L,customers.list(merchantId,null,firstLogin.user().customerNo(),null,null,null,null,1,20).total());
         assertEquals(0L,customers.list(merchantId+1,null,null,null,null,null,1,20).total());
         assertThrows(BusinessException.class,()->customers.get(merchantId+1,customerId));
         assertThrows(BusinessException.class,()->customers.edit(merchantId+1,customerId,actor,new com.jiejie.fahuo.app.service.AdminCustomerService.ProfileCommand(null,null,null,java.util.List.of())));
         assertNull(customers.phone(merchantId,customerId,actor).phone());
         assertEquals("微信用户",auth.profile(principal).displayName());
+        var updatedProfile = auth.updateProfile(principal, "真机测试用户");
+        assertEquals("真机测试用户", updatedProfile.displayName());
+        var updatedAvatar = auth.updateAvatar(principal,
+                "/uploads/customers/" + merchantId + "/avatar/test-avatar.png");
+        assertTrue(updatedAvatar.avatarUrl().contains("/uploads/customers/"));
+        assertEquals("真机测试用户", auth.profile(principal).displayName());
         assertEquals(new BigDecimal("79.00"),quotes.quote(java.util.List.of(new ConsumerPriceQuoteService.QuoteItemCommand(skuId,1,null)),customerId,merchantId).items().get(0).unitPrice());
         // Refresh tokens are opaque, stored only as SHA-256 hashes, and rotate once.
         var refreshed = auth.refresh(firstLogin.refreshToken(), "127.0.0.1", "JUnit");
@@ -781,8 +827,8 @@ class Stage0MysqlIntegrationTest {
         Long merchantId = jdbc.queryForObject(
                 "SELECT id FROM sys_merchant WHERE merchant_code='cart-test'", Long.class);
         jdbc.update("""
-                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
-                VALUES(?, 'cart-test-openid', '购物车测试客户', 1)
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KHCART001', 'cart-test-openid', '购物车测试客户', 1)
                 """, merchantId);
         Long customerId = jdbc.queryForObject(
                 "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='cart-test-openid'",
@@ -949,8 +995,8 @@ class Stage0MysqlIntegrationTest {
         Long merchantId = jdbc.queryForObject(
                 "SELECT id FROM sys_merchant WHERE merchant_code='order-test'", Long.class);
         jdbc.update("""
-                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
-                VALUES(?, 'order-test-openid', '订单测试客户', 1)
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KHORDER001', 'order-test-openid', '订单测试客户', 1)
                 """, merchantId);
         Long customerId = jdbc.queryForObject(
                 "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='order-test-openid'",
@@ -1076,7 +1122,7 @@ class Stage0MysqlIntegrationTest {
         assertTrue(orders.listOrders(principal,"ALL",order.orderId(),15).items().isEmpty());
         assertThrows(BusinessException.class,()->orders.listOrders(principal,"INVALID",null,15));
         assertThrows(BusinessException.class,()->orders.listOrders(principal,"ALL",null,21));
-        jdbc.update("INSERT INTO customer(merchant_id,wx_openid,display_name,status) VALUES(?,'order-other-openid','其他客户',1)",merchantId);
+        jdbc.update("INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status) VALUES(?,'KHORDER002','order-other-openid','其他客户',1)",merchantId);
         long otherCustomer=jdbc.queryForObject("SELECT id FROM customer WHERE merchant_id=? AND wx_openid='order-other-openid'",Long.class,merchantId);
         var otherPrincipal=new ConsumerPrincipal(otherCustomer,merchantId,"其他客户");
         assertTrue(orders.listOrders(otherPrincipal,"ALL",null,15).items().isEmpty());
@@ -1209,8 +1255,8 @@ class Stage0MysqlIntegrationTest {
         Long merchantId = jdbc.queryForObject(
                 "SELECT id FROM sys_merchant WHERE merchant_code='payment-test'", Long.class);
         jdbc.update("""
-                INSERT INTO customer(merchant_id,wx_openid,display_name,status)
-                VALUES(?, 'payment-test-openid', '支付测试客户', 1)
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KHPAYMENT001', 'payment-test-openid', '支付测试客户', 1)
                 """, merchantId);
         Long customerId = jdbc.queryForObject(
                 "SELECT id FROM customer WHERE merchant_id=? AND wx_openid='payment-test-openid'",
@@ -1657,7 +1703,7 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1,orders.getOrder(principal,next.orderNo()).shipment().tracks().size());
         // Consumers can refresh only their own shipped WECHAT waybill; the same
         // 60-second server-side cooldown is shared with merchant-side queries.
-        jdbc.update("INSERT INTO customer(merchant_id,wx_openid,display_name,status) VALUES(?,'payment-other-openid','其他客户',1)",merchantId);
+        jdbc.update("INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status) VALUES(?,'KHPAYMENT002','payment-other-openid','其他客户',1)",merchantId);
         long otherCustomerId=jdbc.queryForObject("SELECT id FROM customer WHERE merchant_id=? AND wx_openid='payment-other-openid'",Long.class,merchantId);
         var otherCustomerPrincipal=new ConsumerPrincipal(otherCustomerId,merchantId,"其他客户");
         var consumerLogistics=new com.jiejie.fahuo.app.service.ConsumerLogisticsService(jdbc,new DataSourceTransactionManager(jdbc.getDataSource()));

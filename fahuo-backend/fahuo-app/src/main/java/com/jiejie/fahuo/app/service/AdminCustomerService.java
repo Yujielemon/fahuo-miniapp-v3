@@ -21,7 +21,7 @@ public class AdminCustomerService {
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;
     }
     private static final String SELECT="""
-        SELECT c.id,c.display_name,c.merchant_alias,c.customer_level,c.merchant_remark,CAST(c.tags AS CHAR) AS tags,c.status,
+        SELECT c.id,c.customer_no,c.display_name,c.merchant_alias,c.customer_level,c.merchant_remark,CAST(c.tags AS CHAR) AS tags,c.status,
         c.wx_openid IS NOT NULL AND c.wx_openid<>'' AS wechat_bound,
         CASE WHEN c.phone IS NULL OR c.phone='' THEN NULL WHEN CHAR_LENGTH(c.phone)>=7 THEN CONCAT(LEFT(c.phone,3),'****',RIGHT(c.phone,4)) ELSE '****' END AS masked_phone,
         c.created_at,c.last_login_at,
@@ -35,11 +35,15 @@ public class AdminCustomerService {
         FROM customer c
         """;
     public Page list(long m,Long id,String keyword,Integer status,String level,String tag,int page,int size){
+        return list(m,id,null,keyword,status,level,tag,page,size);
+    }
+    public Page list(long m,Long id,String customerNo,String keyword,Integer status,String level,String tag,int page,int size){
         if(page<1||page>100000||size<1||size>100||(id!=null&&id<=0)||(status!=null&&status!=0&&status!=1)
-            ||length(keyword)>128||length(level)>32||length(tag)>32)
+            ||length(customerNo)>24||length(keyword)>128||length(level)>32||length(tag)>32)
             throw BusinessException.badRequest("CUSTOMER_QUERY_INVALID","客户查询参数无效");
         StringBuilder where=new StringBuilder(" WHERE c.merchant_id=?");List<Object> args=new ArrayList<>();args.add(m);
         if(id!=null){where.append(" AND c.id=?");args.add(id);}
+        if(customerNo!=null&&!customerNo.isBlank()){where.append(" AND c.customer_no=?");args.add(customerNo.trim());}
         if(keyword!=null&&!keyword.isBlank()){
             where.append(" AND (LOCATE(?,COALESCE(c.display_name,''))>0 OR LOCATE(?,COALESCE(c.merchant_alias,''))>0)");
             args.add(keyword.trim());args.add(keyword.trim());
@@ -108,7 +112,7 @@ public class AdminCustomerService {
         List<String> tags=List.of();String raw=r.getString("tags");
         if(raw!=null){try{tags=json.readValue(raw,new TypeReference<List<String>>(){});}catch(Exception e){throw new IllegalStateException("客户标签无法解析");}}
         BigDecimal gross=r.getBigDecimal("gross_paid"),refund=r.getBigDecimal("refunded");
-        return new CustomerView(r.getLong("id"),r.getString("display_name"),r.getString("merchant_alias"),r.getString("customer_level"),
+        return new CustomerView(r.getLong("id"),r.getString("customer_no"),r.getString("display_name"),r.getString("merchant_alias"),r.getString("customer_level"),
                 r.getString("merchant_remark"),tags,r.getInt("status"),r.getBoolean("wechat_bound"),r.getString("masked_phone"),
                 r.getObject("created_at",LocalDateTime.class),r.getObject("last_login_at",LocalDateTime.class),r.getLong("order_count"),r.getLong("paid_order_count"),
                 gross,refund,gross.subtract(refund),r.getLong("active_price_count"));
@@ -116,7 +120,7 @@ public class AdminCustomerService {
     private int length(String s){return s==null?0:s.length();}
     private String clean(String s){return s==null||s.isBlank()?null:s.trim();}
     public record ProfileCommand(String alias,String level,String remark,List<String> tags){}
-    public record CustomerView(long id,String displayName,String alias,String level,String remark,List<String> tags,int status,boolean wechatBound,
+    public record CustomerView(long id,String customerNo,String displayName,String alias,String level,String remark,List<String> tags,int status,boolean wechatBound,
         String maskedPhone,LocalDateTime createdAt,LocalDateTime lastLoginAt,long orderCount,long paidOrderCount,BigDecimal grossPaid,BigDecimal refunded,BigDecimal netPaid,long activePriceCount){}
     public record Page(List<CustomerView> items,long total){}
     public record PhoneView(String phone){}
