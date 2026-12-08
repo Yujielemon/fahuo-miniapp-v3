@@ -165,6 +165,13 @@ class Kuaidi100LogisticsHttpClientTest {
 
     @Test
     void rejectsInsecureProviderAndCallbackUrls() {
+        Kuaidi100LogisticsHttpClient disabledSubscription = new Kuaidi100LogisticsHttpClient(
+                true, false, "cust", "key", "https://example.com/callback", "salt",
+                "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
+        assertTrue(disabledSubscription.enabled());
+        assertTrue(disabledSubscription.callbackEnabled());
+        assertFalse(disabledSubscription.subscriptionEnabled());
+
         Kuaidi100LogisticsHttpClient insecureCallback = new Kuaidi100LogisticsHttpClient(
                 true, true, "cust", "key", "http://example.com/callback", "salt",
                 "https://poll.kuaidi100.com/poll/query.do", "https://poll.kuaidi100.com/poll", JSON);
