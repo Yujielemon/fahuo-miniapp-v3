@@ -77,7 +77,7 @@ public class Kuaidi100AccountService {
     public boolean supportsLabelTemplate(String carrierCode) {
         Integer value=jdbc.query("SELECT supports_label_template FROM logistics_carrier WHERE carrier_code=? AND status=1",
                 r->r.next()?r.getInt(1):null,carrierCode);
-        return value==null||value==1;
+        return Integer.valueOf(1).equals(value);
     }
 
     public List<AccountView> accounts(long merchantId, Long warehouseId) {
