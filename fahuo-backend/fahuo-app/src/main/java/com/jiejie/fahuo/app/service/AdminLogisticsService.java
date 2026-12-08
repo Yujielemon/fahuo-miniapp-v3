@@ -49,7 +49,9 @@ public class AdminLogisticsService {
         final String carrierCode;
         try { carrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(c.carrierCode()); }
         catch(IllegalArgumentException ex) { bad("LOGISTICS_REGISTER","快递公司编码无效"); return null; }
-        if(!AdminShippingService.CARRIERS.containsKey(carrierCode))bad("LOGISTICS_REGISTER","快递公司编码无效");
+        Integer carrierEnabled=jdbc.query("SELECT COUNT(*) FROM logistics_carrier WHERE carrier_code=? AND status=1",
+                r->r.next()?r.getInt(1):0,carrierCode);
+        if(carrierEnabled==null||carrierEnabled==0)bad("LOGISTICS_REGISTER","快递公司编码未在启用的承运商字典中");
         final String legacyCarrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(carrierCode);
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
         try{return tx.execute(s->{
