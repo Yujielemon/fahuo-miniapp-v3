@@ -111,6 +111,10 @@ public class Kuaidi100SubscriptionOutboxWorker {
             }
             gateway.subscribe(subscription.carrierCode(),subscription.trackingNo(),subscription.recipientPhone(),null);
             finish(job.id(),"SUCCEEDED",null);
+        } catch(IllegalArgumentException ex) {
+            String message=sanitize(ex.getMessage());
+            finish(job.id(),"DEAD",message);
+            log.error("Kuaidi100 subscription job {} has a permanent input/configuration error",job.id(),ex);
         } catch(RuntimeException ex) {
             String message=sanitize(ex.getMessage());
             if(job.attempt()>=job.maxAttempts()) {
