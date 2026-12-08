@@ -419,7 +419,7 @@ public class Kuaidi100LabelService {
                     WHERE l.merchant_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new ReconcileContext(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
                     r.getLong(5),r.getString(6),r.getString(7),r.getLong(8),r.getString(9),r.getString(10),
-                    r.getString(11),r.getString(12),r.getObject(13,LocalDateTime.class)):null,
+                    r.getString(11),r.getString(12),r.getObject(13,LocalDateTime.class),null):null,
                     merchantId,labelOrderId);
             if(row==null)throw BusinessException.notFound("KUAIDI100_LABEL_ORDER_NOT_FOUND","电子面单申请记录不存在");
             if(!Set.of("PENDING","UNKNOWN","SUCCESS").contains(row.status()))
