@@ -11,7 +11,7 @@ interface Job {id:number;waybillId:number;mode:string;status:string;createdBy:nu
 interface Page<T>{items:T[];total:number}
 interface KuaidiStatus {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
 const tab=ref('waybills'),rows=ref<Waybill[]>([]),jobs=ref<Job[]>([]),page=ref(1),total=ref(0),no=ref(''),mode=ref(''),status=ref(''),busy=ref(false),dialog=ref(false),kuaidiStatus=ref<KuaidiStatus|null>(null)
-const form=reactive({orderNo:'',provider:'EXTERNAL',providerOrderNo:'',carrierCode:'SF',trackingNo:''})
+const form=reactive({orderNo:'',provider:'EXTERNAL',providerOrderNo:'',carrierCode:'shunfeng',trackingNo:''})
 const carriers=ref<Record<string,string>>({})
 let seq=0
 async function load(){
