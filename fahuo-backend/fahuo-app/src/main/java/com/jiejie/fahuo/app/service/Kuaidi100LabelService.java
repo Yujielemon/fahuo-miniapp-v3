@@ -275,12 +275,12 @@ public class Kuaidi100LabelService {
                     """,r->r.next()?new CancelContext(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
                     r.getLong(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),
                     r.getString(11),r.getString(12),r.getLong(13)):null,merchantId,waybillId);
-            if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
-            if("VOID".equals(context.waybillStatus())&&"SUCCESS".equals(context.cancelStatus()))return context;
-            if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus()))
+            if(row==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            if("VOID".equals(row.waybillStatus())&&"SUCCESS".equals(row.cancelStatus()))return row;
+            if(!"KUAIDI100".equals(row.provider())||!"ACTIVE".equals(row.waybillStatus()))
                 bad("KUAIDI100_CANCEL_SCOPE","仅快递100创建的有效电子面单允许在线取消");
-            if(!"PACKED".equals(context.taskStatus()))bad("KUAIDI100_CANCEL_SHIPPED","仅未发货的已打包运单允许取消");
-            if("PENDING".equals(context.cancelStatus())||"UNKNOWN".equals(context.cancelStatus()))
+            if(!"PACKED".equals(row.taskStatus()))bad("KUAIDI100_CANCEL_SHIPPED","仅未发货的已打包运单允许取消");
+            if("PENDING".equals(row.cancelStatus())||"UNKNOWN".equals(row.cancelStatus()))
                 bad("KUAIDI100_CANCEL_UNKNOWN","取消结果正在确认或未知，请先核对快递100，不要重复取消");
             if(!jdbc.query("SELECT id FROM logistics_print_job WHERE merchant_id=? AND waybill_id=? AND status='CLAIMED' FOR UPDATE",
                     (r,n)->r.getLong(1),merchantId,waybillId).isEmpty())
