@@ -105,6 +105,8 @@ public class AdminLogisticsService {
         note=note(note);String reason=note;
         return tx.execute(s->{
             Waybill w=lock(m,id);
+            if("KUAIDI100".equals(w.provider()))
+                bad("KUAIDI100_CANCEL_REQUIRED","快递100电子面单必须先调用在线取消接口，不允许仅作本地作废");
             if("VOID".equals(w.status()))return w;
             if("SHIPPED".equals(w.taskStatus()))bad("LOGISTICS_SHIPPED","已发货运单不可作废");
             if(!jdbc.query("SELECT id FROM logistics_print_job WHERE merchant_id=? AND waybill_id=? AND status='CLAIMED' FOR UPDATE",(r,n)->r.getLong(1),m,id).isEmpty())
