@@ -1,4 +1,4 @@
-const { request } = require('../utils/request')
+const { request, uploadFile } = require('../utils/request')
 
 function loginWithWechatCode(code) {
   return request({
@@ -37,9 +37,27 @@ function getConsumerProfile() {
   })
 }
 
+function updateConsumerProfile(displayName) {
+  return request({
+    url: '/consumer/me',
+    method: 'PUT',
+    data: { displayName }
+  })
+}
+
+function uploadConsumerAvatar(filePath) {
+  return uploadFile({
+    url: '/consumer/me/avatar',
+    filePath,
+    name: 'file'
+  })
+}
+
 module.exports = {
   loginWithWechatCode,
   refreshWechatSession,
   logoutWechatSession,
-  getConsumerProfile
+  getConsumerProfile,
+  updateConsumerProfile,
+  uploadConsumerAvatar
 }

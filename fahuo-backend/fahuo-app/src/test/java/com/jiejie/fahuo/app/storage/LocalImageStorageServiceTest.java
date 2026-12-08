@@ -39,6 +39,29 @@ class LocalImageStorageServiceTest {
         assertArrayEquals(png, Files.readAllBytes(storedFile));
     }
 
+
+    @Test
+    void storesAvatarUnderCustomerDirectory() throws Exception {
+        LocalImageStorageService storage =
+                new LocalImageStorageService(temporaryDirectory.toString(), "https://files.example.test");
+        byte[] png = Base64.getDecoder().decode(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII="
+        );
+        MockMultipartFile file = new MockMultipartFile("file", "avatar.png", "image/png", png);
+
+        ImageStorageService.StoredImage stored = storage.store(7, "avatar", file);
+
+        assertTrue(stored.url().startsWith(
+                "https://files.example.test/uploads/customers/7/avatar/"
+        ));
+        assertEquals("image/png", stored.contentType());
+        Path storedFile = temporaryDirectory.resolve(
+                stored.url().substring("https://files.example.test/uploads/".length())
+        );
+        assertTrue(Files.isRegularFile(storedFile));
+        assertArrayEquals(png, Files.readAllBytes(storedFile));
+    }
+
     @Test
     void rejectsNonImageContentEvenWhenFilenameLooksLikePng() {
         LocalImageStorageService storage =

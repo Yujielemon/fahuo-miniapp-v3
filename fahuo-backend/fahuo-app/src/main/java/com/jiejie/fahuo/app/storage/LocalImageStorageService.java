@@ -21,7 +21,7 @@ import java.util.UUID;
 @ConditionalOnProperty(prefix = "fahuo.storage", name = "provider", havingValue = "local", matchIfMissing = true)
 public class LocalImageStorageService implements ImageStorageService {
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
-    private static final Set<String> ALLOWED_USAGES = Set.of("cover", "detail", "sku");
+    private static final Set<String> ALLOWED_USAGES = Set.of("cover", "detail", "sku", "avatar");
 
     private final Path root;
     private final String publicBaseUrl;
@@ -62,9 +62,10 @@ public class LocalImageStorageService implements ImageStorageService {
 
         String safeUsage = usage.toLowerCase(Locale.ROOT);
         String fileName = UUID.randomUUID() + format.extension();
-        Path directory = root.resolve("products")
+        boolean customerAvatar = "avatar".equals(safeUsage);
+        Path directory = (customerAvatar ? root.resolve("customers") : root.resolve("products"))
                 .resolve(Long.toString(merchantId))
-                .resolve(safeUsage)
+                .resolve(customerAvatar ? "avatar" : safeUsage)
                 .normalize();
         Path destination = directory.resolve(fileName).normalize();
 
@@ -103,7 +104,9 @@ public class LocalImageStorageService implements ImageStorageService {
             }
         }
 
-        String relativeUrl = "/uploads/products/" + merchantId + "/" + safeUsage + "/" + fileName;
+        String relativeUrl = customerAvatar
+                ? "/uploads/customers/" + merchantId + "/avatar/" + fileName
+                : "/uploads/products/" + merchantId + "/" + safeUsage + "/" + fileName;
         String url = publicBaseUrl.isBlank() ? relativeUrl : publicBaseUrl + relativeUrl;
         return new ImageStorageService.StoredImage(url, format.contentType(), bytes.length);
     }

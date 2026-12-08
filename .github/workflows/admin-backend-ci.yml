@@ -9,6 +9,7 @@ on:
       - feature/stage0-integration
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
+      - feature/consumer-profile-customer-no
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -18,6 +19,7 @@ on:
       - main
       - feature/stage0-integration
       - feature/stage1-price-center
+      - feature/fix-miniprogram-bottom-nav
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
