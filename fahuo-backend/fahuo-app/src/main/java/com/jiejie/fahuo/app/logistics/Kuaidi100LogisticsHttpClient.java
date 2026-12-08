@@ -58,6 +58,7 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
     );
 
     private final boolean enabled;
+    private final boolean subscriptionEnabled;
     private final String customer;
     private final String key;
     private final String callbackUrl;
@@ -70,6 +71,7 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
     @Autowired
     public Kuaidi100LogisticsHttpClient(
             @Value("${fahuo.logistics.kuaidi100.enabled:false}") boolean enabled,
+            @Value("${fahuo.logistics.kuaidi100.subscription-enabled:false}") boolean subscriptionEnabled,
             @Value("${fahuo.logistics.kuaidi100.customer:}") String customer,
             @Value("${fahuo.logistics.kuaidi100.key:}") String key,
             @Value("${fahuo.logistics.kuaidi100.callback-url:}") String callbackUrl,
@@ -79,6 +81,7 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
             ObjectMapper json
     ) {
         this.enabled = enabled;
+        this.subscriptionEnabled = subscriptionEnabled;
         this.customer = trim(customer);
         this.key = trim(key);
         this.callbackUrl = trim(callbackUrl);
@@ -99,7 +102,7 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
 
     @Override
     public boolean subscriptionEnabled() {
-        return enabled() && isHttpsEndpoint(pollUrl) && isHttpsEndpoint(callbackUrl) && StringUtils.hasText(salt);
+        return subscriptionEnabled && enabled() && isHttpsEndpoint(pollUrl) && isHttpsEndpoint(callbackUrl) && StringUtils.hasText(salt);
     }
 
     @Override
