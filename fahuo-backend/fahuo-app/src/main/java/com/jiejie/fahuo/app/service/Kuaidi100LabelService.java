@@ -2,6 +2,7 @@ package com.jiejie.fahuo.app.service;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jiejie.fahuo.app.logistics.Kuaidi100CredentialCipher;
 import com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient;
 import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient;
 import com.jiejie.fahuo.common.exception.BusinessException;
@@ -34,6 +35,7 @@ public class Kuaidi100LabelService {
     private final AdminOrderService orders;
     private final Kuaidi100AccountService accounts;
     private final Kuaidi100ElectronicWaybillClient client;
+    private final Kuaidi100CredentialCipher cipher;
     private final OperationLogService logs;
     private final ObjectMapper json;
     private final String merchantCode;
@@ -41,13 +43,13 @@ public class Kuaidi100LabelService {
     private final String callbackSalt;
 
     public Kuaidi100LabelService(JdbcTemplate jdbc, PlatformTransactionManager manager, AdminOrderService orders,
-            Kuaidi100AccountService accounts, Kuaidi100ElectronicWaybillClient client, OperationLogService logs,
-            ObjectMapper json,
+            Kuaidi100AccountService accounts, Kuaidi100ElectronicWaybillClient client, Kuaidi100CredentialCipher cipher,
+            OperationLogService logs, ObjectMapper json,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
             @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String labelCallbackUrl,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt) {
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.accounts=accounts;
-        this.client=client;this.logs=logs;this.json=json==null?new ObjectMapper():json;
+        this.client=client;this.cipher=cipher;this.logs=logs;this.json=json==null?new ObjectMapper():json;
         this.merchantCode=merchantCode;this.labelCallbackUrl=trim(labelCallbackUrl);this.callbackSalt=trim(callbackSalt);
     }
 
@@ -80,6 +82,7 @@ public class Kuaidi100LabelService {
             if(prepared.existingWaybillId()!=null)return getWaybill(merchantId,prepared.existingWaybillId());
             Map<String,Object> parameters=orderParameters(prepared,command);
             try {
+                storeEncryptedRequest(merchantId,prepared.labelOrderId(),parameters);
                 Kuaidi100ElectronicWaybillClient.LabelOrderResponse response=client.order(parameters);
                 return persistSuccess(merchantId,actor,prepared,response);
             } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
