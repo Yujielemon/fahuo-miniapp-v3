@@ -209,8 +209,6 @@ public class Kuaidi100AccountService {
                     ||(c.defaultWeight()!=null&&c.defaultWeight().compareTo(BigDecimal.ZERO)<=0)) {
                 bad("KUAIDI100_POLICY_INVALID","快递优先级、账号、付款方式或打印参数无效");
             }
-            if(c.enabled() && Set.of("IMAGE","HTML","CLOUD").contains(c.printType()) && !StringUtils.hasText(c.templateId()))
-                bad("KUAIDI100_TEMPLATE_REQUIRED","图片、HTML或云打印模式必须配置快递100面单模板ID");
             if(c.enabled() && Set.of("CLOUD","ORDERFIRST").contains(c.printType()) && !StringUtils.hasText(c.printerSiid()))
                 bad("KUAIDI100_SIID_REQUIRED","云打印或先下单后打印模式必须配置打印设备SIID");
         }
