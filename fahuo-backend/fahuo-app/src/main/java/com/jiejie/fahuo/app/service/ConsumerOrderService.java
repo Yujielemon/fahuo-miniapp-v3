@@ -11,6 +11,7 @@ import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteItemCommand;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteLine;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteResult;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -46,10 +47,21 @@ public class ConsumerOrderService {
             ConsumerAddressService addresses,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
     ) {
+        this(jdbc, quotes, addresses, new ObjectMapper(), merchantCode);
+    }
+
+    @Autowired
+    public ConsumerOrderService(
+            JdbcTemplate jdbc,
+            ConsumerPriceQuoteService quotes,
+            ConsumerAddressService addresses,
+            ObjectMapper objectMapper,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
+    ) {
         this.jdbc = jdbc;
         this.quotes = quotes;
         this.addresses = addresses;
-        this.objectMapper = new ObjectMapper();
+        this.objectMapper = objectMapper;
         this.merchantCode = merchantCode;
     }
 

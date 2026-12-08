@@ -123,7 +123,6 @@ async function handleLogin(): Promise<void> {
           label-position="top"
           size="large"
           @submit.prevent="handleLogin"
-          @keydown.enter.prevent="handleLogin"
         >
           <el-form-item label="商家编码" prop="merchantCode">
             <el-input

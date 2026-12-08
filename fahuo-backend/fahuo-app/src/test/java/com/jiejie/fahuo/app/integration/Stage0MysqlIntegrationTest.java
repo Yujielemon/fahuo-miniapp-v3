@@ -14,7 +14,9 @@ import com.wechat.pay.java.service.payments.model.TransactionPayer;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import com.jiejie.fahuo.app.wechat.WechatCodeSessionClient;
+import com.jiejie.fahuo.auth.dto.LoginRequest;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
+import com.jiejie.fahuo.auth.service.AuthService;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.product.ProductManagementService;
@@ -2150,6 +2152,75 @@ class Stage0MysqlIntegrationTest {
                 "PRODUCT_DETAIL","FRIEND",productId,otherSkuId,null);
         assertThrows(BusinessException.class,()->service.record(mismatchedSku));
         assertEquals(0,service.analytics(999999L,java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1)).shareCount());
+    }
+
+    @Test
+    void staffRefreshReplayRevokesEntireTokenFamilyAndExpiredLockResetsCount() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(4);
+        AuthBootstrapRunner runner = new AuthBootstrapRunner(jdbc, encoder,
+                "family-test", "令牌家族测试商家", "admin", "Valid-Pass-1234", "管理员");
+        runner.run(new DefaultApplicationArguments(new String[0]));
+
+        JwtTokenService jwt = new JwtTokenService(
+                Base64.getEncoder().encodeToString(new byte[32]), "family-test", 15, 7);
+        AuthService auth = new AuthService(jdbc, encoder, jwt);
+
+        BusinessException missingMerchant = assertThrows(BusinessException.class,
+                () -> auth.login(new LoginRequest("no-such-merchant", "admin", "wrong"), "127.0.0.1", "JUnit"));
+        BusinessException missingUser = assertThrows(BusinessException.class,
+                () -> auth.login(new LoginRequest("family-test", "ghost", "wrong"), "127.0.0.1", "JUnit"));
+        assertEquals(missingMerchant.getMessage(), missingUser.getMessage());
+
+        for (int i = 0; i < 5; i++) {
+            assertThrows(BusinessException.class,
+                    () -> auth.login(new LoginRequest("family-test", "admin", "wrong-pass"), "127.0.0.1", "JUnit"));
+        }
+        assertThrows(BusinessException.class,
+                () -> auth.login(new LoginRequest("family-test", "admin", "Valid-Pass-1234"), "127.0.0.1", "JUnit"));
+
+        // Simulate expired lock window: next wrong password resets failed_login_count to 1 instead of relocking.
+        jdbc.update("UPDATE sys_staff SET locked_until=DATE_SUB(NOW(3), INTERVAL 1 MINUTE) WHERE username='admin'");
+        assertThrows(BusinessException.class,
+                () -> auth.login(new LoginRequest("family-test", "admin", "wrong-pass"), "127.0.0.1", "JUnit"));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT failed_login_count FROM sys_staff WHERE username='admin'", Integer.class));
+        assertNull(jdbc.queryForObject(
+                "SELECT locked_until FROM sys_staff WHERE username='admin'", java.sql.Timestamp.class));
+
+        var first = auth.login(new LoginRequest("family-test", "admin", "Valid-Pass-1234"), "127.0.0.1", "JUnit");
+        var second = auth.refresh(first.refreshToken(), "127.0.0.1", "JUnit");
+
+        // Replaying the already-rotated first refresh token must revoke the entire family including second.
+        assertThrows(BusinessException.class,
+                () -> auth.refresh(first.refreshToken(), "127.0.0.1", "JUnit"));
+        assertThrows(BusinessException.class,
+                () -> auth.refresh(second.refreshToken(), "127.0.0.1", "JUnit"));
+    }
+
+    @Test
+    void consumerRefreshReplayRevokesEntireTokenFamily() {
+        JdbcTemplate jdbc = freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('c-family','消费者家族测试')");
+
+        JwtTokenService jwt = new JwtTokenService(
+                Base64.getEncoder().encodeToString(new byte[32]), "c-family", 15, 7);
+        WechatCodeSessionClient wechat = code -> new WechatCodeSessionClient.WechatCodeSession(
+                "openid-family-1", "secret-session-key", null);
+        WechatConsumerAuthService auth = new WechatConsumerAuthService(jdbc, jwt, wechat, "c-family");
+
+        var first = auth.login("code-family-1", "127.0.0.1", "JUnit");
+        var second = auth.refresh(first.refreshToken(), "127.0.0.1", "JUnit");
+
+        assertThrows(BusinessException.class,
+                () -> auth.refresh(first.refreshToken(), "127.0.0.1", "JUnit"));
+        assertThrows(BusinessException.class,
+                () -> auth.refresh(second.refreshToken(), "127.0.0.1", "JUnit"));
     }
 
 }

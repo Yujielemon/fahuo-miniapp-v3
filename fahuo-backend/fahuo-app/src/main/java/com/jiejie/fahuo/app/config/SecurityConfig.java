@@ -3,6 +3,7 @@ package com.jiejie.fahuo.app.config;
 import com.jiejie.fahuo.auth.security.JwtAuthenticationFilter;
 import com.jiejie.fahuo.app.security.ApiAccessDeniedHandler;
 import com.jiejie.fahuo.app.security.ApiAuthenticationEntryPoint;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -44,37 +45,44 @@ public class SecurityConfig {
             HttpSecurity http,
             JwtAuthenticationFilter jwtFilter,
             ApiAuthenticationEntryPoint entryPoint,
-            ApiAccessDeniedHandler deniedHandler
+            ApiAccessDeniedHandler deniedHandler,
+            @Value("${fahuo.docs.enabled:false}") boolean docsEnabled
     ) throws Exception {
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers(
-                                "/api/v1/system/health",
-                                "/actuator/health",
-                                "/api/v1/auth/login",
-                                "/api/v1/auth/refresh",
-                                "/api/v1/auth/wechat/login",
-                                "/api/v1/auth/wechat/refresh",
-                                "/api/v1/share-events",
-                                "/api/v1/payments/wechat/notify",
-                                "/api/v1/payments/wechat/refund-notify",
+                .authorizeHttpRequests(authorize -> {
+                    authorize.requestMatchers(
+                            "/api/v1/system/health",
+                            "/actuator/health",
+                            "/api/v1/auth/login",
+                            "/api/v1/auth/refresh",
+                            "/api/v1/auth/wechat/login",
+                            "/api/v1/auth/wechat/refresh",
+                            "/api/v1/share-events",
+                            "/api/v1/payments/wechat/notify",
+                            "/api/v1/payments/wechat/refund-notify"
+                    ).permitAll();
+                    if (docsEnabled) {
+                        authorize.requestMatchers(
                                 "/swagger-ui.html",
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**"
-                        ).permitAll()
-                        .requestMatchers("/api/v1/auth/me", "/api/v1/auth/logout")
-                        .hasAuthority("ROLE_STAFF")
-                        .requestMatchers("/api/v1/auth/wechat/logout", "/api/v1/consumer/**")
-                        .hasAuthority("ROLE_CONSUMER")
-                        .requestMatchers("/api/v1/admin/**", "/api/v1/system/**")
-                        .hasAuthority("ROLE_STAFF")
-                        // 消费者浏览商品及实时价格试算不要求登录；个人数据和交易写接口仍需认证。
-                        .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/skus/**").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/pricing/quote").permitAll()
-                        .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .anyRequest().authenticated())
+                        ).permitAll();
+                    }
+                    authorize
+                            .requestMatchers("/api/v1/auth/me", "/api/v1/auth/logout")
+                            .hasAuthority("ROLE_STAFF")
+                            .requestMatchers("/api/v1/auth/wechat/logout", "/api/v1/consumer/**")
+                            .hasAuthority("ROLE_CONSUMER")
+                            .requestMatchers("/api/v1/admin/**", "/api/v1/system/**")
+                            .hasAuthority("ROLE_STAFF")
+                            // 消费者浏览商品及实时价格试算不要求登录；个人数据和交易写接口仍需认证。
+                            .requestMatchers(HttpMethod.GET, "/api/v1/products/**", "/api/v1/skus/**").permitAll()
+                            .requestMatchers(HttpMethod.POST, "/api/v1/pricing/quote").permitAll()
+                            .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                            .anyRequest().authenticated();
+                })
                 .exceptionHandling(ex -> ex
                         .authenticationEntryPoint(entryPoint)
                         .accessDeniedHandler(deniedHandler))

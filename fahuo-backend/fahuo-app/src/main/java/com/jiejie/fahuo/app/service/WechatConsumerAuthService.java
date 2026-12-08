@@ -6,12 +6,17 @@ import com.jiejie.fahuo.auth.dto.ConsumerProfile;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
 import com.jiejie.fahuo.common.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -30,6 +35,7 @@ public class WechatConsumerAuthService {
     private final JwtTokenService jwtTokens;
     private final WechatCodeSessionClient wechat;
     private final String merchantCode;
+    private final TransactionTemplate tx;
 
     public WechatConsumerAuthService(
             JdbcTemplate jdbc,
@@ -37,10 +43,27 @@ public class WechatConsumerAuthService {
             WechatCodeSessionClient wechat,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
     ) {
+        this(jdbc, jwtTokens, wechat, merchantCode, fallbackTxManager(jdbc));
+    }
+
+    @Autowired
+    public WechatConsumerAuthService(
+            JdbcTemplate jdbc,
+            JwtTokenService jwtTokens,
+            WechatCodeSessionClient wechat,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
+            PlatformTransactionManager transactionManager
+    ) {
         this.jdbc = jdbc;
         this.jwtTokens = jwtTokens;
         this.wechat = wechat;
         this.merchantCode = merchantCode;
+        this.tx = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
+
+    private static PlatformTransactionManager fallbackTxManager(JdbcTemplate jdbc) {
+        DataSource dataSource = jdbc == null ? null : jdbc.getDataSource();
+        return dataSource == null ? null : new DataSourceTransactionManager(dataSource);
     }
 
     // Exchange the one-time code before touching the database so the remote
@@ -90,12 +113,21 @@ public class WechatConsumerAuthService {
         return createTokenPair(refreshed, UUID.randomUUID().toString(), ipAddress, userAgent);
     }
 
-    @Transactional
     public ConsumerAuthTokenResponse refresh(String rawToken, String ipAddress, String userAgent) {
         if (!StringUtils.hasText(rawToken)) {
             throw BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期");
         }
 
+        RefreshOutcome outcome = tx != null
+                ? tx.execute(status -> doRefresh(rawToken, ipAddress, userAgent))
+                : doRefresh(rawToken, ipAddress, userAgent);
+        if (outcome.error() != null) {
+            throw outcome.error();
+        }
+        return outcome.response();
+    }
+
+    private RefreshOutcome doRefresh(String rawToken, String ipAddress, String userAgent) {
         List<RefreshRecord> records = jdbc.query("""
                 SELECT id, customer_id, merchant_id, family_id, expires_at, revoked_at, auth_version
                 FROM customer_refresh_token
@@ -108,25 +140,33 @@ public class WechatConsumerAuthService {
                 rs.getString("family_id"),
                 rs.getTimestamp("expires_at").toLocalDateTime(),
                 rs.getTimestamp("revoked_at") == null
-                        ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),rs.getLong("auth_version")
+                        ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),
+                rs.getLong("auth_version")
         ), sha256(rawToken));
 
         if (records.isEmpty()) {
-            throw BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期");
+            return RefreshOutcome.fail(BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期"));
         }
 
         RefreshRecord old = records.get(0);
-        if (old.revokedAt() != null || !old.expiresAt().isAfter(LocalDateTime.now())) {
-            throw BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期");
+        if (old.revokedAt() != null) {
+            jdbc.update("""
+                    UPDATE customer_refresh_token SET revoked_at=NOW(3)
+                    WHERE family_id=? AND revoked_at IS NULL
+                    """, old.familyId());
+            return RefreshOutcome.fail(BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期"));
+        }
+        if (!old.expiresAt().isAfter(LocalDateTime.now())) {
+            return RefreshOutcome.fail(BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期"));
         }
 
         CustomerAccount customer = findActiveCustomer(old.merchantId(), old.customerId());
-        if (customer == null || customer.authVersion()!=old.authVersion()) {
+        if (customer == null || customer.authVersion() != old.authVersion()) {
             jdbc.update("""
                     UPDATE customer_refresh_token SET revoked_at=NOW(3)
                     WHERE id=? AND revoked_at IS NULL
                     """, old.id());
-            throw BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用");
+            return RefreshOutcome.fail(BusinessException.unauthorized("CUSTOMER_ACCOUNT_DISABLED", "客户账户不可用"));
         }
 
         String nextRefreshToken = generateRefreshToken();
@@ -137,11 +177,11 @@ public class WechatConsumerAuthService {
                 WHERE id=? AND revoked_at IS NULL
                 """, nextHash, old.id());
         if (revoked != 1) {
-            throw BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌已被使用");
+            return RefreshOutcome.fail(BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌已被使用"));
         }
 
         insertRefreshToken(customer, nextHash, old.familyId(), ipAddress, userAgent);
-        return tokenResponse(customer, nextRefreshToken);
+        return RefreshOutcome.ok(tokenResponse(customer, nextRefreshToken));
     }
 
     @Transactional
@@ -289,6 +329,16 @@ public class WechatConsumerAuthService {
     private String safeUserAgent(String value) {
         if (!StringUtils.hasText(value)) return null;
         return value.length() > 512 ? value.substring(0, 512) : value;
+    }
+
+    private record RefreshOutcome(ConsumerAuthTokenResponse response, BusinessException error) {
+        static RefreshOutcome ok(ConsumerAuthTokenResponse response) {
+            return new RefreshOutcome(response, null);
+        }
+
+        static RefreshOutcome fail(BusinessException error) {
+            return new RefreshOutcome(null, error);
+        }
     }
 
     private record CustomerAccount(

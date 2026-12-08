@@ -19,6 +19,11 @@ import {
 const auth = useAuthStore()
 const canReadPrice = computed(() => auth.hasPermission('PRICE_READ'))
 const canAdjustPrice = computed(() => auth.hasPermission('PRICE_ADJUST') && auth.hasPermission('PRICE_READ'))
+const canCreateProduct = computed(() => auth.hasPermission('PRODUCT_CREATE'))
+const canUpdateProduct = computed(() => auth.hasPermission('PRODUCT_UPDATE'))
+const canPublishProduct = computed(() => auth.hasPermission('PRODUCT_PUBLISH'))
+const canManageSku = computed(() => auth.hasPermission('PRODUCT_SKU_MANAGE'))
+const canManageCategory = computed(() => auth.hasPermission('PRODUCT_CATEGORY_MANAGE'))
 
 const loading = ref(false)
 const rows = ref<ProductListItem[]>([])
@@ -211,6 +216,7 @@ async function saveProduct(): Promise<void> {
   }
 
   const imageUrls = detailImageUrls.value
+  const wasEditing = Boolean(editingProductId.value)
 
   productSaving.value = true
   try {
@@ -226,6 +232,8 @@ async function saveProduct(): Promise<void> {
       await productApi.update(productId, payload)
     } else {
       productId = await productApi.create(payload)
+      // 防止后续价格或图片保存失败后，重试再次创建导致款式编号冲突
+      editingProductId.value = productId
     }
 
     if (canAdjustPrice.value) {
@@ -240,7 +248,7 @@ async function saveProduct(): Promise<void> {
       }))
     )
 
-    ElMessage.success(editingProductId.value ? '商品资料已更新' : '商品已创建')
+    ElMessage.success(wasEditing ? '商品资料已更新' : '商品已创建')
     productDialogVisible.value = false
     await Promise.all([loadProducts(), loadCategories()])
   } catch (error) {
@@ -414,8 +422,8 @@ onMounted(async () => {
         <p>维护商品款式、规格编号、商品图片及上下架状态</p>
       </div>
       <div class="heading-actions">
-        <el-button @click="openCategoryManager">分类管理</el-button>
-        <el-button type="primary" @click="openCreateProduct">新增商品</el-button>
+        <el-button v-if="canManageCategory" @click="openCategoryManager">分类管理</el-button>
+        <el-button v-if="canCreateProduct" type="primary" @click="openCreateProduct">新增商品</el-button>
       </div>
     </div>
 
@@ -498,11 +506,17 @@ onMounted(async () => {
         <el-table-column label="更新时间" width="160">
           <template #default="{ row }">{{ formatDate(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" fixed="right" width="250">
+        <el-table-column
+          v-if="canUpdateProduct || canManageSku || canPublishProduct"
+          label="操作"
+          fixed="right"
+          width="250"
+        >
           <template #default="{ row }">
-            <el-button link type="primary" @click="openEditProduct(row)">编辑</el-button>
-            <el-button link type="primary" @click="openSkuManager(row)">规格管理</el-button>
+            <el-button v-if="canUpdateProduct" link type="primary" @click="openEditProduct(row)">编辑</el-button>
+            <el-button v-if="canManageSku" link type="primary" @click="openSkuManager(row)">规格管理</el-button>
             <el-button
+              v-if="canPublishProduct"
               link
               :type="row.status === 1 ? 'warning' : 'success'"
               @click="togglePublish(row)"
@@ -630,7 +644,7 @@ onMounted(async () => {
           <strong>商品规格</strong>
           <p>规格编号需在当前商家范围内唯一</p>
         </div>
-        <el-button type="primary" @click="openCreateSku">新增规格</el-button>
+        <el-button v-if="canManageSku" type="primary" @click="openCreateSku">新增规格</el-button>
       </div>
       <el-table v-loading="skuLoading" :data="skuRows" row-key="id">
         <el-table-column prop="skuCode" label="规格编号" min-width="150" />
@@ -646,7 +660,7 @@ onMounted(async () => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column v-if="canManageSku" label="操作" width="90" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEditSku(row)">编辑</el-button>
           </template>

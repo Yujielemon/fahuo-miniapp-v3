@@ -3,9 +3,12 @@ name: Consumer Mini Program and Backend CI
 on:
   push:
     branches:
+      - main
       - feature/consumer-miniapp-foundation
       - feature/stage0-integration
       - feature/stage1-price-center
+      - feature/fix-miniprogram-bottom-nav
+      - feature/stage-a-stabilization
   pull_request:
     branches:
       - main

@@ -34,16 +34,16 @@ public class ProductManagementService {
         args.add(merchantId);
 
         if (!keyword.isEmpty()) {
-            String like = "%" + keyword + "%";
+            String like = "%" + escapeLike(keyword) + "%";
             where.append("""
                      AND (
-                       p.product_name LIKE ?
-                       OR p.style_code LIKE ?
+                       p.product_name LIKE ? ESCAPE '\\\\'
+                       OR p.style_code LIKE ? ESCAPE '\\\\'
                        OR EXISTS (
                          SELECT 1 FROM product_sku s
                          WHERE s.merchant_id=p.merchant_id
                            AND s.product_id=p.id
-                           AND s.sku_code LIKE ?
+                           AND s.sku_code LIKE ? ESCAPE '\\\\'
                        )
                      )
                     """);
@@ -229,7 +229,12 @@ public class ProductManagementService {
 
     @Transactional
     public void setProductStatus(long merchantId, long productId, boolean published) {
-        ensureProduct(merchantId, productId);
+        Integer locked = jdbc.query("""
+                SELECT status FROM product WHERE merchant_id=? AND id=? AND deleted=0 FOR UPDATE
+                """, rs -> rs.next() ? rs.getInt(1) : null, merchantId, productId);
+        if (locked == null) {
+            throw BusinessException.notFound("PRODUCT_NOT_FOUND", "商品不存在");
+        }
         if (published) {
             Integer skuCount = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM product_sku
@@ -513,12 +518,11 @@ public class ProductManagementService {
         }
     }
 
-    private boolean skuBelongsToProduct(long merchantId, long productId, long skuId) {
-        Integer count = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM product_sku
-                WHERE merchant_id=? AND product_id=? AND id=?
-                """, Integer.class, merchantId, productId, skuId);
-        return count != null && count > 0;
+    private static String escapeLike(String value) {
+        return value
+                .replace("\\", "\\\\")
+                .replace("%", "\\%")
+                .replace("_", "\\_");
     }
 
     private void validateSpecificationJson(String json) {

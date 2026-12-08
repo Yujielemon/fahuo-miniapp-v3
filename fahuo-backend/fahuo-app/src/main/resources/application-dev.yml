@@ -1,3 +1,13 @@
+springdoc:
+  swagger-ui:
+    enabled: ${FAHUO_DOCS_ENABLED:true}
+  api-docs:
+    enabled: ${FAHUO_DOCS_ENABLED:true}
+
+fahuo:
+  docs:
+    enabled: ${FAHUO_DOCS_ENABLED:true}
+
 logging:
   level:
     com.jiejie.fahuo: DEBUG

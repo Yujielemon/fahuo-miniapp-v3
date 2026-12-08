@@ -51,20 +51,25 @@ function isAuthEndpoint(url?: string): boolean {
 function redirectToLogin(): void {
   clearAuthTokens()
 
-  if (
-    typeof window !== 'undefined' &&
-    window.location.pathname !== '/login'
-  ) {
-    window.location.replace('/login')
+  if (typeof window === 'undefined') return
+
+  const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '')
+  const loginPath = `${base}/login`
+  if (window.location.pathname !== loginPath) {
+    window.location.replace(loginPath)
   }
 }
 
-// 请求自动携带 Access Token
+// 请求自动携带 Access Token；FormData 上传时交由浏览器自动生成 boundary
 http.interceptors.request.use((config) => {
   const token = getAccessToken()
 
   if (token) {
     config.headers.set('Authorization', `Bearer ${token}`)
+  }
+
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData) {
+    config.headers.delete('Content-Type')
   }
 
   return config

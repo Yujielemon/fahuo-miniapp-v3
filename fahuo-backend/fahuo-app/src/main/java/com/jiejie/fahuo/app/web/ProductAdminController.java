@@ -280,8 +280,8 @@ public class ProductAdminController {
             @NotBlank @Size(max = 64) String styleCode,
             Long categoryId,
             @Size(max = 255) String subtitle,
-            String description,
-            String detailContent,
+            @Size(max = 20000) String description,
+            @Size(max = 200000) String detailContent,
             @Size(max = 512) String coverImageUrl,
             @Min(0) Integer sortOrder
     ) {

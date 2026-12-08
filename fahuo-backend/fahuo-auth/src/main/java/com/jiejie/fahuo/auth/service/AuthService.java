@@ -5,13 +5,17 @@ import com.jiejie.fahuo.auth.dto.LoginRequest;
 import com.jiejie.fahuo.auth.dto.UserProfile;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.EmptyResultDataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
+import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -29,11 +33,28 @@ public class AuthService {
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenService jwtTokenService;
+    private final TransactionTemplate tx;
 
     public AuthService(JdbcTemplate jdbc, PasswordEncoder passwordEncoder, JwtTokenService jwtTokenService) {
+        this(jdbc, passwordEncoder, jwtTokenService, fallbackTxManager(jdbc));
+    }
+
+    @Autowired
+    public AuthService(
+            JdbcTemplate jdbc,
+            PasswordEncoder passwordEncoder,
+            JwtTokenService jwtTokenService,
+            PlatformTransactionManager transactionManager
+    ) {
         this.jdbc = jdbc;
         this.passwordEncoder = passwordEncoder;
         this.jwtTokenService = jwtTokenService;
+        this.tx = transactionManager == null ? null : new TransactionTemplate(transactionManager);
+    }
+
+    private static PlatformTransactionManager fallbackTxManager(JdbcTemplate jdbc) {
+        DataSource dataSource = jdbc == null ? null : jdbc.getDataSource();
+        return dataSource == null ? null : new DataSourceTransactionManager(dataSource);
     }
 
     public AuthTokenResponse login(LoginRequest request, String ipAddress, String userAgent) {
@@ -46,7 +67,7 @@ public class AuthService {
         StaffAccount staff = findStaff(merchantId, request.username());
         if (staff == null) {
             recordLogin(merchantId, null, request.username(), false, "INVALID_CREDENTIALS", ipAddress, userAgent);
-            throw BusinessException.unauthorized("AUTH_INVALID_CREDENTIALS", "账号或密码错误");
+            throw BusinessException.unauthorized("AUTH_INVALID_CREDENTIALS", "商家编码、账号或密码错误");
         }
 
         if (staff.lockedUntil() != null && staff.lockedUntil().isAfter(LocalDateTime.now())) {
@@ -60,15 +81,19 @@ public class AuthService {
         if (!passwordEncoder.matches(request.password(), staff.passwordHash())) {
             jdbc.update("""
                     UPDATE sys_staff
-                    SET locked_until = CASE
-                        WHEN failed_login_count >= 4 THEN DATE_ADD(NOW(3), INTERVAL 15 MINUTE)
-                        ELSE locked_until
+                    SET failed_login_count = CASE
+                        WHEN locked_until IS NOT NULL AND locked_until <= NOW(3) THEN 1
+                        ELSE failed_login_count + 1
                     END,
-                    failed_login_count = failed_login_count + 1
+                    locked_until = CASE
+                        WHEN locked_until IS NOT NULL AND locked_until <= NOW(3) THEN NULL
+                        WHEN failed_login_count >= 5 THEN DATE_ADD(NOW(3), INTERVAL 15 MINUTE)
+                        ELSE locked_until
+                    END
                     WHERE id = ?
                     """, staff.id());
             recordLogin(merchantId, staff.id(), request.username(), false, "INVALID_CREDENTIALS", ipAddress, userAgent);
-            throw BusinessException.unauthorized("AUTH_INVALID_CREDENTIALS", "账号或密码错误");
+            throw BusinessException.unauthorized("AUTH_INVALID_CREDENTIALS", "商家编码、账号或密码错误");
         }
 
         jdbc.update("""
@@ -81,33 +106,50 @@ public class AuthService {
         return createTokenPair(buildPrincipal(staff), UUID.randomUUID().toString(), ipAddress, userAgent);
     }
 
-    @Transactional
     public AuthTokenResponse refresh(String rawToken, String ipAddress, String userAgent) {
         if (!StringUtils.hasText(rawToken)) {
             throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期");
         }
 
+        RefreshOutcome outcome = tx != null
+                ? tx.execute(status -> doRefresh(rawToken, ipAddress, userAgent))
+                : doRefresh(rawToken, ipAddress, userAgent);
+        if (outcome.error() != null) {
+            throw outcome.error();
+        }
+        return outcome.response();
+    }
+
+    private RefreshOutcome doRefresh(String rawToken, String ipAddress, String userAgent) {
         List<RefreshRecord> records = jdbc.query("""
                 SELECT id, staff_id, merchant_id, family_id, expires_at, revoked_at, auth_version
                 FROM sys_refresh_token WHERE token_hash = ?
+                FOR UPDATE
                 """, (rs, rowNum) -> new RefreshRecord(
                 rs.getLong("id"), rs.getLong("staff_id"), rs.getLong("merchant_id"),
                 rs.getString("family_id"), rs.getTimestamp("expires_at").toLocalDateTime(),
-                rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),rs.getLong("auth_version")
+                rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),
+                rs.getLong("auth_version")
         ), sha256(rawToken));
 
         if (records.isEmpty()) {
-            throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期");
+            return RefreshOutcome.fail(BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期"));
         }
         RefreshRecord old = records.get(0);
-        if (old.revokedAt() != null || old.expiresAt().isBefore(LocalDateTime.now())) {
-            throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期");
+        if (old.revokedAt() != null) {
+            jdbc.update("UPDATE sys_refresh_token SET revoked_at = NOW(3) WHERE family_id = ? AND revoked_at IS NULL",
+                    old.familyId());
+            return RefreshOutcome.fail(BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期"));
+        }
+        if (old.expiresAt().isBefore(LocalDateTime.now())) {
+            return RefreshOutcome.fail(BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期"));
         }
 
         StaffAccount staff = findStaffById(old.merchantId(), old.staffId());
-        if (staff == null || staff.status() != 1 || staff.authVersion()!=old.authVersion()) {
-            jdbc.update("UPDATE sys_refresh_token SET revoked_at = NOW(3) WHERE id = ? AND revoked_at IS NULL", old.id());
-            throw BusinessException.unauthorized("AUTH_ACCOUNT_DISABLED", "账号不可用");
+        if (staff == null || staff.status() != 1 || staff.authVersion() != old.authVersion()) {
+            jdbc.update("UPDATE sys_refresh_token SET revoked_at = NOW(3) WHERE id = ? AND revoked_at IS NULL",
+                    old.id());
+            return RefreshOutcome.fail(BusinessException.unauthorized("AUTH_ACCOUNT_DISABLED", "账号不可用"));
         }
 
         String newRawToken = generateRefreshToken();
@@ -118,7 +160,7 @@ public class AuthService {
                 WHERE id = ? AND revoked_at IS NULL
                 """, newHash, old.id());
         if (updated != 1) {
-            throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌已被使用");
+            return RefreshOutcome.fail(BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌已被使用"));
         }
 
         StaffPrincipal principal = buildPrincipal(staff);
@@ -129,10 +171,10 @@ public class AuthService {
                     (staff_id, merchant_id, token_hash, family_id, expires_at, ip_address, user_agent, auth_version, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
                 """, staff.id(), staff.merchantId(), newHash, old.familyId(),
-                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent),staff.authVersion());
+                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent), staff.authVersion());
 
-        return new AuthTokenResponse("Bearer", accessToken, jwtTokenService.accessTokenTtlSeconds(),
-                newRawToken, jwtTokenService.refreshTokenTtlSeconds(), toProfile(principal));
+        return RefreshOutcome.ok(new AuthTokenResponse("Bearer", accessToken, jwtTokenService.accessTokenTtlSeconds(),
+                newRawToken, jwtTokenService.refreshTokenTtlSeconds(), toProfile(principal)));
     }
 
     public void logout(String rawToken, long staffId) {
@@ -253,6 +295,16 @@ public class AuthService {
     private String safeUserAgent(String value) {
         if (!StringUtils.hasText(value)) return null;
         return value.length() > 512 ? value.substring(0, 512) : value;
+    }
+
+    private record RefreshOutcome(AuthTokenResponse response, BusinessException error) {
+        static RefreshOutcome ok(AuthTokenResponse response) {
+            return new RefreshOutcome(response, null);
+        }
+
+        static RefreshOutcome fail(BusinessException error) {
+            return new RefreshOutcome(null, error);
+        }
     }
 
     private record StaffAccount(long id, long merchantId, String username, String passwordHash,

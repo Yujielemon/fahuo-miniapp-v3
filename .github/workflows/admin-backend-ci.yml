@@ -9,6 +9,7 @@ on:
       - feature/stage0-integration
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
+      - feature/stage-a-stabilization
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"

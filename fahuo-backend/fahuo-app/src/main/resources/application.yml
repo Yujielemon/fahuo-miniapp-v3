@@ -53,11 +53,15 @@ management:
 
 springdoc:
   swagger-ui:
+    enabled: ${FAHUO_DOCS_ENABLED:false}
     path: /swagger-ui.html
   api-docs:
+    enabled: ${FAHUO_DOCS_ENABLED:false}
     path: /v3/api-docs
 
 fahuo:
+  docs:
+    enabled: ${FAHUO_DOCS_ENABLED:false}
   storage:
     provider: ${FAHUO_STORAGE_PROVIDER:local}
     local-root: ${FAHUO_UPLOAD_ROOT:/var/lib/fahuo/uploads}

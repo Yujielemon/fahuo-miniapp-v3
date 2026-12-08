@@ -103,7 +103,7 @@ function removeImage(index: number): void {
     />
 
     <div class="image-grid">
-      <div v-for="(url, index) in urls" :key="url" class="image-item">
+      <div v-for="(url, index) in urls" :key="`${index}-${url}`" class="image-item">
         <el-image
           :src="url"
           fit="cover"
