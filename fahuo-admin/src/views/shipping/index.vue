@@ -72,8 +72,8 @@ async function createKuaidi100Label(){
   busy.value=true
   try{
     let weight:number|null=null
-    if(['JT','jtexpress'].includes(carrier.value)){
-      const result=await ElMessageBox.prompt('请输入包裹重量，单位KG，最多3位小数。','极兔电子面单重量',{inputValidator:v=>!!v&&Number(v)>0&&Number(v)<=1000||'请输入大于0且不超过1000KG的重量'})
+    if(['JT','jtexpress','JD','jd','jingdongkuaiyun'].includes(carrier.value)){
+      const result=await ElMessageBox.prompt('请输入包裹重量，单位KG，最多3位小数。','京东/极兔电子面单重量',{inputValidator:v=>!!v&&Number(v)>0&&Number(v)<=1000||'请输入大于0且不超过1000KG的重量'})
       weight=Number(result.value)
     }
     const payload={orderNo,carrierCode:carrier.value||null,requestKey:crypto.randomUUID(),weight,cargo:'服装',remark:null}
