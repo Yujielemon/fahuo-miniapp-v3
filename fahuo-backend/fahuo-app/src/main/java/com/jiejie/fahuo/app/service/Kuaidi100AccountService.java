@@ -251,6 +251,8 @@ public class Kuaidi100AccountService {
                         """,r->r.next()?r.getLong(1):null,merchantId,c.accountId(),warehouseId,c.carrierCode());
                 if(valid==null) bad("KUAIDI100_POLICY_ACCOUNT_INVALID","策略绑定的账号不存在、已停用或与仓库/快递公司不匹配");
                 requireCarrier(c.carrierCode());
+                if(!supportsLabelTemplate(c.carrierCode())&&!"NON".equals(c.printType()))
+                    bad("KUAIDI100_PROVIDER_PRINT_ONLY","该快递公司由网点打印且不返回面单模板，打印模式只能设置为NON");
             }
             jdbc.update("DELETE FROM warehouse_logistics_policy WHERE merchant_id=? AND warehouse_id=?",merchantId,warehouseId);
             for(PolicyCommand c:commands) {
