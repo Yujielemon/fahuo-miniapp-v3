@@ -268,6 +268,10 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         String normalized=carrierCode.trim().toLowerCase(Locale.ROOT);
         String mapped=TO_KUAIDI100_COM.get(normalized.toUpperCase(Locale.ROOT));
         if(mapped==null)mapped=TO_KUAIDI100_COM.get(normalized);
+        // Kuaidi100 carrier codes are canonical lower-case identifiers. The enabled
+        // database dictionary validates the code; pass-through keeps new carriers usable
+        // without another Java mapping release.
+        if(mapped==null&&normalized.matches("[a-z0-9]{2,24}"))return normalized;
         if(mapped==null)throw new IllegalArgumentException("暂不支持该快递公司: " + carrierCode);
         return mapped;
     }
@@ -280,6 +284,7 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         String legacy=FROM_KUAIDI100_COM.get(normalized);
         if(legacy!=null)return legacy;
         if(TO_KUAIDI100_COM.containsValue(normalized))return normalized;
+        if(normalized.matches("[a-z0-9]{2,24}"))return normalized;
         throw new IllegalArgumentException("未知快递100公司编码: " + com);
     }
 
