@@ -234,6 +234,9 @@ public class Kuaidi100LabelService {
             bad("KUAIDI100_TEMPLATE_REQUIRED","当前网点账号必须配置快递100面单模板ID");
         if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())&&!StringUtils.hasText(policy.printerSiid()))
             bad("KUAIDI100_SIID_REQUIRED","云打印或先下单后打印模式必须配置打印设备SIID");
+        if(Set.of("CLOUD","ORDERFIRST").contains(policy.printType())
+                &&(!StringUtils.hasText(labelCallbackUrl)||!isHttps(labelCallbackUrl)||!StringUtils.hasText(callbackSalt)))
+            bad("KUAIDI100_PRINT_CALLBACK_REQUIRED","云打印/先下单后打印必须配置HTTPS打印状态回调地址和回调Salt");
         put(p,"tempId",policy.templateId());put(p,"childTempId",policy.childTemplateId());
         put(p,"backTempId",policy.backTemplateId());put(p,"siid",policy.printerSiid());
         p.put("needChild","0");p.put("needBack","0");
