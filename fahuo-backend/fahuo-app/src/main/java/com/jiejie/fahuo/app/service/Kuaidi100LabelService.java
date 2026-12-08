@@ -379,6 +379,123 @@ public class Kuaidi100LabelService {
         return getWaybill(merchantId,waybillId);
     }
 
+    private void storeEncryptedRequest(long merchantId,long labelOrderId,Map<String,Object> parameters) {
+        String encrypted=cipher.encrypt(writeJson(parameters));
+        int changed=jdbc.update("""
+                UPDATE logistics_label_order SET request_payload_ciphertext=?
+                WHERE merchant_id=? AND id=? AND status='PENDING'
+                """,encrypted,merchantId,labelOrderId);
+        if(changed!=1)bad("KUAIDI100_REQUEST_STATE","电子面单请求状态已变化，请刷新后重试");
+    }
+
+    public List<LabelOrderSummary> labelOrders(long merchantId,String orderNo) {
+        if(orderNo==null||!orderNo.matches("[A-Za-z0-9._:-]{1,32}"))
+            throw BusinessException.badRequest("KUAIDI100_ORDER_NO_INVALID","订单编号无效");
+        return jdbc.query("""
+                SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,l.created_at
+                FROM logistics_label_order l
+                JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                WHERE l.merchant_id=? AND o.order_no=?
+                ORDER BY l.id DESC LIMIT 10
+                """,(r,n)->new LabelOrderSummary(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
+                r.getString(5),r.getString(6),r.getString(7),r.getObject(8,LocalDateTime.class)),merchantId,orderNo);
+    }
+
+    /**
+     * Replays the exact encrypted request with the same orderId/reorder=false.
+     * Kuaidi100 guarantees duplicate-order retrieval only inside its 48-hour idempotency window.
+     */
+    public LabelView reconcile(long merchantId,long actor,long labelOrderId) {
+        if(!client.enabled())bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用");
+        ReconcileContext context=tx.execute(status -> {
+            ReconcileContext row=jdbc.query("""
+                    SELECT l.id,l.task_id,l.order_id,o.order_no,t.warehouse_id,t.status,l.carrier_code,
+                           l.account_id,l.status,l.request_payload_ciphertext,l.label_url,l.tracking_no,
+                           l.created_at
+                    FROM logistics_label_order l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    """,r->r.next()?new ReconcileContext(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
+                    r.getLong(5),r.getString(6),r.getString(7),r.getLong(8),r.getString(9),r.getString(10),
+                    r.getString(11),r.getString(12),r.getObject(13,LocalDateTime.class)):null,
+                    merchantId,labelOrderId);
+            if(row==null)throw BusinessException.notFound("KUAIDI100_LABEL_ORDER_NOT_FOUND","电子面单申请记录不存在");
+            if(!Set.of("PENDING","UNKNOWN","SUCCESS").contains(row.status()))
+                bad("KUAIDI100_RECONCILE_STATE","只有处理中、结果未知或面单链接待生成的记录允许核对");
+            if(row.createdAt()==null||row.createdAt().isBefore(LocalDateTime.now().minusHours(48)))
+                bad("KUAIDI100_RECONCILE_EXPIRED","该申请已超过快递10048小时幂等核对窗口，请到快递100后台人工核实");
+            if(!"PACKED".equals(row.taskStatus()))
+                bad("KUAIDI100_RECONCILE_TASK_STATE","仅未发货的已打包任务允许核对电子面单");
+            if(!StringUtils.hasText(row.requestPayloadCiphertext()))
+                bad("KUAIDI100_RECONCILE_PAYLOAD_MISSING","缺少加密原始请求，无法安全核对，请到快递100后台人工核实");
+            Long active=jdbc.query("""
+                    SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,row.taskId());
+            if(active!=null) {
+                String provider=jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                        r->r.next()?r.getString(1):null,merchantId,active);
+                if(!"KUAIDI100".equals(provider))bad("KUAIDI100_RECONCILE_ACTIVE_WAYBILL","任务已有其他平台运单，禁止覆盖");
+                if("SUCCESS".equals(row.status())&&StringUtils.hasText(row.labelUrl()))return row.withWaybillId(active);
+                if("SUCCESS".equals(row.status()))return row.withWaybillId(active);
+                bad("KUAIDI100_RECONCILE_ACTIVE_WAYBILL","已有快递100运单，请刷新运单列表，不要再次申请");
+            }
+            return row;
+        });
+        if(context.waybillId()!=null) {
+            if("SUCCESS".equals(context.status())&&!StringUtils.hasText(context.labelUrl())) {
+                // A successful order can return its label link asynchronously. Re-fetching the same orderId is safe.
+            } else return getWaybill(merchantId,context.waybillId());
+        }
+
+        final Map<String,Object> parameters;
+        try {
+            parameters=json.readValue(cipher.decrypt(context.requestPayloadCiphertext()),
+                    new TypeReference<Map<String,Object>>(){});
+        } catch(Exception ex) {
+            throw BusinessException.conflict("KUAIDI100_RECONCILE_DECRYPT_FAILED","原始电子面单请求无法解密，请检查服务器加密密钥");
+        }
+        try {
+            Kuaidi100ElectronicWaybillClient.LabelOrderResponse response=client.order(parameters);
+            if("SUCCESS".equals(context.status())) {
+                if(!Objects.equals(context.trackingNo(),response.trackingNo()))
+                    bad("KUAIDI100_RECONCILE_TRACKING_MISMATCH","快递100返回单号与原单号不一致，已停止自动更新");
+                tx.executeWithoutResult(status -> {
+                    jdbc.update("""
+                            UPDATE logistics_waybill SET label_url=?,print_status='PENDING',
+                            provider_error_code=NULL,provider_error_message=NULL
+                            WHERE merchant_id=? AND provider_order_no=? AND status='ACTIVE'
+                            """,response.labelUrl(),merchantId,context.orderId());
+                    jdbc.update("""
+                            UPDATE logistics_label_order SET label_url=?,kuaidi100_task_id=?,
+                            kd_com_order_num=?,provider_code=?,provider_message=?
+                            WHERE merchant_id=? AND id=? AND status='SUCCESS'
+                            """,response.labelUrl(),response.taskId(),response.carrierOrderNo(),
+                            response.providerCode(),response.providerMessage(),merchantId,labelOrderId);
+                    logs.record(merchantId,actor,"LOGISTICS","LABEL_LINK_REFRESH","LABEL_ORDER",labelOrderId,
+                            "按原订单编号刷新异步生成的电子面单链接",null,null);
+                });
+                Long waybillId=jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND provider_order_no=? AND status='ACTIVE'",
+                        r->r.next()?r.getLong(1):null,merchantId,context.orderId());
+                if(waybillId==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","原电子面单运单不存在");
+                return getWaybill(merchantId,waybillId);
+            }
+            Kuaidi100AccountService.ResolvedPolicy policy=new Kuaidi100AccountService.ResolvedPolicy(
+                    0,context.carrierCode(),context.accountId(),1,null,null,null,null,null,null,null,"服装",null,Map.of(),"reconcile");
+            PreparedAttempt prepared=new PreparedAttempt(context.id(),context.taskId(),0,context.orderNo(),
+                    context.warehouseId(),null,null,null,null,policy,Map.of(),context.orderId(),null);
+            return persistSuccess(merchantId,actor,prepared,response);
+        } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
+            markAttempt(merchantId,labelOrderId,"FAILED",rejected.providerCode(),rejected.getMessage(),null);
+            throw BusinessException.conflict("KUAIDI100_RECONCILE_REJECTED","快递100核对请求被拒绝："+rejected.getMessage());
+        } catch(RuntimeException unknown) {
+            markAttempt(merchantId,labelOrderId,"UNKNOWN","NETWORK_UNKNOWN",
+                    "核对结果仍未知，请稍后再试或到快递100后台核实",null);
+            throw BusinessException.conflict("KUAIDI100_RECONCILE_UNKNOWN","快递100核对结果仍未知，未重复创建运单，请稍后再试");
+        }
+    }
+
     public void applyLabelCallback(String taskId,String rawParam,String pushType,String type) {
         if(!StringUtils.hasText(taskId)||taskId.length()>64||!StringUtils.hasText(rawParam)||rawParam.length()>65536)return;
         String kind=StringUtils.hasText(pushType)?pushType.trim():trim(type);
@@ -470,7 +587,7 @@ public class Kuaidi100LabelService {
     private void markAttempt(long merchantId,long id,String state,String code,String message,String response) {
         tx.executeWithoutResult(status -> jdbc.update("""
                 UPDATE logistics_label_order SET status=?,provider_code=?,provider_message=?,response_snapshot=?
-                WHERE merchant_id=? AND id=? AND status='PENDING'
+                WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
                 """,state,trimToNull(code),sanitize(message),response,merchantId,id));
     }
 
@@ -530,6 +647,8 @@ public class Kuaidi100LabelService {
     private static String sha256(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception ex){throw new IllegalStateException(ex);}}
 
     public record CreateLabelCommand(String orderNo,String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
+    public record LabelOrderSummary(long id,String carrierCode,String status,String trackingNo,String labelUrl,
+            String providerCode,String providerMessage,LocalDateTime createdAt) {}
     public record LabelView(long id,String orderNo,long taskId,String provider,String carrierCode,String trackingNo,
             String status,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,String providerTaskId,
             String providerErrorCode,String providerErrorMessage,LocalDateTime createdAt,LocalDateTime labelCreatedAt) {}
@@ -547,4 +666,10 @@ public class Kuaidi100LabelService {
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
             String taskStatus,String siid) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
+    private record ReconcileContext(long id,long taskId,String orderId,String orderNo,long warehouseId,String taskStatus,
+            String carrierCode,long accountId,String status,String requestPayloadCiphertext,String labelUrl,
+            String trackingNo,LocalDateTime createdAt,Long waybillId) {
+        ReconcileContext withWaybillId(long id){return new ReconcileContext(this.id,taskId,orderId,orderNo,warehouseId,
+                taskStatus,carrierCode,accountId,status,requestPayloadCiphertext,labelUrl,trackingNo,createdAt,id);}
+    }
 }
