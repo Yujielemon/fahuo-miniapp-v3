@@ -19,6 +19,14 @@ public class AdminWarehouseController {
     public ApiResponse<AdminWarehouseService.Warehouse> create(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminWarehouseService.WarehouseCommand c){return ApiResponse.success(s.saveWarehouse(p.merchantId(),null,p.staffId(),c));}
     @PutMapping("/{id}") @PreAuthorize("hasAuthority('WAREHOUSE_READ') and hasAuthority('WAREHOUSE_MANAGE')")
     public ApiResponse<AdminWarehouseService.Warehouse> update(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody AdminWarehouseService.WarehouseCommand c){return ApiResponse.success(s.saveWarehouse(p.merchantId(),id,p.staffId(),c));}
+    @GetMapping("/skus")
+    public ApiResponse<AdminWarehouseService.Page<AdminWarehouseService.SkuOption>> skuOptions(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @RequestParam(required=false) String q,
+            @RequestParam(defaultValue="1") int page,
+            @RequestParam(defaultValue="100") int pageSize){
+        return ApiResponse.success(s.skuOptions(p.merchantId(),q,page,pageSize));
+    }
     @GetMapping("/stocks")
     public ApiResponse<AdminWarehouseService.Page<AdminWarehouseService.Stock>> stocks(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) Long warehouseId,@RequestParam(required=false) Long skuId,@RequestParam(defaultValue="false") boolean warningOnly,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.stocks(p.merchantId(),warehouseId,skuId,warningOnly,page,pageSize));}
     @PutMapping("/stocks/{warehouseId}/{skuId}/warning") @PreAuthorize("hasAuthority('WAREHOUSE_READ') and hasAuthority('WAREHOUSE_MANAGE')")
