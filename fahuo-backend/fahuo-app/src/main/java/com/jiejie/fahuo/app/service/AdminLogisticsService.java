@@ -243,9 +243,13 @@ public class AdminLogisticsService {
         });
         String track=null;
         try{
+            String wechatCarrier=input.carrier();
+            if(input.useWechat()) {
+                try { wechatCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(input.carrier()); }
+                catch(IllegalArgumentException ignored) { /* keep legacy WeChat carrier code for historical waybills */ }
+            }
             var tracks=input.useWechat()
-                ?gateway.path(input.providerNo(),input.openid(),
-                    com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(input.carrier()),input.tracking())
+                ?gateway.path(input.providerNo(),input.openid(),wechatCarrier,input.tracking())
                 :kuaidi100.query(input.carrier(),input.tracking(),input.recipientPhone());
             track=json.writeValueAsString(tracks);
         }catch(Exception ignored){}
