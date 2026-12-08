@@ -26,6 +26,9 @@ class Kuaidi100LogisticsHttpClientTest {
     void mapsCarrierCodesAndRejectsUnsupported() {
         assertEquals("shunfeng", Kuaidi100LogisticsHttpClient.toKuaidi100Code("sf"));
         assertEquals("jtexpress", Kuaidi100LogisticsHttpClient.toKuaidi100Code("JT"));
+        assertEquals("debangwuliu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("debangwuliu"));
+        assertEquals("debangwuliu", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("debangwuliu"));
+        assertEquals("annengwuliu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("annengwuliu"));
         assertEquals("SF", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("shunfeng"));
         assertEquals("YUNDA", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("YUNDA"));
         assertThrows(IllegalStateException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN"));
