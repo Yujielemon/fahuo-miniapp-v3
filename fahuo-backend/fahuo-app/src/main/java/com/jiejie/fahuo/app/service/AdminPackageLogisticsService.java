@@ -567,34 +567,37 @@ public class AdminPackageLogisticsService {
 
     public PackageView reprint(long merchantId,long actor,long fulfillmentId,long packageId,long waybillId) {
         if(!client.enabled())bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用");
-        PrintContext context=jdbc.query("""
-                SELECT l.provider,l.status,l.kuaidi100_task_id,l.print_status,p.status,
-                       JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),
-                       JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid'))
-                FROM logistics_waybill l
-                JOIN logistics_package p ON p.merchant_id=l.merchant_id AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
-                JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
-                WHERE l.merchant_id=? AND l.fulfillment_id=? AND l.package_id=? AND l.id=?
-                """,r->r.next()?new PrintContext(r.getString(1),r.getString(2),r.getString(3),
-                r.getString(4),r.getString(5),r.getString(6),r.getString(7)):null,
-                merchantId,fulfillmentId,packageId,waybillId);
-        if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","包裹运单不存在");
-        if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus())
-                ||!"PACKED".equals(context.packageStatus())||!StringUtils.hasText(context.taskId()))
-            bad("KUAIDI100_REPRINT_SCOPE","仅未发货且存在快递100任务编号的包裹运单支持复打");
-        if(!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(context.printType()))
-            bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
-        if("PENDING".equals(context.printStatus())||"UNKNOWN".equals(context.printStatus()))
-            bad("KUAIDI100_REPRINT_IN_PROGRESS","已有打印任务正在处理或结果未知，请先核对快递100打印状态");
-        tx.executeWithoutResult(status->{
+        PrintContext context=tx.execute(status->{
+            PackageScope scope=lockScope(merchantId,fulfillmentId,packageId);
+            requirePackedPackage(scope);
+            PrintContext row=jdbc.query("""
+                    SELECT l.provider,l.status,l.kuaidi100_task_id,l.print_status,p.status,
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid'))
+                    FROM logistics_waybill l
+                    JOIN logistics_package p ON p.merchant_id=l.merchant_id AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
+                    JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
+                    WHERE l.merchant_id=? AND l.fulfillment_id=? AND l.package_id=? AND l.id=?
+                    FOR UPDATE
+                    """,r->r.next()?new PrintContext(r.getString(1),r.getString(2),r.getString(3),
+                    r.getString(4),r.getString(5),r.getString(6),r.getString(7)):null,
+                    merchantId,fulfillmentId,packageId,waybillId);
+            if(row==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","包裹运单不存在");
+            if(!"KUAIDI100".equals(row.provider())||!"ACTIVE".equals(row.waybillStatus())
+                    ||!"PACKED".equals(row.packageStatus())||!StringUtils.hasText(row.taskId()))
+                bad("KUAIDI100_REPRINT_SCOPE","仅未发货且存在快递100任务编号的包裹运单支持复打");
+            if(!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(row.printType()))
+                bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
+            if("PENDING".equals(row.printStatus())||"UNKNOWN".equals(row.printStatus()))
+                bad("KUAIDI100_REPRINT_IN_PROGRESS","已有打印任务正在处理或结果未知，请先核对快递100打印状态");
             jdbc.update("""
                     UPDATE logistics_waybill SET print_status='PENDING',provider_error_code=NULL,
                     provider_error_message=NULL WHERE merchant_id=? AND id=? AND status='ACTIVE'
                     """,merchantId,waybillId);
-            PackageScope scope=lockScope(merchantId,fulfillmentId,packageId);
             event(merchantId,scope,actor,"PACKAGE_PRINT","提交快递100包裹面单复打");
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_REPRINT","LOGISTICS_PACKAGE",packageId,
                     "提交快递100包裹面单复打",null,null);
+            return row;
         });
         try {
             client.reprint(context.taskId(),context.siid());
