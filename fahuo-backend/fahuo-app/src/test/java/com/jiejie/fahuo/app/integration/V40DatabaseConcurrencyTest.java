@@ -244,7 +244,7 @@ class V40DatabaseConcurrencyTest {
         List<Boolean> results = runTogether(
                 () -> setParcelItem(parcel, 1001, 4),
                 () -> setParcelItem(parcel, 1001, 6));
-        assertEquals(1, results.stream().filter(Boolean::booleanValue).count());
+        assertEquals(2, results.stream().filter(Boolean::booleanValue).count());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM package_item WHERE package_id=?", Integer.class, parcel));
         assertTrue(jdbc.queryForObject("SELECT quantity FROM package_item WHERE package_id=?", Integer.class, parcel) == 4
                 || jdbc.queryForObject("SELECT quantity FROM package_item WHERE package_id=?", Integer.class, parcel) == 6);
@@ -255,7 +255,7 @@ class V40DatabaseConcurrencyTest {
             lockTask(1, 100);
             jdbc.queryForObject("SELECT id FROM parcel WHERE id=? FOR UPDATE", Long.class, parcel);
             long otherPackages = activeQuantity(1, 100, item)
-                    - jdbc.queryForObject("SELECT COALESCE(quantity,0) FROM package_item WHERE package_id=? AND order_item_id=?",
+                    - jdbc.queryForObject("SELECT COALESCE((SELECT quantity FROM package_item WHERE package_id=? AND order_item_id=?),0)",
                             Integer.class, parcel, item);
             int allocated = jdbc.queryForObject("SELECT allocated_qty FROM fulfillment_item WHERE merchant_id=1 AND fulfillment_id=100 AND order_item_id=?", Integer.class, item);
             if (otherPackages + quantity > allocated) return false;
@@ -389,17 +389,14 @@ class V40DatabaseConcurrencyTest {
     }
 
     @Test
-    void tenantAndTaskForeignKeysRejectCrossScopePackageItems() {
+    void tenantScopeForeignKeysAndMerchantScopedPackageNumberConstraintsHold() {
         long parcel = createParcel(1, 100, "SCOPE-ONE", "SCOPE-ONE-REQ");
         assertThrows(DataAccessException.class, () -> jdbc.update(
                 "INSERT INTO package_item VALUES(2,100,?,1001,1)", parcel));
         assertThrows(DataAccessException.class, () -> jdbc.update(
                 "INSERT INTO package_item VALUES(1,101,?,1001,1)", parcel));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM package_item", Integer.class));
-    }
 
-    @Test
-    void uniquePackageNumberIsMerchantScopedAndRejectsDuplicateWithinMerchant() {
         createParcel(1, 100, "SAME-NO", "SAME-NO-REQ");
         assertThrows(DataAccessException.class,
                 () -> createParcel(1, 100, "SAME-NO", "OTHER-REQ"));
