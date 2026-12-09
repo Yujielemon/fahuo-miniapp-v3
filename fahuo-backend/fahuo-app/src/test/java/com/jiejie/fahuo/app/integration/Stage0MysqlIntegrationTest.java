@@ -1229,12 +1229,12 @@ class Stage0MysqlIntegrationTest {
                     VALUES(?,?,?,?,?)
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId,itemId);
             jdbc.update("""
-                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
-                    VALUES(?,?,?,?,'TEST-PACKAGE-A','AUTO')
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-A','test-package-a-key-001','AUTO')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId);
             jdbc.update("""
-                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode,carrier_code)
-                    VALUES(?,?,?,?,'TEST-PACKAGE-B','MANUAL','shunfeng')
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode,carrier_code)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-B','test-package-b-key-001','MANUAL','shunfeng')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId);
             for(String number:java.util.List.of("TEST-PACKAGE-A","TEST-PACKAGE-B")) {
                 long packageId=jdbc.queryForObject(
@@ -1253,8 +1253,8 @@ class Stage0MysqlIntegrationTest {
                     INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id) VALUES(?,?,?)
                     """,merchantId,order.orderId(),warehouseId));
             assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
-                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
-                    VALUES(?,?,?,?,'TEST-INVALID-MANUAL','MANUAL')
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode)
+                    VALUES(?,?,?,?,'TEST-INVALID-MANUAL','test-package-invalid-key-001','MANUAL')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId));
             long packageA=jdbc.queryForObject(
                     "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no='TEST-PACKAGE-A'",
