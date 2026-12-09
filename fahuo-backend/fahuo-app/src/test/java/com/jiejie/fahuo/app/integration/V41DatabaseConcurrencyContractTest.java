@@ -108,10 +108,7 @@ class V41DatabaseConcurrencyContractTest {
                   provider_order_id VARCHAR(128) NOT NULL,
                   status VARCHAR(16) NOT NULL,
                   request_ciphertext MEDIUMTEXT NULL,
-                  pending_package_id BIGINT GENERATED ALWAYS AS
-                    (CASE WHEN status IN ('PENDING','UNKNOWN') THEN package_id ELSE NULL END) STORED,
                   UNIQUE KEY uk_test_label_request(request_key),
-                  UNIQUE KEY uk_test_label_pending_package(pending_package_id),
                   UNIQUE KEY uk_test_label_provider_order(provider_order_id),
                   CONSTRAINT fk_test_label_package FOREIGN KEY(package_id)
                     REFERENCES v41_test_package(id)
