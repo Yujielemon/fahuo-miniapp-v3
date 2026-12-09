@@ -123,8 +123,14 @@ class FulfillmentPaymentConcurrencyTest {
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            var first = executor.submit(() -> deliver(payments, paid, ready, start));
-            var second = executor.submit(() -> deliver(payments, paid, ready, start));
+            var first = executor.submit((java.util.concurrent.Callable<Void>) () -> {
+                deliver(payments, paid, ready, start);
+                return null;
+            });
+            var second = executor.submit((java.util.concurrent.Callable<Void>) () -> {
+                deliver(payments, paid, ready, start);
+                return null;
+            });
             assertTrue(ready.await(10, TimeUnit.SECONDS), "两个支付回调线程未能就绪");
             start.countDown();
             first.get(20, TimeUnit.SECONDS);
