@@ -42,9 +42,13 @@ public class AdminWarehouseService {
                 // Do not lock order rows here: checkout locks inventory and may lock warehouse rows.
                 // The warehouse lock prevents new allocations; existing orders are conservatively checked.
                 Long active=jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND warehouse_id=?
-                    AND order_status NOT IN ('CLOSED','COMPLETED','REFUNDED')
-                    """,Long.class,m,id);
+                    SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=?
+                    AND (o.warehouse_id=? OR EXISTS(
+                        SELECT 1 FROM order_fulfillment f
+                        WHERE f.merchant_id=o.merchant_id AND f.order_id=o.id AND f.warehouse_id=?
+                    ))
+                    AND o.order_status NOT IN ('CLOSED','COMPLETED','REFUNDED')
+                    """,Long.class,m,id,id);
                 Long pending=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM inventory_operation WHERE merchant_id=? AND status='PENDING'
                     AND (warehouse_id=? OR target_warehouse_id=?)
