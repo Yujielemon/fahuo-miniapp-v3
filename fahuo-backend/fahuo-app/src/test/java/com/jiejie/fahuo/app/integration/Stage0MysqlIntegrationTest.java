@@ -1498,6 +1498,10 @@ class Stage0MysqlIntegrationTest {
         var secondParcel=updatedPackages.packages().stream()
                 .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
         assertEquals(new java.math.BigDecimal("0.500"),secondParcel.weightKg());
+        var emptyDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand(
+                        "fulfillment-empty-001",java.util.List.of(),null)).packages().stream()
+                .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
         assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
                 .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
         assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
@@ -1505,6 +1509,8 @@ class Stage0MysqlIntegrationTest {
                 .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
         assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,secondParcel.packageId(),fulfillmentActor)
                 .packages().stream().filter(p->p.packageId()==secondParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        fulfillmentService.cancelPackage(merchantId,fulfillmentA,emptyDraft.packageId(),fulfillmentActor);
         assertEquals("PACKED",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
         assertEquals(10L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).packedQuantity());
         assertThrows(BusinessException.class,()->fulfillmentService.cancelPackage(merchantId,fulfillmentA,
@@ -1574,11 +1580,11 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM order_fulfillment_event
                 WHERE merchant_id=? AND order_id=? AND action='CANCEL_REFUND'
                 """,Integer.class,merchantId,toPay.orderId()));
-        assertEquals(3,jdbc.queryForObject("""
+        assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM logistics_package
                 WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
                 """,Integer.class,merchantId,toPay.orderId()));
-        assertEquals(3,jdbc.queryForObject("""
+        assertEquals(5,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM order_fulfillment_event
                 WHERE merchant_id=? AND order_id=? AND action='PACKAGE_CANCEL'
                 """,Integer.class,merchantId,toPay.orderId()));
