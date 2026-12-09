@@ -30,14 +30,14 @@ interface PackageRow {
 }
 interface PackageWorkspace {allocations:PackageAllocation[];packages:PackageRow[]}
 interface PackageItemCommand {orderItemId:number;quantity:number}
-interface PackageCommand {items:PackageItemCommand[];weightKg:number|null}
+interface PackageCommand {items:PackageItemCommand[];weightKg:number|null}\ninterface CreatePackageCommand extends PackageCommand {requestKey:string}
 
 const rows=ref<TaskRow[]>([]),warehouses=ref<Warehouse[]>([]),total=ref(0),page=ref(1)
 const state=ref('WAITING'),orderNo=ref(''),warehouseId=ref<number>()
 const loading=ref(false),busy=ref(false),visible=ref(false)
 const detail=ref<Detail|null>(null),workspace=ref<PackageWorkspace|null>(null)
 const address=ref<Address|null>(null)
-const packageEditorVisible=ref(false),packageSaving=ref(false)
+const packageEditorVisible=ref(false),packageSaving=ref(false),packageRequestKey=ref('')
 const editingPackageId=ref<number|null>(null),packageQuantities=ref<Record<number,number|undefined>>({})
 const packageWeight=ref<number|undefined>(undefined)
 let requestSeq=0,detailSeq=0
@@ -110,12 +110,16 @@ async function startPicking(){
 function openPackageEditor(parcel?:PackageRow){
   const current=workspace.value;if(!current)return
   editingPackageId.value=parcel?.packageId??null
+  packageRequestKey.value=parcel? '' : crypto.randomUUID().replaceAll('-','')
   packageWeight.value=parcel?.weightKg??undefined
   const values:Record<number,number|undefined>={}
   for(const allocation of current.allocations)values[allocation.orderItemId]=0
   if(parcel)for(const item of parcel.items)values[item.orderItemId]=item.quantity
   packageQuantities.value=values
   packageEditorVisible.value=true
+}
+function refreshCreateRequestKey(){
+  if(editingPackageId.value===null)packageRequestKey.value=crypto.randomUUID().replaceAll('-','')
 }
 function maxPackageQuantity(orderItemId:number):number{
   const allocation=workspace.value?.allocations.find(x=>x.orderItemId===orderItemId)
@@ -130,10 +134,11 @@ async function savePackage(){
     .filter(([,quantity])=>quantity!==undefined&&quantity>0)
     .map(([id,quantity])=>({orderItemId:Number(id),quantity:quantity as number}))
   const command:PackageCommand={items,weightKg:packageWeight.value??null}
+  const createCommand:CreatePackageCommand={...command,requestKey:packageRequestKey.value}
   packageSaving.value=true
   try{
     const response=editingPackageId.value===null
-      ?await http.post<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages',command)
+      ?await http.post<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages',createCommand)
       :await http.put<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages/'+editingPackageId.value,command)
     if(response.data.code!=='SUCCESS')throw new Error(response.data.message)
     workspace.value=response.data.data
@@ -310,7 +315,7 @@ onMounted(async()=>{
       <el-alert title="每件商品的可分配上限为本仓原分配数量减去其他未取消包裹已占用数量。数量填 0 表示本包裹不装该商品。" type="info" :closable="false"/>
       <el-form label-width="110px" style="margin-top:14px">
         <el-form-item label="包裹重量(kg)">
-          <el-input-number v-model="packageWeight" :min="0.001" :max="9999999.999" :precision="3" controls-position="right"/>
+          <el-input-number v-model="packageWeight" :min="0.001" :max="9999999.999" :precision="3" controls-position="right" @change="refreshCreateRequestKey"/>
         </el-form-item>
       </el-form>
       <el-table v-if="workspace" :data="workspace.allocations" border max-height="420">
@@ -321,7 +326,7 @@ onMounted(async()=>{
         <el-table-column prop="remainingQuantity" label="其他包裹待分配" width="125"/>
         <el-table-column label="本包裹数量" width="155">
           <template #default="{row}">
-            <el-input-number v-model="packageQuantities[row.orderItemId]" :min="0" :max="maxPackageQuantity(row.orderItemId)" :precision="0" controls-position="right"/>
+            <el-input-number v-model="packageQuantities[row.orderItemId]" :min="0" :max="maxPackageQuantity(row.orderItemId)" :precision="0" controls-position="right" @change="refreshCreateRequestKey"/>
           </template>
         </el-table-column>
       </el-table>
