@@ -26,6 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "========== TASK ${{ matrix.slot }} =========="
+          echo "Docker smoke revision: rerun-2026-12-09"
           echo "Runner name: ${RUNNER_NAME:-unknown}"
           echo "Runner user: $(id)"
           echo "Docker socket:"
