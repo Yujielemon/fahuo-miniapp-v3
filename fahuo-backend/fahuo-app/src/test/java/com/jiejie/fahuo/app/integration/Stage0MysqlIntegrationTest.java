@@ -1494,6 +1494,12 @@ class Stage0MysqlIntegrationTest {
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),5L)),null)).packages().stream()
                 .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+        assertThrows(BusinessException.class,()->fulfillmentService.updatePackage(
+                merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,null));
+        var unchangedDraft=fulfillmentService.packageWorkspace(merchantId,fulfillmentA).packages().stream()
+                .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
+        assertEquals(5L,unchangedDraft.items().get(0).quantity(),
+                "空请求体不得隐式清空草稿包裹商品");
         var updatedPackages=fulfillmentService.updatePackage(merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
