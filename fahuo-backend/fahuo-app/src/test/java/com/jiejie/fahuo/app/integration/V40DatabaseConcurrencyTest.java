@@ -31,7 +31,11 @@ class V40DatabaseConcurrencyTest {
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("fahuo_v40_concurrency")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withEnv("MYSQL_ROOT_HOST","%");
+
+    @org.junit.jupiter.api.extension.RegisterExtension
+    static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
 
     private JdbcTemplate jdbc;
     private TransactionTemplate tx;
@@ -313,6 +317,7 @@ class V40DatabaseConcurrencyTest {
             List<Boolean> committed = List.of(one.get(15, TimeUnit.SECONDS), two.get(15, TimeUnit.SECONDS));
             assertEquals(1, committed.stream().filter(Boolean::booleanValue).count());
             assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM parcel WHERE package_no LIKE 'DEADLOCK-%'", Integer.class));
+            DIAGNOSTICS.verifyDeadlock();
         } finally {
             pool.shutdownNow();
             assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
@@ -335,6 +340,7 @@ class V40DatabaseConcurrencyTest {
                 return true;
             });
         } catch (DataAccessException expectedDeadlockVictim) {
+            assertTrue(MysqlLockDiagnostics.hasCode(expectedDeadlockVictim,1213),"Expected MySQL deadlock 1213");
             return false;
         }
     }
@@ -349,18 +355,20 @@ class V40DatabaseConcurrencyTest {
                 lockTask(1, 100);
                 lockHeld.countDown();
                 try {
-                    if (!releaseLock.await(5, TimeUnit.SECONDS)) throw new IllegalStateException("release timeout");
+                    if (!releaseLock.await(15, TimeUnit.SECONDS)) throw new IllegalStateException("release timeout");
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     throw new IllegalStateException(e);
                 }
             }));
             assertTrue(lockHeld.await(5, TimeUnit.SECONDS));
-            assertThrows(DataAccessException.class, () -> tx.executeWithoutResult(status -> {
-                jdbc.execute("SET innodb_lock_wait_timeout=1");
+            DataAccessException timeout=assertThrows(DataAccessException.class, () -> tx.executeWithoutResult(status -> {
+                jdbc.execute("SET innodb_lock_wait_timeout=2");
                 lockTask(1, 100);
                 createParcel(1, 100, "LOCK-TIMEOUT", "LOCK-TIMEOUT-REQ");
             }));
+            assertTrue(MysqlLockDiagnostics.hasCode(timeout,1205),"Expected MySQL lock wait timeout 1205");
+            DIAGNOSTICS.verifyTimeout(timeout);
             releaseLock.countDown();
             holder.get(10, TimeUnit.SECONDS);
         } finally {

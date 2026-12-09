@@ -134,6 +134,30 @@ jobs:
                   )
               print(f"{label} passed: {tests} executed, 0 skipped.")
           PY
+      - name: Require MySQL lock diagnostics self-test evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("fahuo-app/target/mysql-lock-diagnostics/V40DatabaseConcurrencyTest")
+          graph = root / "mysqlDeadlockVictimRollsBackItsWholeTransaction-expected-deadlock.txt"
+          timeout = root / "lockWaitTimeoutDoesNotLeavePartialPackageWrites-expected-timeout.txt"
+          for path, required in [
+              (graph, ["new_deadlock=true", "WE ROLL BACK TRANSACTION", "WAITING FOR THIS LOCK TO BE GRANTED", "index="]),
+              (timeout, ["mysql_error_codes=[1205]"]),
+          ]:
+              if not path.is_file() or not all(v in path.read_text(encoding="utf-8") for v in required):
+                  raise SystemExit(f"Missing or invalid diagnostic evidence: {path}")
+              print(f"Diagnostic evidence accepted: {path.name}")
+          PY
+      - name: Upload MySQL lock diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mysql-lock-diagnostics-${{ github.sha }}
+          path: fahuo-backend/fahuo-app/target/mysql-lock-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload backend test reports
         if: always()
         uses: actions/upload-artifact@v4

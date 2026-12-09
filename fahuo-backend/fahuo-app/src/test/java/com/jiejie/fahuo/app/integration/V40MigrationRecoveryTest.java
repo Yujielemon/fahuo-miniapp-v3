@@ -22,7 +22,11 @@ class V40MigrationRecoveryTest {
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("fahuo_v40_migration_test")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withEnv("MYSQL_ROOT_HOST","%");
+
+    @org.junit.jupiter.api.extension.RegisterExtension
+    static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
 
     private JdbcTemplate jdbc() {
         return new JdbcTemplate(new DriverManagerDataSource(

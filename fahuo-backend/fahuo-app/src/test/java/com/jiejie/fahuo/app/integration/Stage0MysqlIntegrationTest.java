@@ -45,7 +45,11 @@ import static org.junit.jupiter.api.Assertions.*;
 class Stage0MysqlIntegrationTest {
     @Container
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
-            .withDatabaseName("fahuo_test").withUsername("test").withPassword("test");
+            .withDatabaseName("fahuo_test").withUsername("test").withPassword("test")
+            .withEnv("MYSQL_ROOT_HOST","%");
+
+    @org.junit.jupiter.api.extension.RegisterExtension
+    static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
 
     private JdbcTemplate freshDatabase() {
         JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(
