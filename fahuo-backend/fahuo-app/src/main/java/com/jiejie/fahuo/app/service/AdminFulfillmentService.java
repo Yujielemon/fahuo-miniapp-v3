@@ -129,11 +129,12 @@ public class AdminFulfillmentService {
                 bad("FULFILLMENT_PACKAGE_EXISTS","已创建包裹，请逐个包裹完成打包，不能再使用整仓一键打包");
 
             String packageNo=nextPackageNo();
+            String requestKey="legacy-api-"+java.util.UUID.randomUUID().toString().replace("-","");
             jdbc.update("""
                     INSERT INTO logistics_package
-                        (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,status,selection_mode)
-                    VALUES(?,?,?,?,?,'DRAFT','AUTO')
-                    """,merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),packageNo);
+                        (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,status,selection_mode)
+                    VALUES(?,?,?,?,?,?,'DRAFT','AUTO')
+                    """,merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),packageNo,requestKey);
             long packageId=packageId(merchantId,fulfillmentId,packageNo);
             for(TaskItem item:expected) {
                 jdbc.update("""
