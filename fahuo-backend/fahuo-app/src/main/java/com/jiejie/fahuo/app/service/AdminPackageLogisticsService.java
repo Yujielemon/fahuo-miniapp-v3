@@ -49,8 +49,8 @@ public class AdminPackageLogisticsService {
             AdminOrderService orders, Kuaidi100AccountService accounts,
             Kuaidi100ElectronicWaybillClient client, Kuaidi100CredentialCipher cipher,
             Kuaidi100LogisticsGateway tracking, OperationLogService logs, ObjectMapper json,
-            @Value("\${fahuo.logistics.kuaidi100.label-callback-url:}") String labelCallbackUrl,
-            @Value("\${fahuo.logistics.kuaidi100.salt:}") String callbackSalt) {
+            @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String labelCallbackUrl,
+            @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt) {
         this.jdbc=jdbc;
         this.tx=new TransactionTemplate(manager);
         this.orders=orders;
