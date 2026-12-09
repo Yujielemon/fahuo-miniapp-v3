@@ -46,7 +46,7 @@ public class AdminFulfillmentController {
     @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
     public ApiResponse<AdminFulfillmentService.PackageWorkspace> createPackage(
             @AuthenticationPrincipal StaffPrincipal principal,@PathVariable long id,
-            @RequestBody(required=false) AdminFulfillmentService.PackageCommand command) {
+            @RequestBody AdminFulfillmentService.CreatePackageCommand command) {
         return ApiResponse.success(service.createPackage(principal.merchantId(),id,principal.staffId(),command));
     }
 
