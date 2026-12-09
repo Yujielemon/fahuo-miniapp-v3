@@ -1498,6 +1498,13 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
                 Long.class,merchantId,secondWarehouse,skuId));
         assertEquals("REFUNDED",orders.getOrder(principal,toPay.orderNo()).orderStatus());
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND order_id=? AND action='CANCEL_REFUND'
+                """,Integer.class,merchantId,toPay.orderId()));
     }
 
     @Test
