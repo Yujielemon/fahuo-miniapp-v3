@@ -5,6 +5,7 @@ import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
+import PackageLogisticsPanel from './PackageLogisticsPanel.vue'
 
 const auth=useAuthStore(),base='/v1/admin/fulfillments'
 interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
@@ -44,13 +45,16 @@ const packageWeight=ref<number|undefined>(undefined)
 let requestSeq=0,detailSeq=0
 
 const statusLabels:Record<string,string>={
-  WAITING:'待拣货',PICKING:'拣货中',PACKED:'全部包裹已打包',CANCELLED:'已取消',
-  DRAFT:'待打包',PAID:'已付款',UNFULFILLED:'待发货',PARTIALLY_SHIPPED:'部分发货',
+  WAITING:'待拣货',PICKING:'拣货中',PACKED:'全部包裹已打包',PARTIALLY_SHIPPED:'部分包裹已发货',
+  SHIPPED:'全部包裹已发货',PARTIALLY_SIGNED:'部分包裹已签收',SIGNED:'全部包裹已签收',CANCELLED:'已取消',
+  DRAFT:'待打包',PAID:'已付款',UNFULFILLED:'待发货',
   AUTO_CREATE:'系统自动生成',START_PICKING:'开始拣货',PACK:'仓库任务完成打包',
-  PACKAGE_CREATE:'创建包裹',PACKAGE_UPDATE:'修改包裹',PACKAGE_PACK:'完成包裹打包',PACKAGE_CANCEL:'取消包裹'
+  PACKAGE_CREATE:'创建包裹',PACKAGE_UPDATE:'修改包裹',PACKAGE_PACK:'完成包裹打包',PACKAGE_CANCEL:'取消包裹',
+  PACKAGE_CARRIER:'设置包裹快递',PACKAGE_LABEL:'包裹面单申请',PACKAGE_LABEL_CANCEL:'取消包裹面单',
+  PACKAGE_PRINT:'包裹面单打印',PACKAGE_SHIP:'确认包裹发货',PACKAGE_TRACK:'同步包裹轨迹'
 }
 const eventLabel=(action:string)=>statusLabels[action]||action
-const packageStatusLabel=(status:string)=>status==='PACKED'?'已打包':formatStatus(status)
+const packageStatusLabel=(status:string)=>status==='PACKED'?'已打包':status==='SHIPPED'?'已发货':status==='SIGNED'?'已签收':formatStatus(status)
 
 async function loadWarehouses(){
   const {data}=await http.get<ApiResponse<Warehouse[]>>('/v1/admin/warehouse')
@@ -181,8 +185,8 @@ async function refreshCurrent(id:number){
 }
 function formatStatus(status:string){return statusLabels[status]||status}
 function tagType(status:string):'success'|'warning'|'info'|'danger'{
-  if(status==='PACKED')return 'success'
-  if(status==='PICKING'||status==='DRAFT')return 'warning'
+  if(['PACKED','SHIPPED','SIGNED'].includes(status))return 'success'
+  if(['PICKING','DRAFT','PARTIALLY_SHIPPED','PARTIALLY_SIGNED'].includes(status))return 'warning'
   if(status==='CANCELLED')return 'danger'
   return 'info'
 }
@@ -207,6 +211,10 @@ onMounted(async()=>{
           <el-option label="待拣货" value="WAITING"/>
           <el-option label="拣货中" value="PICKING"/>
           <el-option label="全部包裹已打包" value="PACKED"/>
+          <el-option label="部分包裹已发货" value="PARTIALLY_SHIPPED"/>
+          <el-option label="全部包裹已发货" value="SHIPPED"/>
+          <el-option label="部分包裹已签收" value="PARTIALLY_SIGNED"/>
+          <el-option label="全部包裹已签收" value="SIGNED"/>
           <el-option label="已取消" value="CANCELLED"/>
           <el-option label="全部" value="ALL"/>
         </el-select>
@@ -279,8 +287,15 @@ onMounted(async()=>{
                 <el-table-column prop="styleCode" label="款式编号" min-width="120"/>
                 <el-table-column prop="skuCode" label="SKU编号" min-width="150"/>
                 <el-table-column prop="specification" label="规格" min-width="150"/>
-                <el-table-column prop="quantity" label="包裹数量" width="100"/>
+                  <el-table-column prop="quantity" label="包裹数量" width="100"/>
               </el-table>
+              <PackageLogisticsPanel
+                v-if="['PACKED','SHIPPED','SIGNED'].includes(row.status)"
+                :fulfillment-id="detail.task.fulfillmentId"
+                :package-id="row.packageId"
+                :package-status="row.status"
+                @changed="refreshCurrent(detail.task.fulfillmentId)"
+              />
             </template>
           </el-table-column>
           <el-table-column prop="packageNo" label="包裹编号" min-width="250"/>
@@ -298,7 +313,8 @@ onMounted(async()=>{
           </el-table-column>
         </el-table>
         <el-alert v-if="detail.task.status==='PICKING'" title="仓库任务仍在处理中。请先把每件商品的分配数量全部放入包裹，再逐个完成包裹打包；草稿包裹不会计入已打包数量。" type="warning" :closable="false" style="margin-top:12px"/>
-        <el-alert v-if="detail.task.status==='PACKED'" title="本仓库所有商品数量已完整分配到包裹，且所有有效包裹均已完成打包。V40 尚未申请快递100面单或确认发货。" type="success" :closable="false" style="margin-top:12px"/>
+        <el-alert v-if="detail.task.status==='PACKED'" title="本仓库所有商品数量已完整分配到包裹，且所有有效包裹均已完成打包。现在可以展开每个包裹，独立选择快递、申请面单、打印并确认发货。" type="success" :closable="false" style="margin-top:12px"/>
+        <el-alert v-if="['PARTIALLY_SHIPPED','PARTIALLY_SIGNED'].includes(detail.task.status)" title="本仓库存在已发货或已签收包裹。剩余已打包包裹仍可独立申请面单并发货，已完成的包裹不会被重复发货。" type="info" :closable="false" style="margin-top:12px"/>
         <div v-if="detail.task.status==='WAITING'&&auth.hasPermission('SHIPPING_PREPARE')" style="margin-top:18px">
           <el-button type="primary" :loading="busy" @click="startPicking">开始拣货</el-button>
         </div>

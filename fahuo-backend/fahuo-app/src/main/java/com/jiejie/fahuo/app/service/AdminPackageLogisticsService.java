@@ -865,7 +865,7 @@ public class AdminPackageLogisticsService {
                 SELECT l.id,l.provider,l.carrier_code,c.carrier_name,l.tracking_no,l.label_url,
                        l.label_order_status,l.print_status,l.cancel_status,l.kuaidi100_task_id,
                        l.provider_error_message,JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),
-                       c.supports_label_template,l.created_at,l.sync_status,l.track_json,l.track_at
+                       c.supports_label_template,c.supports_cancel,l.created_at,l.sync_status,l.track_json,l.track_at
                 FROM logistics_waybill l
                 JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                 JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
@@ -873,8 +873,8 @@ public class AdminPackageLogisticsService {
                 ORDER BY l.id DESC LIMIT 1
                 """,r->r.next()?new WaybillView(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
                 r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),
-                r.getString(11),r.getString(12),r.getBoolean(13),r.getObject(14,LocalDateTime.class),
-                r.getString(15),readTracks(r.getString(16)),r.getObject(17,LocalDateTime.class)):null,
+                r.getString(11),r.getString(12),r.getBoolean(13),r.getBoolean(14),r.getObject(15,LocalDateTime.class),
+                r.getString(16),readTracks(r.getString(17)),r.getObject(18,LocalDateTime.class)):null,
                 merchantId,fulfillmentId,packageId);
     }
 
@@ -1036,8 +1036,8 @@ public class AdminPackageLogisticsService {
             int priorityNo,boolean autoSelect,boolean enabled,String printType,String expType,BigDecimal defaultWeight) {}
     public record WaybillView(long id,String provider,String carrierCode,String carrierName,String trackingNo,String labelUrl,
             String labelOrderStatus,String printStatus,String cancelStatus,String providerTaskId,String providerErrorMessage,
-            String printType,boolean supportsLabelTemplate,LocalDateTime createdAt,String syncStatus,List<Track> tracks,
-            LocalDateTime trackAt) {}
+            String printType,boolean supportsLabelTemplate,boolean supportsCancel,LocalDateTime createdAt,
+            String syncStatus,List<Track> tracks,LocalDateTime trackAt) {}
     public record LabelAttempt(long id,String carrierCode,String status,String trackingNo,String labelUrl,
             String providerCode,String providerMessage,String printType,String printStatus,LocalDateTime createdAt,Long waybillId) {}
     public record PackageView(long fulfillmentId,long packageId,String packageNo,String orderNo,long warehouseId,

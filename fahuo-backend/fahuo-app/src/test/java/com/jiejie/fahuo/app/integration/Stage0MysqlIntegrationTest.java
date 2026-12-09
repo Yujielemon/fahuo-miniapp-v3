@@ -117,6 +117,24 @@ class Stage0MysqlIntegrationTest {
                     ('order_fulfillment','order_fulfillment_item','logistics_package','logistics_package_item')
                 """,Integer.class));
 
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='logistics_waybill' AND column_name='package_id'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='logistics_label_order' AND column_name='package_id'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='logistics_package' AND column_name='shipped_at'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='logistics_waybill'
+                  AND index_name='uk_waybill_active_package'
+                """,Integer.class));
+
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
                 WHERE table_schema=DATABASE() AND table_name='payment_transaction'

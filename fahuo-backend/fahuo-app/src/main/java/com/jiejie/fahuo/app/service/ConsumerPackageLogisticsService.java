@@ -114,8 +114,10 @@ public class ConsumerPackageLogisticsService {
                 results.add(new RefreshItem(target.packageId(),"FAILED",0));
             }
         }
-        String state=success==attempted&&attempted>0?"SUCCESS":success>0?"PARTIAL":
-                attempted==0?"THROTTLED":"FAILED";
+        boolean skipped=results.stream().anyMatch(item->"THROTTLED".equals(item.syncStatus())
+                ||"SUPERSEDED".equals(item.syncStatus()));
+        String state=success>0&&(success<results.size()||skipped)?"PARTIAL":
+                success>0?"SUCCESS":attempted==0?"THROTTLED":"FAILED";
         return new RefreshResult(state,success,attempted,results);
     }
 

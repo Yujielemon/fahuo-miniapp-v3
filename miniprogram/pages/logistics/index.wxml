@@ -2,41 +2,64 @@
  <view wx:if="{{loading}}" class="state-card">正在读取物流信息…</view>
  <view wx:elif="{{error}}" class="state-card error">{{error}}<button class="action" bindtap="retryLoad">重新读取</button><button class="action" bindtap="goLogin">微信登录</button></view>
  <block wx:elif="{{order}}">
-  <view class="summary-card">
-   <view class="summary-title">物流信息</view>
-   <view class="provider">{{shipment?providerText:'商家尚未登记发货'}}</view>
-   <view wx:if="{{shipment}}" class="tracking-row"><text>{{shipment.carrierName}}</text><text class="tracking">{{shipment.trackingNo}}</text><text class="copy" bindtap="copyTracking">复制</text></view>
-   <view wx:if="{{shipment}}" class="meta">商家确认发货：{{shipment.shippedText}}</view>
-   <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}</view>
-   <view wx:if="{{shipment}}" class="sync-state">{{syncText}}</view>
-  </view>
-  <view wx:if="{{shipment && shipment.refreshSupported}}" class="refresh-card">
-   <view class="hint">物流轨迹查询受服务器限频保护，最短间隔60秒。查询失败时会保留上一次有效轨迹。</view>
-   <button class="refresh" loading="{{refreshing}}" disabled="{{refreshing||cooldown>0}}" bindtap="refresh">{{cooldown>0?'请 '+cooldown+' 秒后再查询':'刷新物流轨迹'}}</button>
-   <view wx:if="{{refreshError}}" class="error-text">{{refreshError}}</view>
-  </view>
-  <view wx:elif="{{shipment}}" class="refresh-card">
-   <view class="hint">当前运单暂未开启自动轨迹同步。请复制单号，到承运商官方渠道查询。</view>
-  </view>
-  <view wx:if="{{tracks.length}}" class="timeline-card">
-   <view class="section-title">物流轨迹</view>
-   <view wx:for="{{tracks}}" wx:key="key" class="track-row">
-    <view class="track-rail"><view class="dot {{index===0?'latest':''}}"></view><view wx:if="{{index!==tracks.length-1}}" class="line"></view></view>
-    <view class="track-body">
-     <view class="track-title">{{item.typeLabel}}</view>
-     <view class="track-desc">{{item.description}}</view>
-     <view class="track-time">{{item.displayTime}}</view>
+  <block wx:if="{{multiPackage}}">
+   <view class="summary-card">
+    <view class="summary-title">订单物流</view>
+    <view class="provider">本订单拆分为 {{packages.length}} 个独立包裹</view>
+    <view class="meta">每个包裹分别发货、分别生成运单，物流轨迹独立更新。</view>
+   </view>
+   <view wx:if="{{hasPackageRefresh}}" class="refresh-card">
+    <view class="hint">刷新操作会逐个查询已发货包裹，服务器对每个运单分别执行60秒限频；失败包裹会保留上一次有效轨迹。</view>
+    <button class="refresh" loading="{{refreshing}}" disabled="{{refreshing||cooldown>0}}" bindtap="refresh">{{cooldown>0?'请 '+cooldown+' 秒后再查询':'刷新所有已发货包裹轨迹'}}</button>
+    <view wx:if="{{refreshError}}" class="error-text">{{refreshError}}</view>
+   </view>
+   <view wx:for="{{packages}}" wx:key="packageId" class="package-card">
+    <view class="package-head"><view class="package-title">包裹 {{index+1}} · {{item.packageNo}}</view><view class="package-status">{{item.packageStatusText}}</view></view>
+    <view class="meta">发货仓库：{{item.warehouseName}}</view>
+    <view wx:if="{{item.shippedText}}" class="meta">商家确认发货：{{item.shippedText}}</view>
+    <view wx:if="{{item.trackingNo}}" class="tracking-row">
+     <text>{{item.carrierText}}</text><text class="tracking">{{item.trackingNo}}</text>
+     <text class="copy" data-tracking="{{item.trackingNo}}" bindtap="copyTracking">复制</text>
+    </view>
+    <view wx:if="{{item.trackText}}" class="meta">轨迹更新时间：{{item.trackText}}</view>
+    <view wx:if="{{item.trackingNo}}" class="sync-state">{{item.syncText}}</view>
+    <view wx:if="{{item.tracks.length}}" class="package-tracks">
+     <view class="section-title">本包裹物流轨迹</view>
+     <view wx:for="{{item.tracks}}" wx:for-item="track" wx:key="key" class="track-row">
+      <view class="track-rail"><view class="dot {{index===0?'latest':''}}"></view><view wx:if="{{index!==item.tracks.length-1}}" class="line"></view></view>
+      <view class="track-body"><view class="track-title">{{track.typeLabel}}</view><view class="track-desc">{{track.description}}</view><view class="track-time">{{track.displayTime}}</view></view>
+     </view>
+    </view>
+    <view wx:elif="{{item.trackingNo}}" class="empty-inline">暂无物流轨迹，快递公司揽收后会显示运输动态。</view>
+    <view wx:elif="{{item.packageStatus==='PACKED'}}" class="empty-inline">包裹已打包，等待商家申请面单并确认发货。</view>
+    <view wx:else class="empty-inline">商家正在准备该包裹。</view>
+   </view>
+  </block>
+  <block wx:else>
+   <view class="summary-card">
+    <view class="summary-title">物流信息</view>
+    <view class="provider">{{shipment?providerText:'商家尚未登记发货'}}</view>
+    <view wx:if="{{shipment}}" class="tracking-row"><text>{{shipment.carrierName}}</text><text class="tracking">{{shipment.trackingNo}}</text><text class="copy" bindtap="copyTracking">复制</text></view>
+    <view wx:if="{{shipment}}" class="meta">商家确认发货：{{shipment.shippedText}}</view>
+    <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}</view>
+    <view wx:if="{{shipment}}" class="sync-state">{{syncText}}</view>
+   </view>
+   <view wx:if="{{shipment && shipment.refreshSupported}}" class="refresh-card">
+    <view class="hint">物流轨迹查询受服务器限频保护，最短间隔60秒。查询失败时会保留上一次有效轨迹。</view>
+    <button class="refresh" loading="{{refreshing}}" disabled="{{refreshing||cooldown>0}}" bindtap="refresh">{{cooldown>0?'请 '+cooldown+' 秒后再查询':'刷新物流轨迹'}}</button>
+    <view wx:if="{{refreshError}}" class="error-text">{{refreshError}}</view>
+   </view>
+   <view wx:elif="{{shipment}}" class="refresh-card"><view class="hint">当前运单暂未开启自动轨迹同步。请复制单号，到承运商官方渠道查询。</view></view>
+   <view wx:if="{{tracks.length}}" class="timeline-card">
+    <view class="section-title">物流轨迹</view>
+    <view wx:for="{{tracks}}" wx:key="key" class="track-row">
+     <view class="track-rail"><view class="dot {{index===0?'latest':''}}"></view><view wx:if="{{index!==tracks.length-1}}" class="line"></view></view>
+     <view class="track-body"><view class="track-title">{{item.typeLabel}}</view><view class="track-desc">{{item.description}}</view><view class="track-time">{{item.displayTime}}</view></view>
     </view>
    </view>
-  </view>
-  <view wx:elif="{{shipment}}" class="empty-card">
-   <view class="empty-title">暂无物流轨迹</view>
-   <view class="hint">商家登记发货不代表快递已经揽收。物流平台暂未返回轨迹，请稍后再查询。</view>
-  </view>
-  <view wx:else class="empty-card">
-   <view class="empty-title">等待商家发货</view>
-   <view class="hint">订单尚无已确认发货的物流信息。</view>
-  </view>
+   <view wx:elif="{{shipment}}" class="empty-card"><view class="empty-title">暂无物流轨迹</view><view class="hint">商家登记发货不代表快递已经揽收。物流平台暂未返回轨迹，请稍后再查询。</view></view>
+   <view wx:else class="empty-card"><view class="empty-title">等待商家发货</view><view class="hint">订单尚无已确认发货的物流信息。</view></view>
+  </block>
   <button class="back" bindtap="goOrder">返回订单详情</button>
  </block>
 </view>
