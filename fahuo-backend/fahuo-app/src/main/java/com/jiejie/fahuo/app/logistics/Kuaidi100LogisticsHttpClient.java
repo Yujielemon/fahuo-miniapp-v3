@@ -28,6 +28,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Component
 public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
@@ -35,26 +36,47 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
     private static final ZoneOffset CHINA_OFFSET = ZoneOffset.ofHours(8);
     private static final DateTimeFormatter KUAIDI_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private static final Map<String, String> TO_KUAIDI100_COM = Map.of(
-            "SF", "shunfeng",
-            "ZTO", "zhongtong",
-            "YTO", "yuantong",
-            "STO", "shentong",
-            "YUNDA", "yunda",
-            "JD", "jd",
-            "EMS", "ems",
-            "JT", "jtexpress"
+    private static final Map<String, String> TO_KUAIDI100_COM = Map.ofEntries(
+            Map.entry("SF","shunfeng"), Map.entry("shunfeng","shunfeng"),
+            Map.entry("ZTO","zhongtong"), Map.entry("zhongtong","zhongtong"),
+            Map.entry("YTO","yuantong"), Map.entry("yuantong","yuantong"),
+            Map.entry("STO","shentong"), Map.entry("shentong","shentong"),
+            Map.entry("YUNDA","yunda"), Map.entry("yunda","yunda"),
+            Map.entry("JD","jd"), Map.entry("jd","jd"),
+            Map.entry("EMS","ems"), Map.entry("JT","jtexpress"), Map.entry("jtexpress","jtexpress"),
+            Map.entry("annengwuliu","annengwuliu"), Map.entry("baishiwuliu","baishiwuliu"),
+            Map.entry("baitengwuliu","baitengwuliu"), Map.entry("benniaosuyun","benniaosuyun"),
+            Map.entry("cccc58","cccc58"), Map.entry("cdxinchen56","cdxinchen56"),
+            Map.entry("cfss","cfss"), Map.entry("chaoyun","chaoyun"), Map.entry("czlbwl","czlbwl"),
+            Map.entry("debangkuaidi","debangkuaidi"), Map.entry("debangwuliu","debangwuliu"),
+            Map.entry("douyue","douyue"), Map.entry("dsukuaidi","dsukuaidi"), Map.entry("dushisc","dushisc"),
+            Map.entry("ewe","ewe"), Map.entry("fengwang","fengwang"), Map.entry("flysman","flysman"),
+            Map.entry("frd","frd"), Map.entry("gaotian56","gaotian56"), Map.entry("honghua","honghua"),
+            Map.entry("huisenky","huisenky"), Map.entry("huitongkuaidi","huitongkuaidi"),
+            Map.entry("idamalu","idamalu"), Map.entry("jiayiwuliu","jiayiwuliu"),
+            Map.entry("jiayunmeiwuliu","jiayunmeiwuliu"), Map.entry("jingdongkuaiyun","jingdongkuaiyun"),
+            Map.entry("jinguangsudikuaijian","jinguangsudikuaijian"), Map.entry("kqtwl","kqtwl"),
+            Map.entry("kuayue","kuayue"), Map.entry("lbex","lbex"), Map.entry("lianhaowuliu","lianhaowuliu"),
+            Map.entry("nezhasuyun","nezhasuyun"), Map.entry("pjbest","pjbest"), Map.entry("rongyu","rongyu"),
+            Map.entry("shengtai","shengtai"), Map.entry("shunfengkuaiyun","shunfengkuaiyun"),
+            Map.entry("shunfenglengyun","shunfenglengyun"), Map.entry("suer","suer"), Map.entry("sunjex","sunjex"),
+            Map.entry("suteng","suteng"), Map.entry("sxjdfreight","sxjdfreight"), Map.entry("tiandihuayu","tiandihuayu"),
+            Map.entry("weitepai","weitepai"), Map.entry("xinfengwuliu","xinfengwuliu"), Map.entry("xlair","xlair"),
+            Map.entry("yimidida","yimidida"), Map.entry("youshuwuliu","youshuwuliu"),
+            Map.entry("youzhengdsbk","youzhengdsbk"), Map.entry("youzhengguonei","youzhengguonei"),
+            Map.entry("ytchengnuoda","ytchengnuoda"), Map.entry("yuantongguoji","yuantongguoji"),
+            Map.entry("yundadiantongda","yundadiantongda"), Map.entry("yundakuaiyun","yundakuaiyun"),
+            Map.entry("yztex","yztex"), Map.entry("zhaijisong","zhaijisong"), Map.entry("zhengqian","zhengqian"),
+            Map.entry("zhongtongkuaiyun","zhongtongkuaiyun"), Map.entry("zhongyouex","zhongyouex"),
+            Map.entry("datianwuliu","datianwuliu"), Map.entry("city56","city56"),
+            Map.entry("pingandatengfei","pingandatengfei"), Map.entry("rcwl","rcwl"),
+            Map.entry("quanyikuaidi","quanyikuaidi"), Map.entry("danniao","danniao"),
+            Map.entry("drxb","drxb"), Map.entry("feisu","feisu"), Map.entry("kaiyuan","kaiyuan")
     );
 
     private static final Map<String, String> FROM_KUAIDI100_COM = Map.of(
-            "shunfeng", "SF",
-            "zhongtong", "ZTO",
-            "yuantong", "YTO",
-            "shentong", "STO",
-            "yunda", "YUNDA",
-            "jd", "JD",
-            "ems", "EMS",
-            "jtexpress", "JT"
+            "shunfeng", "SF", "zhongtong", "ZTO", "yuantong", "YTO", "shentong", "STO",
+            "yunda", "YUNDA", "jd", "JD", "ems", "EMS", "jtexpress", "JT"
     );
 
     private final boolean enabled;
@@ -97,12 +119,12 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
 
     @Override
     public boolean enabled() {
-        return enabled && StringUtils.hasText(customer) && StringUtils.hasText(key) && isHttpsEndpoint(queryUrl);
+        return enabled && StringUtils.hasText(customer) && StringUtils.hasText(key) && isKuaidi100PollEndpoint(queryUrl);
     }
 
     @Override
     public boolean subscriptionEnabled() {
-        return subscriptionEnabled && enabled() && isHttpsEndpoint(pollUrl) && isHttpsEndpoint(callbackUrl) && StringUtils.hasText(salt);
+        return subscriptionEnabled && enabled() && isKuaidi100PollEndpoint(pollUrl) && isHttpsEndpoint(callbackUrl) && StringUtils.hasText(salt);
     }
 
     @Override
@@ -122,6 +144,9 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         param.put("com", com);
         param.put("num", num);
         String phone = sanitizePhone(recipientPhone);
+        if (Set.of("shunfeng","zhongtong").contains(com) && !StringUtils.hasText(phone)) {
+            throw new IllegalArgumentException("顺丰和中通查询必须提供寄件人或收件人手机号（可使用虚拟号后四位）");
+        }
         if (StringUtils.hasText(phone)) {
             param.put("phone", phone);
         }
@@ -156,6 +181,9 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         parameters.put("salt", salt);
         parameters.put("resultv2", "1");
         String phone = sanitizePhone(recipientPhone);
+        if (Set.of("shunfeng","zhongtong").contains(com) && !StringUtils.hasText(phone)) {
+            throw new IllegalArgumentException("顺丰和中通订阅必须提供寄件人或收件人手机号（可使用虚拟号后四位）");
+        }
         if (StringUtils.hasText(phone)) {
             parameters.put("phone", phone);
         }
@@ -235,24 +263,29 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
 
     public static String toKuaidi100Code(String carrierCode) {
         if (!StringUtils.hasText(carrierCode)) {
-            throw new IllegalStateException("快递公司编码不能为空");
+            throw new IllegalArgumentException("快递公司编码不能为空");
         }
-        String mapped = TO_KUAIDI100_COM.get(carrierCode.trim().toUpperCase(Locale.ROOT));
-        if (mapped == null) {
-            throw new IllegalStateException("暂不支持该快递公司: " + carrierCode);
-        }
+        String normalized=carrierCode.trim().toLowerCase(Locale.ROOT);
+        String mapped=TO_KUAIDI100_COM.get(normalized.toUpperCase(Locale.ROOT));
+        if(mapped==null)mapped=TO_KUAIDI100_COM.get(normalized);
+        // Kuaidi100 carrier codes are canonical lower-case identifiers. The enabled
+        // database dictionary validates the code; pass-through keeps new carriers usable
+        // without another Java mapping release.
+        if(mapped==null&&normalized.matches("[a-z0-9]{2,24}"))return normalized;
+        if(mapped==null)throw new IllegalArgumentException("暂不支持该快递公司: " + carrierCode);
         return mapped;
     }
 
     public static String fromKuaidi100Code(String com) {
         if (!StringUtils.hasText(com)) {
-            throw new IllegalStateException("快递100公司编码不能为空");
+            throw new IllegalArgumentException("快递100公司编码不能为空");
         }
-        String mapped = FROM_KUAIDI100_COM.get(com.trim().toLowerCase(Locale.ROOT));
-        if (mapped == null) {
-            throw new IllegalStateException("未知快递100公司编码: " + com);
-        }
-        return mapped;
+        String normalized=com.trim().toLowerCase(Locale.ROOT);
+        String legacy=FROM_KUAIDI100_COM.get(normalized);
+        if(legacy!=null)return legacy;
+        if(TO_KUAIDI100_COM.containsValue(normalized))return normalized;
+        if(normalized.matches("[a-z0-9]{2,24}"))return normalized;
+        throw new IllegalArgumentException("未知快递100公司编码: " + com);
     }
 
     static List<Track> parseQueryResponse(JsonNode root, String expectedCom, String expectedNu) {
@@ -387,11 +420,19 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         return trackingNo.trim().toUpperCase(Locale.ROOT);
     }
 
-    private static String sanitizePhone(String phone) {
-        if (!StringUtils.hasText(phone)) {
-            return "";
+    static String sanitizePhone(String phone) {
+        if (!StringUtils.hasText(phone)) return "";
+        String value=phone.trim();
+        int virtualSeparator=value.lastIndexOf('-');
+        if(virtualSeparator>=0&&virtualSeparator<value.length()-1) {
+            String prefix=value.substring(0,virtualSeparator);
+            String prefixDigits=prefix.replaceAll("[^0-9]","");
+            String suffix=value.substring(virtualSeparator+1).replaceAll("[^0-9]","");
+            // A virtual number is typically "main-number-last4" or a masked number
+            // ending in "-last4". Do not truncate an ordinary hyphen-formatted phone.
+            if(suffix.length()==4&&(prefixDigits.length()>=11||prefix.matches("(?i).*[x*].*")))return suffix;
         }
-        return phone.replaceAll("[^0-9]", "");
+        return value.replaceAll("[^0-9]", "");
     }
 
     private static int parseInt(String value, int fallback) {
@@ -403,13 +444,21 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
     }
 
     private static boolean isHttpsEndpoint(String value) {
-        if (!StringUtils.hasText(value)) {
-            return false;
-        }
+        if (!StringUtils.hasText(value)) return false;
         try {
             URI uri = URI.create(value.trim());
             return "https".equalsIgnoreCase(uri.getScheme()) && StringUtils.hasText(uri.getHost());
         } catch (IllegalArgumentException exception) {
+            return false;
+        }
+    }
+
+    private static boolean isKuaidi100PollEndpoint(String value) {
+        if(!isHttpsEndpoint(value))return false;
+        try {
+            URI uri=URI.create(value.trim());
+            return "poll.kuaidi100.com".equalsIgnoreCase(uri.getHost());
+        } catch(IllegalArgumentException exception) {
             return false;
         }
     }

@@ -60,12 +60,44 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
+    void kuaidi100CarrierDictionaryContainsProductsCapabilitiesAndCredentialRules() {
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        assertTrue(jdbc.queryForObject("SELECT COUNT(*) FROM logistics_carrier",Integer.class)>=75);
+        assertTrue(jdbc.queryForObject("SELECT COUNT(*) FROM logistics_carrier_product",Integer.class)>200);
+        assertEquals(1,jdbc.queryForObject("SELECT supports_cod FROM logistics_carrier WHERE carrier_code='shunfeng'",Integer.class));
+        assertEquals(1,jdbc.queryForObject("SELECT supports_cancel FROM logistics_carrier WHERE carrier_code='shunfeng'",Integer.class));
+        assertEquals(0,jdbc.queryForObject("SELECT supports_cancel FROM logistics_carrier WHERE carrier_code='zhongtong'",Integer.class));
+        assertEquals("sf_secret",jdbc.queryForObject("""
+                SELECT default_value FROM logistics_carrier_credential_field
+                WHERE carrier_code='shunfeng' AND field_code='code'
+                """,String.class));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_carrier_credential_field
+                WHERE carrier_code='yundadiantongda' AND field_code='partnerId' AND is_required=1
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_carrier_credential_field
+                WHERE carrier_code='yundadiantongda' AND field_code='code' AND is_required=1
+                """,Integer.class));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT supports_label_template FROM logistics_carrier WHERE carrier_code='sunjex'
+                """,Integer.class));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT supports_label_template FROM logistics_carrier WHERE carrier_code='dushisc'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT supports_label_template FROM logistics_carrier WHERE carrier_code='shunfeng'
+                """,Integer.class));
+    }
+
+    @Test
     void freshDatabaseMigratesAndBootstrapAssignsExpectedRoles() {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(33, jdbc.queryForObject(
+        assertEquals(36, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""

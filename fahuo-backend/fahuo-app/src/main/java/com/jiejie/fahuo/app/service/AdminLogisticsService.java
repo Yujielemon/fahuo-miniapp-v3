@@ -23,7 +23,10 @@ public class AdminLogisticsService {
     }
     private static final String WAY="""
         SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
-          l.sync_status,l.track_at,l.created_at,t.status AS task_status
+          l.label_url,l.label_order_status,l.print_status,l.cancel_status,l.kuaidi100_task_id,
+          l.sync_status,l.track_at,l.created_at,t.status AS task_status,
+          (SELECT j.status FROM logistics_provider_job j WHERE j.merchant_id=l.merchant_id
+             AND j.waybill_id=l.id AND j.job_type='TRACK_SUBSCRIBE' LIMIT 1) AS subscription_status
         FROM logistics_waybill l JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
         JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
         """;
@@ -41,8 +44,15 @@ public class AdminLogisticsService {
     public Waybill register(long m,long actor,Register c){
         if(c==null||c.orderNo()==null||c.orderNo().isBlank()||c.orderNo().length()>32||c.provider()==null
             ||!Set.of("WECHAT","EXTERNAL").contains(c.provider())||c.providerOrderNo()==null||!c.providerOrderNo().matches("[A-Za-z0-9._:-]{1,128}")
-            ||c.carrierCode()==null||!AdminShippingService.CARRIERS.containsKey(c.carrierCode())||c.trackingNo()==null||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))
+            ||c.carrierCode()==null||c.trackingNo()==null||!c.trackingNo().trim().matches("[A-Za-z0-9-]{5,64}"))
             bad("LOGISTICS_REGISTER","外部运单登记参数无效");
+        final String carrierCode;
+        try { carrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(c.carrierCode()); }
+        catch(IllegalArgumentException ex) { bad("LOGISTICS_REGISTER","快递公司编码无效"); return null; }
+        Integer carrierEnabled=jdbc.query("SELECT COUNT(*) FROM logistics_carrier WHERE carrier_code=? AND status=1",
+                r->r.next()?r.getInt(1):0,carrierCode);
+        if(carrierEnabled==null||carrierEnabled==0)bad("LOGISTICS_REGISTER","快递公司编码未在启用的承运商字典中");
+        final String legacyCarrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(carrierCode);
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
         try{return tx.execute(s->{
             Long oid=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,c.orderNo());
@@ -51,21 +61,35 @@ public class AdminLogisticsService {
                 r->r.next()?new Task(r.getLong(1),r.getString(2),r.getString(3),r.getString(4)):null,m,oid);
             if(t==null||!Set.of("PACKED","SHIPPED").contains(t.status()))bad("LOGISTICS_TASK","仅已打包或已发货订单可登记运单");
             if("PACKED".equals(t.status()))orders.requireFulfillable(m,c.orderNo());
-            if("SHIPPED".equals(t.status())&&(!Objects.equals(t.carrier(),c.carrierCode())||!Objects.equals(t.tracking(),tracking)))bad("LOGISTICS_TRACKING_MISMATCH","必须匹配已发货单号");
+            if("SHIPPED".equals(t.status())){
+                String taskCarrier=t.carrier();
+                try{taskCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(taskCarrier);}
+                catch(IllegalArgumentException ignored){}
+                if(!Objects.equals(taskCarrier,carrierCode)||!Objects.equals(t.tracking(),tracking))
+                    bad("LOGISTICS_TRACKING_MISMATCH","必须匹配已发货单号");
+            }
             Waybill existing=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.task_id=? AND l.status='ACTIVE' FOR UPDATE",r->r.next()?mapWay(r):null,m,t.id());
             if(existing!=null){
-                if(existing.provider().equals(c.provider())&&existing.providerOrderNo().equals(c.providerOrderNo())&&existing.carrierCode().equals(c.carrierCode())&&existing.trackingNo().equals(tracking))return existing;
+                String existingCarrier;
+                try{existingCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(existing.carrierCode());}
+                catch(IllegalArgumentException ignored){existingCarrier=existing.carrierCode();}
+                if(existing.provider().equals(c.provider())&&existing.providerOrderNo().equals(c.providerOrderNo())
+                        &&Objects.equals(existingCarrier,carrierCode)&&existing.trackingNo().equals(tracking))return existing;
                 bad("LOGISTICS_ACTIVE_EXISTS","已有有效运单，须核实外部取消后作废");
             }
-            // Prevent a pre-shipment registration from claiming a tracking number already shipped elsewhere.
-            var used=jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND carrier_code=? AND tracking_no=? AND id<>? FOR UPDATE",(r,n)->r.getLong(1),m,c.carrierCode(),tracking,t.id());
+            var used=jdbc.query("""
+                SELECT id FROM shipping_task
+                WHERE merchant_id=? AND carrier_code IN (?,?) AND tracking_no=? AND id<>? FOR UPDATE
+                """,(r,n)->r.getLong(1),m,carrierCode,legacyCarrierCode,tracking,t.id());
             if(!used.isEmpty())bad("LOGISTICS_DUPLICATE","物流单号已使用");
-            jdbc.update("INSERT INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,?,?,?,?,?)",m,t.id(),c.provider(),c.providerOrderNo(),c.carrierCode(),tracking,actor);
+            jdbc.update("INSERT INTO logistics_waybill(merchant_id,task_id,provider,provider_order_no,carrier_code,tracking_no,created_by) VALUES(?,?,?,?,?,?,?)",
+                    m,t.id(),c.provider(),c.providerOrderNo(),carrierCode,tracking,actor);
             long id=jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
             log(m,actor,"REGISTER",id);
             return get(m,id);
         });}catch(DuplicateKeyException e){throw BusinessException.conflict("LOGISTICS_DUPLICATE","物流单号或有效运单已存在");}
     }
+
     public Waybill get(long m,long id){
         Waybill w=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.id=?",r->r.next()?mapWay(r):null,m,id);
         if(w==null)missing();return w;
@@ -104,6 +128,8 @@ public class AdminLogisticsService {
         note=note(note);String reason=note;
         return tx.execute(s->{
             Waybill w=lock(m,id);
+            if("KUAIDI100".equals(w.provider()))
+                bad("KUAIDI100_CANCEL_REQUIRED","快递100电子面单必须先调用在线取消接口，不允许仅作本地作废");
             if("VOID".equals(w.status()))return w;
             if("SHIPPED".equals(w.taskStatus()))bad("LOGISTICS_SHIPPED","已发货运单不可作废");
             if(!jdbc.query("SELECT id FROM logistics_print_job WHERE merchant_id=? AND waybill_id=? AND status='CLAIMED' FOR UPDATE",(r,n)->r.getLong(1),m,id).isEmpty())
@@ -217,8 +243,13 @@ public class AdminLogisticsService {
         });
         String track=null;
         try{
+            String wechatCarrier=input.carrier();
+            if(input.useWechat()) {
+                try { wechatCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(input.carrier()); }
+                catch(IllegalArgumentException ignored) { /* keep legacy WeChat carrier code for historical waybills */ }
+            }
             var tracks=input.useWechat()
-                ?gateway.path(input.providerNo(),input.openid(),input.carrier(),input.tracking())
+                ?gateway.path(input.providerNo(),input.openid(),wechatCarrier,input.tracking())
                 :kuaidi100.query(input.carrier(),input.tracking(),input.recipientPhone());
             track=json.writeValueAsString(tracks);
         }catch(Exception ignored){}
@@ -251,27 +282,54 @@ public class AdminLogisticsService {
         });
         return sync(m,waybillId,actor,gateway,kuaidi100,merchantCode);
     }
-    public void applyKuaidi100Callback(String merchantCode,com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway.CallbackPayload payload){
-        if(payload==null||payload.tracks()==null)return;
+    public boolean applyKuaidi100Callback(String merchantCode,com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway.CallbackPayload payload){
+        if(payload==null||payload.tracks()==null)return false;
         final String trackJson;
         try{trackJson=json.writeValueAsString(payload.tracks());}
         catch(Exception ex){throw new IllegalStateException("序列化物流轨迹失败",ex);}
-        tx.executeWithoutResult(s->{
+        final String eventHash;
+        try{
+            eventHash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest((payload.carrierCode()+"|"+payload.trackingNo()+"|"+trackJson).getBytes(StandardCharsets.UTF_8)));
+        }catch(Exception ex){throw new IllegalStateException("物流回调摘要计算失败",ex);}
+        return Boolean.TRUE.equals(tx.execute(s->{
+            Long merchantId=jdbc.query("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",
+                r->r.next()?r.getLong(1):null,merchantCode);
+            if(merchantId==null)return false;
+            int inserted=jdbc.update("""
+                INSERT IGNORE INTO logistics_callback_event
+                (merchant_id,event_type,event_hash,carrier_code,tracking_no,event_status)
+                VALUES(?,'TRACK',?,?,?,'RECEIVED')
+                """,merchantId,eventHash,payload.carrierCode(),payload.trackingNo());
+            if(inserted!=1){
+                String old=jdbc.query("SELECT event_status FROM logistics_callback_event WHERE merchant_id=? AND event_hash=?",
+                    r->r.next()?r.getString(1):null,merchantId,eventHash);
+                if("MATCHED".equals(old))return true;
+                if(!"UNMATCHED".equals(old))return false;
+            }
+            String canonical=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(payload.carrierCode());
             Long waybillId=jdbc.query("""
                 SELECT l.id FROM logistics_waybill l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
-                JOIN sys_merchant m ON m.id=l.merchant_id AND m.status=1
-                WHERE m.merchant_code=? AND l.carrier_code=? AND l.tracking_no=? AND l.status='ACTIVE' AND t.status='SHIPPED'
+                WHERE l.merchant_id=? AND l.carrier_code IN (?,?) AND l.tracking_no=?
+                  AND l.status='ACTIVE' AND t.status='SHIPPED'
                 LIMIT 1 FOR UPDATE
-                """,r->r.next()?r.getLong(1):null,merchantCode,payload.carrierCode(),payload.trackingNo());
-            if(waybillId==null)return;
+                """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+            if(waybillId==null){
+                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                    merchantId,eventHash);
+                return false;
+            }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
             String callbackKey=UUID.randomUUID().toString();
             jdbc.update("""
                 UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',track_json=?,track_at=NOW(3)
-                WHERE id=? AND status='ACTIVE'
-                """,callbackKey,trackJson,waybillId);
-        });
+                WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                """,callbackKey,trackJson,merchantId,waybillId);
+            jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
+                merchantId,eventHash);
+            return true;
+        }));
     }
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
     public PrintJob cancelQueued(long m,long id,long actor,String note){
@@ -284,11 +342,13 @@ public class AdminLogisticsService {
     private void log(long m,long actor,String action,long id){logs.record(m,actor,"LOGISTICS",action,"WAYBILL",id,"物流面单操作",null,null);}
     private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
     private void missing(){throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流任务不存在");}
-    private Waybill mapWay(java.sql.ResultSet r)throws java.sql.SQLException{return new Waybill(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class),r.getString(13));}
+    private Waybill mapWay(java.sql.ResultSet r)throws java.sql.SQLException{return new Waybill(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),r.getObject(17,LocalDateTime.class),r.getString(18),r.getString(19));}
     private PrintJob mapJob(java.sql.ResultSet r)throws java.sql.SQLException{return new PrintJob(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getObject(8,Long.class),r.getObject(9,LocalDateTime.class),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class));}
     private record Task(long id,String status,String carrier,String tracking){}
     public record Register(String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo){}
-    public record Waybill(long id,long taskId,String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo,String status,String labelSha256,String syncStatus,LocalDateTime trackAt,LocalDateTime createdAt,String taskStatus){}
+    public record Waybill(long id,long taskId,String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo,
+        String status,String labelSha256,String labelUrl,String labelOrderStatus,String printStatus,String cancelStatus,
+        String kuaidi100TaskId,String syncStatus,LocalDateTime trackAt,LocalDateTime createdAt,String taskStatus,String subscriptionStatus){}
     public record PrintCommand(Long waybillId,String mode,String requestKey,String reason){}
     public record Finish(String status,String note){}
     public record PrintJob(long id,long waybillId,String mode,String status,String labelSha256,String reason,long createdBy,Long claimedBy,LocalDateTime claimAt,String resultNote,LocalDateTime finishedAt,LocalDateTime createdAt){}

@@ -8,6 +8,7 @@ on:
       - feature/stage1-price-center
       - feature/consumer-profile-customer-no
       - feature/kuaidi100-account-config
+      - feature/kuaidi100-electronic-waybill
   pull_request:
     branches:
       - main

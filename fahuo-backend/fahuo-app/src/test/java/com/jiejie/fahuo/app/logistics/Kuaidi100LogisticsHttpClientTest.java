@@ -26,10 +26,34 @@ class Kuaidi100LogisticsHttpClientTest {
     void mapsCarrierCodesAndRejectsUnsupported() {
         assertEquals("shunfeng", Kuaidi100LogisticsHttpClient.toKuaidi100Code("sf"));
         assertEquals("jtexpress", Kuaidi100LogisticsHttpClient.toKuaidi100Code("JT"));
+        assertEquals("debangwuliu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("debangwuliu"));
+        assertEquals("debangwuliu", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("debangwuliu"));
+        assertEquals("annengwuliu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("annengwuliu"));
+        assertEquals("drxb", Kuaidi100LogisticsHttpClient.toKuaidi100Code("drxb"));
+        assertEquals("feisu", Kuaidi100LogisticsHttpClient.toKuaidi100Code("feisu"));
+        assertEquals("kaiyuan", Kuaidi100LogisticsHttpClient.toKuaidi100Code("kaiyuan"));
+        assertEquals("futurecarrier", Kuaidi100LogisticsHttpClient.toKuaidi100Code("futurecarrier"));
+        assertEquals("futurecarrier", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("futurecarrier"));
         assertEquals("SF", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("shunfeng"));
         assertEquals("YUNDA", Kuaidi100LogisticsHttpClient.fromKuaidi100Code("YUNDA"));
-        assertThrows(IllegalStateException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN"));
-        assertThrows(IllegalStateException.class, () -> Kuaidi100LogisticsHttpClient.fromKuaidi100Code("unknown"));
+        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.toKuaidi100Code("UNKNOWN_CARRIER"));
+        assertThrows(IllegalArgumentException.class, () -> Kuaidi100LogisticsHttpClient.fromKuaidi100Code("unknown_carrier"));
+    }
+
+    @Test
+    void normalizesVirtualAndFormattedPhonesWithoutTruncatingNormalNumbers() {
+        assertEquals("1234",Kuaidi100LogisticsHttpClient.sanitizePhone("13800138000-1234"));
+        assertEquals("1234",Kuaidi100LogisticsHttpClient.sanitizePhone("138****0000-1234"));
+        assertEquals("13800138000",Kuaidi100LogisticsHttpClient.sanitizePhone("138-0013-8000"));
+    }
+
+    @Test
+    void requiresPhoneForShunfengAndZhongtongBeforeCallingProvider() {
+        Kuaidi100LogisticsHttpClient client=new Kuaidi100LogisticsHttpClient(
+                true,true,"customer","key","https://example.com/callback","salt",
+                "https://poll.kuaidi100.com/poll/query.do","https://poll.kuaidi100.com/poll",JSON);
+        assertThrows(IllegalArgumentException.class,()->client.query("shunfeng","SF123456789",""));
+        assertThrows(IllegalArgumentException.class,()->client.query("zhongtong","ZT123456789",""));
     }
 
     @Test
@@ -131,9 +155,10 @@ class Kuaidi100LogisticsHttpClientTest {
         final Kuaidi100LogisticsGateway.CallbackPayload[] captured = new Kuaidi100LogisticsGateway.CallbackPayload[1];
         AdminLogisticsService stubLogistics = new AdminLogisticsService(null, null, null, null) {
             @Override
-            public void applyKuaidi100Callback(String merchantCode, Kuaidi100LogisticsGateway.CallbackPayload payload) {
+            public boolean applyKuaidi100Callback(String merchantCode, Kuaidi100LogisticsGateway.CallbackPayload payload) {
                 assertEquals("fahuo", merchantCode);
                 captured[0] = payload;
+                return true;
             }
         };
 

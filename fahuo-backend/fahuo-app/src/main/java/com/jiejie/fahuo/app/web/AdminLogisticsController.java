@@ -8,7 +8,6 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.util.StringUtils;
 @RestController
 @RequestMapping("/api/v1/admin/logistics")
 @PreAuthorize("hasAuthority('LOGISTICS_READ')")
@@ -17,19 +16,10 @@ public class AdminLogisticsController {
     private final com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway;
     private final com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100;
     private final String merchantCode;
-    private final boolean labelSigningCredentialsReady;
     public AdminLogisticsController(AdminLogisticsService s,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,
         com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100,
-        @org.springframework.beans.factory.annotation.Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
-        @org.springframework.beans.factory.annotation.Value("${fahuo.logistics.kuaidi100.key:}") String apiKey,
-        @org.springframework.beans.factory.annotation.Value("${fahuo.logistics.kuaidi100.secret:}") String apiSecret){
+        @org.springframework.beans.factory.annotation.Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode){
         this.s=s;this.gateway=gateway;this.kuaidi100=kuaidi100;this.merchantCode=merchantCode;
-        this.labelSigningCredentialsReady=StringUtils.hasText(apiKey)&&StringUtils.hasText(apiSecret);
-    }
-    @GetMapping("/kuaidi100/status")
-    public ApiResponse<Kuaidi100Status> kuaidi100Status(){
-        return ApiResponse.success(new Kuaidi100Status(kuaidi100.enabled(),kuaidi100.subscriptionEnabled(),
-            kuaidi100.callbackEnabled(),labelSigningCredentialsReady));
     }
     @PostMapping("/waybills/{id}/sync") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_SYNC')")
     public ApiResponse<AdminLogisticsService.Waybill> sync(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.sync(p.merchantId(),id,p.staffId(),gateway,kuaidi100,merchantCode));}
@@ -63,6 +53,5 @@ public class AdminLogisticsController {
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM).header(HttpHeaders.CONTENT_DISPOSITION,"attachment; filename=\"waybill-"+id+".pdf\"")
             .header("X-Content-Type-Options","nosniff").cacheControl(CacheControl.noStore()).body(data);
     }
-    public record Kuaidi100Status(boolean queryEnabled,boolean subscriptionReady,boolean callbackVerificationReady,boolean labelSigningCredentialsReady){}
     public record Note(String note){}
 }
