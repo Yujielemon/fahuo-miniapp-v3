@@ -26,5 +26,5 @@ CREATE TABLE order_fulfillment_event (
     CONSTRAINT ck_order_fulfillment_event_actor
         CHECK((actor_type='SYSTEM' AND operator_id IS NULL) OR (actor_type='STAFF' AND operator_id IS NOT NULL)),
     CONSTRAINT ck_order_fulfillment_event_action
-        CHECK(action IN ('AUTO_CREATE','START_PICKING','PACK'))
+        CHECK(action IN ('AUTO_CREATE','START_PICKING','PACK','CANCEL_REFUND'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='仓库履约任务操作审计';
