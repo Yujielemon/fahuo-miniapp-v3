@@ -1461,23 +1461,23 @@ class Stage0MysqlIntegrationTest {
         assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
 
         var firstParcel=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
-                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),4L)),null)).packages().get(0);
         assertEquals("DRAFT",firstParcel.status());
         assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
-                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-overalloc-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),7L)),null)));
         var cancelledDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
-                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-cancel-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),6L)),null)).packages().get(1);
         assertEquals(0L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
         fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor);
         assertEquals(6L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
         var secondDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
-                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-002",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),5L)),null)).packages().stream()
                 .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
