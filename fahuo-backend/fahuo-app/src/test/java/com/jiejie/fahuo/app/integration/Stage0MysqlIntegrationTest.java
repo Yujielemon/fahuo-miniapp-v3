@@ -2056,7 +2056,8 @@ class Stage0MysqlIntegrationTest {
         var trackGateway=new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway(){
             public boolean enabled(){return true;}
             public java.util.List<Track> path(String no,String openid,String carrier,String tracking){
-                assertEquals("wx-order-test",no);assertEquals("payment-test-openid",openid);// WeChat Logistics Assistant delivery_id uses its own uppercase carrier ID (SF),
+                assertEquals("wx-order-test",no);assertEquals("payment-test-openid",openid);
+                // WeChat Logistics Assistant delivery_id uses its own uppercase carrier ID (SF),
                 // while Kuaidi100 uses the lowercase com code (shunfeng).
                 assertEquals("SF",carrier);assertEquals("SF987654321",tracking);
                 return java.util.List.of(new Track(1700000000L,100001,"已揽收"));
