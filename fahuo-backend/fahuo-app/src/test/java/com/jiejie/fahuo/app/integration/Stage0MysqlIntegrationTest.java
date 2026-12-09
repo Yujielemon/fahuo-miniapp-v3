@@ -1661,7 +1661,63 @@ class Stage0MysqlIntegrationTest {
                 new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,tm,operationLogs),operationLogs);
         var restock=restockService.submit(merchantId,submitter,
                 new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(toPay.orderNo(),"split-restock-key-001","两仓实物均已核实",true));
-        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核").status());
+        // Race two real package-service transactions (different warehouse tasks) against
+        // the refund approval. All three must serialize on sales_order before touching
+        // fulfillment/package rows; task-first locking can deadlock against refund review.
+        long legacyPackageId=jdbc.queryForObject("""
+                SELECT id FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
+                """,Long.class,merchantId,fulfillmentB);
+        var lockPool=java.util.concurrent.Executors.newFixedThreadPool(3);
+        var lockReady=new java.util.concurrent.CountDownLatch(3);
+        var lockStart=new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<com.jiejie.fahuo.app.service.AdminRefundRestockService.Restock> approveCall=()->{
+                lockReady.countDown();
+                if(!lockStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IllegalStateException("refund/package lock race start timed out");
+                return restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核");
+            };
+            java.util.concurrent.Callable<String> packFirstWarehouse=()->{
+                lockReady.countDown();
+                if(!lockStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IllegalStateException("first package lock race start timed out");
+                try {
+                    return fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
+                            .packages().stream().filter(p->p.packageId()==firstParcel.packageId())
+                            .findFirst().orElseThrow().status();
+                } catch(BusinessException expectedRefundConflict) {
+                    return "BLOCKED_BY_REFUND";
+                }
+            };
+            java.util.concurrent.Callable<String> packSecondWarehouse=()->{
+                lockReady.countDown();
+                if(!lockStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IllegalStateException("second package lock race start timed out");
+                try {
+                    return fulfillmentService.packPackage(merchantId,fulfillmentB,legacyPackageId,fulfillmentActor)
+                            .packages().stream().filter(p->p.packageId()==legacyPackageId)
+                            .findFirst().orElseThrow().status();
+                } catch(BusinessException expectedRefundConflict) {
+                    return "BLOCKED_BY_REFUND";
+                }
+            };
+            var approvalFuture=lockPool.submit(approveCall);
+            var firstPackageFuture=lockPool.submit(packFirstWarehouse);
+            var secondPackageFuture=lockPool.submit(packSecondWarehouse);
+            assertTrue(lockReady.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            lockStart.countDown();
+            assertEquals("APPROVED",approvalFuture.get(20,java.util.concurrent.TimeUnit.SECONDS).status());
+            assertTrue(java.util.List.of("PACKED","BLOCKED_BY_REFUND").contains(
+                    firstPackageFuture.get(20,java.util.concurrent.TimeUnit.SECONDS)));
+            assertTrue(java.util.List.of("PACKED","BLOCKED_BY_REFUND").contains(
+                    secondPackageFuture.get(20,java.util.concurrent.TimeUnit.SECONDS)));
+        } finally {
+            lockStart.countDown();
+            lockPool.shutdownNow();
+            assertTrue(lockPool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));
+        }
+        // Repeating the same approval remains idempotent after the concurrent race.
         assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核").status());
         assertEquals(10L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
                 Long.class,merchantId,warehouseId,skuId));
