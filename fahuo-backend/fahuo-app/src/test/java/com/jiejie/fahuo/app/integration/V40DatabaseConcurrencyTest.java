@@ -405,14 +405,24 @@ class V40DatabaseConcurrencyTest {
     @Test
     void cancelledOrShippedFulfillmentTaskCannotAcceptNewPackage() {
         jdbc.update("UPDATE fulfillment_task SET status='CANCELLED' WHERE id=100");
+        assertCannotCreatePackage(100, "CLOSED-CANCELLED");
+        jdbc.update("UPDATE fulfillment_task SET status='SHIPPED' WHERE id=101");
+        assertCannotCreatePackage(101, "CLOSED-SHIPPED");
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM parcel WHERE package_no IN ('CLOSED-CANCELLED','CLOSED-SHIPPED')",
+                Integer.class));
+    }
+
+    private void assertCannotCreatePackage(long task, String packageNo) {
         assertThrows(IllegalStateException.class, () -> tx.executeWithoutResult(status -> {
-            lockTask(1, 100);
-            String state = jdbc.queryForObject("SELECT status FROM fulfillment_task WHERE id=100", String.class);
+            lockTask(1, task);
+            String state = jdbc.queryForObject(
+                    "SELECT status FROM fulfillment_task WHERE merchant_id=1 AND id=?",
+                    String.class, task);
             if (!"PICKING".equals(state) && !"PACKED".equals(state)) {
                 throw new IllegalStateException("fulfillment task is not packageable: " + state);
             }
-            createParcel(1, 100, "CLOSED-TASK", "CLOSED-TASK-REQ");
+            createParcel(1, task, packageNo, packageNo + "-REQ");
         }));
-        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM parcel WHERE package_no='CLOSED-TASK'", Integer.class));
     }
 }
