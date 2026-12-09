@@ -15,6 +15,7 @@ interface TaskRow {
 }
 interface TaskItem {orderItemId:number;productName:string;styleCode:string;skuCode:string;specification:string;quantity:number}
 interface Event {actorType:string;operatorId:number|null;action:string;note:string|null;createdAt:string}
+interface Address {recipientName:string;phone:string;province:string;city:string;district:string;detailAddress:string}
 interface Detail {task:TaskRow;items:TaskItem[];events:Event[]}
 interface Page {items:TaskRow[];total:number;page:number;pageSize:number}
 interface CheckItem {orderItemId:number;quantity:number}
@@ -22,7 +23,7 @@ interface CheckItem {orderItemId:number;quantity:number}
 const rows=ref<TaskRow[]>([]),warehouses=ref<Warehouse[]>([]),total=ref(0),page=ref(1)
 const state=ref('WAITING'),orderNo=ref(''),warehouseId=ref<number>()
 const loading=ref(false),busy=ref(false),visible=ref(false)
-const detail=ref<Detail|null>(null),checks=ref<Record<number,number|undefined>>({})
+const detail=ref<Detail|null>(null),checks=ref<Record<number,number|undefined>>({}),address=ref<Address|null>(null)
 let requestSeq=0,detailSeq=0
 
 const statusLabels:Record<string,string>={
@@ -53,7 +54,7 @@ async function load(){
 function search(){page.value=1;void load()}
 
 async function open(id:number){
-  const seq=++detailSeq;visible.value=true;detail.value=null;checks.value={}
+  const seq=++detailSeq;visible.value=true;detail.value=null;checks.value={};address.value=null
   try{
     const {data}=await http.get<ApiResponse<Detail>>(base+'/'+id)
     if(data.code!=='SUCCESS')throw new Error(data.message)
@@ -62,6 +63,16 @@ async function open(id:number){
       checks.value={}
     }
   }catch(e){if(seq===detailSeq)ElMessage.error(getErrorMessage(e))}
+}
+async function revealAddress(){
+  const task=detail.value?.task;if(!task||busy.value)return
+  const seq=detailSeq;busy.value=true
+  try{
+    const {data}=await http.get<ApiResponse<Address>>('/v1/admin/orders/'+encodeURIComponent(task.orderNo)+'/address')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(seq===detailSeq&&visible.value)address.value=data.data
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{busy.value=false}
 }
 async function startPicking(){
   const task=detail.value?.task;if(!task||busy.value)return
@@ -162,6 +173,12 @@ onMounted(async()=>{
           <el-descriptions-item label="商品种类">{{detail.task.itemCount}}</el-descriptions-item>
           <el-descriptions-item label="本仓库分配数量">{{detail.task.totalQuantity}}</el-descriptions-item>
         </el-descriptions>
+        <h3>收货信息</h3>
+        <el-button v-if="auth.hasPermission('ORDER_READ')&&auth.hasPermission('ORDER_ADDRESS_READ')&&!address" :loading="busy" @click="revealAddress">查看历史收货地址（记录审计）</el-button>
+        <div v-if="address" style="margin:8px 0;color:#606266">
+          {{address.recipientName}} {{address.phone}}
+          {{address.province}}{{address.city}}{{address.district}}{{address.detailAddress}}
+        </div>
         <h3>本仓库商品拣货清单</h3>
         <el-table :data="detail.items" border>
           <el-table-column prop="productName" label="商品名称" min-width="150"/>
