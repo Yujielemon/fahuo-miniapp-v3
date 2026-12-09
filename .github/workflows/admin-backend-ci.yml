@@ -76,6 +76,16 @@ jobs:
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          check-latest: false
+      - name: Verify Python installation
+        run: |
+          command -v python
+          python --version
+          python -c "import pathlib, xml.etree.ElementTree"
       - name: Require MySQL integration tests to execute
         working-directory: fahuo-backend
         run: |
