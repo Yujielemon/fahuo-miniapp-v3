@@ -111,6 +111,16 @@ class V40MigrationRecoveryTest {
                 ) ENGINE=InnoDB
                 """);
         jdbc.execute("""
+                CREATE TABLE logistics_package_item (
+                    merchant_id BIGINT UNSIGNED NOT NULL,
+                    fulfillment_id BIGINT UNSIGNED NOT NULL,
+                    package_id BIGINT UNSIGNED NOT NULL,
+                    order_item_id BIGINT UNSIGNED NOT NULL,
+                    quantity BIGINT UNSIGNED NOT NULL,
+                    PRIMARY KEY(merchant_id,package_id,order_item_id)
+                ) ENGINE=InnoDB
+                """);
+        jdbc.execute("""
                 CREATE TABLE sales_order_item_reservation (
                     merchant_id BIGINT UNSIGNED NOT NULL,
                     order_id BIGINT UNSIGNED NOT NULL,
