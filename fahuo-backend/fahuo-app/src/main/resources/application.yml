@@ -64,6 +64,8 @@ fahuo:
     public-base-url: ${FAHUO_PUBLIC_FILE_BASE_URL:}
   consumer:
     merchant-code: ${FAHUO_CONSUMER_MERCHANT_CODE:fahuo}
+    # Experimental checkout: keep false until package fulfillment is fully verified.
+    multi-warehouse-checkout-enabled: ${FAHUO_MULTI_WAREHOUSE_CHECKOUT_ENABLED:false}
     wechat:
       app-id: ${WECHAT_MINIAPP_APP_ID:}
       app-secret: ${WECHAT_MINIAPP_APP_SECRET:}
