@@ -50,6 +50,10 @@ jobs:
           rm -rf "$probe"
       - name: Checkout
         uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: init.defaultObjectFormat
+          GIT_CONFIG_VALUE_0: sha256
         with:
           ref: ${{ github.ref }}
       - name: Set up Java 21
@@ -108,6 +112,10 @@ jobs:
           rm -rf "$probe"
       - name: Checkout
         uses: actions/checkout@v4
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: init.defaultObjectFormat
+          GIT_CONFIG_VALUE_0: sha256
         with:
           ref: ${{ github.ref }}
       - name: Set up Node.js 24
