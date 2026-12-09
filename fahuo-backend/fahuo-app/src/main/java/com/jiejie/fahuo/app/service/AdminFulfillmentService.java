@@ -298,10 +298,12 @@ public class AdminFulfillmentService {
             List<PackageItemCommand> lines=packageItemCommands(merchantId,fulfillmentId,packageId);
             if(lines.isEmpty())bad("FULFILLMENT_PACKAGE_EMPTY","空包裹不能完成打包");
             validatePackageItems(merchantId,fulfillmentId,expected,packageId,lines);
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET status='PACKED',packed_by=?,packed_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
                     """,actor,merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，打包未生效");
             event(merchantId,locked,actor,"PACKAGE_PACK","包裹 "+parcel.packageNo()+" 已完成打包");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_PACK",
                     "LOGISTICS_PACKAGE",packageId,"包裹完成打包 "+parcel.packageNo(),null,null);
