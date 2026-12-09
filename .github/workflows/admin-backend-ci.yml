@@ -134,6 +134,8 @@ jobs:
         run: npm ci
       - name: Build admin
         working-directory: fahuo-admin
+        env:
+          NODE_OPTIONS: --max-old-space-size=1536
         run: npm run build
       - name: Upload admin distribution
         uses: actions/upload-artifact@v4
