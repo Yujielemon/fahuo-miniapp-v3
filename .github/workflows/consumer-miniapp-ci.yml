@@ -2,8 +2,6 @@ name: Consumer Mini Program and Backend CI
 
 on:
   push:
-    branches-ignore:
-      - ci/ci-01-seven-runner-hardening
     paths:
       - "fahuo-backend/**"
       - "miniprogram/**"

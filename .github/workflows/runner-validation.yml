@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - ci/ci-01-seven-runner-hardening
+    paths-ignore:
+      - ".github/workflows/**"
   workflow_dispatch:
 
 permissions:
@@ -51,6 +53,7 @@ jobs:
           cache-dependency-path: |
             fahuo-backend/pom.xml
             fahuo-backend/**/pom.xml
+          cache-read-only: true
 
       - name: Set up Node.js 24
         uses: actions/setup-node@v7
