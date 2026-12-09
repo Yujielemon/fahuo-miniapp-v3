@@ -37,7 +37,10 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
         current=s;
         try{
             prepareDiagnosticAccount();
-            try(Connection c=connect()){s.baseline=counter(c);}
+            try(Connection c=connect()){
+                s.baseline=counter(c);
+                s.timeoutBaseline=metric(c,"lock_timeouts");
+            }
         }catch(Exception e){s.note("baseline",e);}
         s.executor=Executors.newSingleThreadScheduledExecutor(r->{
             Thread t=new Thread(r,"mysql-lock-diagnostics");t.setDaemon(true);return t;
@@ -83,6 +86,19 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
         s.expectedDeadlock=true;
     }
 
+    // R4 must prove zero unexpected deadlocks, not merely zero propagated exceptions.
+    void verifyNoUnexpectedDeadlocks() throws Exception {
+        Session s=Objects.requireNonNull(current);
+        long after,timeouts;
+        try(Connection c=connect()){after=counter(c);timeouts=metric(c,"lock_timeouts");}
+        if(s.baseline<0||after!=s.baseline||s.timeoutBaseline<0||timeouts!=s.timeoutBaseline){
+            capture(s,"unexpected-deadlock-counter",null);
+            throw new AssertionError("R4 lock counters unavailable or increased: deadlocks="+s.baseline+"/"+after
+                    +" timeouts="+s.timeoutBaseline+"/"+timeouts);
+        }
+        capture(s,"pressure-accepted",null);
+    }
+
     void verifyTimeout(Throwable failure)throws Exception{
         if(!hasCode(failure,1205))throw new AssertionError("Expected MySQL 1205");
         capture(Objects.requireNonNull(current),"expected-timeout",failure);
@@ -98,10 +114,19 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
     private static Statement statement(Connection c)throws SQLException{
         Statement s=c.createStatement();s.setQueryTimeout(2);return s;
     }
-    private static long counter(Connection c)throws SQLException{
-        try(Statement s=statement(c);ResultSet r=s.executeQuery("SHOW GLOBAL STATUS LIKE 'Innodb_deadlocks'")){
-            if(!r.next())throw new SQLException("Innodb_deadlocks unavailable");
-            return r.getLong(2);
+    private static long counter(Connection c)throws SQLException{return metric(c,"lock_deadlocks");}
+    // MySQL Community 8.4 exposes these InnoDB counters in INNODB_METRICS,
+    // not the MariaDB/Percona-specific global status name used previously.
+    private static long metric(Connection c,String name)throws SQLException{
+        try(PreparedStatement p=c.prepareStatement("SELECT `COUNT`,STATUS FROM INFORMATION_SCHEMA.INNODB_METRICS WHERE NAME=?")){
+            p.setQueryTimeout(2);p.setString(1,name);
+            try(ResultSet r=p.executeQuery()){
+                if(!r.next()||!"enabled".equalsIgnoreCase(r.getString(2)))
+                    throw new SQLException("Required InnoDB metric unavailable or disabled","HY000");
+                long value=r.getLong(1);
+                if(r.wasNull()||value<0)throw new SQLException("Invalid InnoDB metric","HY000");
+                return value;
+            }
         }
     }
 
@@ -191,9 +216,10 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
     }
 
     private Evidence capture(Session s,String kind,Throwable failure)throws java.io.IOException{
-        long after=-1;String g="";
+        long after=-1,timeoutAfter=-1;String g="";
         try(Connection c=connect()){
             after=counter(c);
+            timeoutAfter=metric(c,"lock_timeouts");
             if(s.baseline>=0&&after>s.baseline){
                 try(Statement q=statement(c);ResultSet r=q.executeQuery("SHOW ENGINE INNODB STATUS")){
                     g=graph(r.next()?r.getString("Status"):null,mysql.getDatabaseName(),sql->digest(c,sql));
@@ -204,6 +230,7 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
         String report="kind="+kind+"\ntest="+s.suite+"."+s.method+"\ncollected_utc="+Instant.now()
                 +"\nrun_id="+metadata(System.getenv("GITHUB_RUN_ID"))+"\ncommit="+metadata(System.getenv("GITHUB_SHA"))
                 +"\ninnodb_deadlocks_before="+s.baseline+"\ninnodb_deadlocks_after="+after
+                +"\ninnodb_lock_timeouts_before="+s.timeoutBaseline+"\ninnodb_lock_timeouts_after="+timeoutAfter
                 +"\nnew_deadlock="+fresh+"\nmysql_error_codes="+codes(failure)
                 +"\n\nLATEST GRAPH (last detected only)\n"+(g.isEmpty()?"[no new graph or unavailable]\n":g)
                 +"\nLIVE WAIT SAMPLES (may be empty after victim rollback)\n"+s.samples()
@@ -229,7 +256,7 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
     private record Evidence(boolean newDeadlock,String graph){}
     private static final class Session{
         final String suite,method;final Deque<String> waits=new ArrayDeque<>();final Set<String> errors=new LinkedHashSet<>();
-        long baseline=-1;boolean expectedDeadlock;Throwable failure;ScheduledExecutorService executor;
+        long baseline=-1,timeoutBaseline=-1;boolean expectedDeadlock;Throwable failure;ScheduledExecutorService executor;
         Session(String suite,String method){this.suite=suite;this.method=method;}
         synchronized void add(String sample){if(waits.size()>=12)waits.removeFirst();waits.addLast(sample);}
         synchronized String samples(){return waits.isEmpty()?"[none]\n":String.join("\n",waits);}
