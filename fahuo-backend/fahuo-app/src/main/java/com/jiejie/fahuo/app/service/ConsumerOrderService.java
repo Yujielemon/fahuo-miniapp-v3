@@ -44,6 +44,9 @@ public class ConsumerOrderService {
     private final String merchantCode;
     private final WechatLogisticsGateway wechatLogistics;
     private final Kuaidi100LogisticsGateway kuaidi100;
+    // Experimental checkout only. Keep disabled until package-level fulfillment is ready.
+    @Value("${fahuo.consumer.multi-warehouse-checkout-enabled:false}")
+    private boolean multiWarehouseCheckoutEnabled;
 
     public ConsumerOrderService(
             JdbcTemplate jdbc,
@@ -117,7 +120,7 @@ public class ConsumerOrderService {
         if (lines.isEmpty()) blockingReasons.add("CART_EMPTY");
         if (lines.stream().anyMatch(line -> !line.sellable())) blockingReasons.add("SKU_UNAVAILABLE");
         if (!allPricesAvailable) blockingReasons.add("PRICE_UNAVAILABLE");
-        if (!stock.singleWarehouseFulfillable()) blockingReasons.add("ORDER_STOCK_NOT_ENOUGH");
+        if (!canAllocate(stock)) blockingReasons.add("ORDER_STOCK_NOT_ENOUGH");
         if (selectedAddress == null) blockingReasons.add("ADDRESS_REQUIRED");
         if (!shippingConfigured) blockingReasons.add("SHIPPING_FEE_NOT_CONFIGURED");
 
@@ -140,7 +143,9 @@ public class ConsumerOrderService {
                     line.sellable(),
                     stockItem.totalAvailable(),
                     stockItem.maxSingleWarehouseAvailable(),
-                    stockItem.stockAvailable(),
+                    multiWarehouseCheckoutEnabled
+                            ? stockItem.totalAvailable() >= aggregateQuantity(lines).get(line.skuId())
+                            : stockItem.stockAvailable(),
                     line.sellable()
                             ? (priceAvailable ? null : "PRICE_UNAVAILABLE")
                             : "SKU_UNAVAILABLE",
@@ -158,14 +163,15 @@ public class ConsumerOrderService {
                 shippingFee,
                 payableAmount,
                 allPricesAvailable,
-                stock.singleWarehouseFulfillable(),
+                canAllocate(stock),
                 shippingConfigured,
                 !blockingReasons.isEmpty() ? false : true,
                 stock.warehouseId(),
                 stock.warehouseName(),
                 List.copyOf(blockingReasons),
                 blockingReasons.isEmpty()?fingerprint(principal,lines,quoteByScope,selectedAddress,shippingFee):null,
-                principal.merchantId()+":"+principal.customerId()
+                principal.merchantId()+":"+principal.customerId(),
+                stock.multiWarehouseStockAvailable()
         );
     }
 
@@ -239,21 +245,29 @@ public class ConsumerOrderService {
         if(expectedFingerprint!=null&&!actualFingerprint.equals(expectedFingerprint))
             throw BusinessException.conflict("ORDER_CONFIRMATION_CHANGED","商品、价格、运费或收货地址已变化，请重新确认");
         StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, true);
-        if (!stock.singleWarehouseFulfillable() || stock.warehouseId() == null) {
-            throw BusinessException.conflict(
-                    "ORDER_STOCK_NOT_ENOUGH",
-                    "当前没有单一仓库能够满足本订单全部商品库存；本阶段暂不自动跨仓拆单");
+        if (!canAllocate(stock) || stock.allocations().isEmpty()) {
+            throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
+                    stock.multiWarehouseStockAvailable()
+                        ? "当前库存须跨仓分配，但跨仓下单尚未启用"
+                        : "可用库存不足，请刷新订单确认页");
         }
 
-        Map<Long, Long> requiredBySku = aggregateQuantity(lines);
-        for (Map.Entry<Long, Long> entry : requiredBySku.entrySet()) {
+        var allocations = stock.allocations().stream().sorted(java.util.Comparator
+                .comparingLong(WarehouseAllocationPlanner.Allocation::warehouseId)
+                .thenComparingLong(WarehouseAllocationPlanner.Allocation::skuId)).toList();
+        long primaryWarehouseId = stock.allocations().getFirst().warehouseId();
+        String fulfillmentMode = stock.singleWarehouseFulfillable() ? "SINGLE" : "MULTI";
+        Map<Long, Map<Long, Long>> remainingBySku = new HashMap<>();
+        for (var allocation : allocations) {
+            remainingBySku.computeIfAbsent(allocation.skuId(), ignored -> new LinkedHashMap<>())
+                    .put(allocation.warehouseId(), allocation.quantity());
             int changed = jdbc.update("""
                     UPDATE inventory
                     SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
                     WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
                       AND on_hand_qty-reserved_qty>=?
-                    """, entry.getValue(), principal.merchantId(),
-                    stock.warehouseId(), entry.getKey(), entry.getValue());
+                    """, allocation.quantity(), principal.merchantId(),
+                    allocation.warehouseId(), allocation.skuId(), allocation.quantity());
             if (changed != 1) {
                 throw BusinessException.conflict(
                         "ORDER_STOCK_NOT_ENOUGH", "商品库存刚刚发生变化，请刷新订单确认页");
@@ -268,16 +282,16 @@ public class ConsumerOrderService {
         BigDecimal payableAmount = itemAmount.add(shippingFee);
         jdbc.update("""
                 INSERT INTO sales_order
-                    (merchant_id, order_no, customer_id, address_id, warehouse_id,
+                    (merchant_id, order_no, customer_id, address_id, warehouse_id, fulfillment_mode,
                      idempotency_key, confirmation_fingerprint, order_status, payment_status, fulfillment_status,
                      currency, item_amount, discount_amount, shipping_fee, payable_amount,
                      paid_amount, recipient_name_snapshot, recipient_phone_snapshot,
                      address_snapshot, remark, created_at, payment_deadline_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', 'UNFULFILLED',
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT', 'UNPAID', 'UNFULFILLED',
                         'CNY', ?, 0.00, ?, ?, 0.00, ?, ?, ?, ?, ?, ?)
                 """,
                 principal.merchantId(), orderNo, principal.customerId(), addressId,
-                stock.warehouseId(), idempotencyKey,expectedFingerprint,
+                primaryWarehouseId, fulfillmentMode, idempotencyKey,expectedFingerprint,
                 itemAmount, shippingFee, payableAmount,
                 address.recipientName(), address.phone(), addressSnapshot,
                 safeRemark, Timestamp.valueOf(createdAt), Timestamp.valueOf(paymentDeadlineAt));
@@ -300,22 +314,33 @@ public class ConsumerOrderService {
                     specificationSnapshot, quote.unitPrice(), line.quantity(),
                     quote.lineAmount(), quote.priceSource(), priceSnapshot);
             Long orderItemId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-            jdbc.update("""
-                    INSERT INTO sales_order_item_reservation
-                        (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
-                    VALUES (?, ?, ?, ?, ?, ?, 'RESERVED')
-                    """, principal.merchantId(), orderId, orderItemId,
-                    stock.warehouseId(), line.skuId(), line.quantity());
+            long remaining = line.quantity();
+            for (var entry : remainingBySku.get(line.skuId()).entrySet()) {
+                long quantity = Math.min(remaining, entry.getValue());
+                if (quantity == 0) continue;
+                jdbc.update("""
+                        INSERT INTO sales_order_item_reservation
+                            (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
+                        VALUES (?, ?, ?, ?, ?, ?, 'RESERVED')
+                        """, principal.merchantId(), orderId, orderItemId,
+                        entry.getKey(), line.skuId(), quantity);
+                entry.setValue(entry.getValue() - quantity);
+                remaining -= quantity;
+                if (remaining == 0) break;
+            }
+            if (remaining != 0) throw new IllegalStateException("订单商品分配数量不足，回滚整单");
         }
+        if (remainingBySku.values().stream().flatMap(m -> m.values().stream()).anyMatch(q -> q != 0))
+            throw new IllegalStateException("仓库分配存在剩余数量，回滚整单");
 
-        for (Map.Entry<Long, Long> entry : requiredBySku.entrySet()) {
+        for (var allocation : allocations) {
             jdbc.update("""
                     INSERT INTO inventory_txn
                         (merchant_id, warehouse_id, sku_id, txn_type,
                          on_hand_delta, reserved_delta, reference_type, reference_id, remark)
                     VALUES (?, ?, ?, 'RESERVE', 0, ?, 'SALES_ORDER', ?, '消费者下单库存预占')
-                    """, principal.merchantId(), stock.warehouseId(), entry.getKey(),
-                    entry.getValue(), orderId);
+                    """, principal.merchantId(), allocation.warehouseId(), allocation.skuId(),
+                    allocation.quantity(), orderId);
         }
 
         List<Long> cartItemIds = lines.stream().map(CartLine::cartItemId).toList();
@@ -469,6 +494,8 @@ public class ConsumerOrderService {
                 SELECT status FROM payment_transaction WHERE merchant_id=? AND order_id=? FOR UPDATE
                 """, (rs,n)->rs.getString(1),order.merchantId(),order.orderId());
         if (states.stream().anyMatch(s -> !"CLOSED".equals(s) && !"FAILED".equals(s))) return false;
+        if (!OrderReservationIntegrity.matches(jdbc,order.merchantId(),order.orderId(),"RESERVED"))
+            return false;
         int changed = jdbc.update("""
                 UPDATE sales_order
                 SET order_status='CLOSED', closed_at=NOW(3), updated_at=NOW(3)
@@ -479,15 +506,9 @@ public class ConsumerOrderService {
                 """, order.orderId(), order.merchantId());
         if (changed != 1) return false;
 
-        List<ReservationAggregate> reservations = jdbc.query("""
-                SELECT warehouse_id, sku_id, SUM(quantity) AS reserved_quantity
-                FROM sales_order_item_reservation
-                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                GROUP BY warehouse_id, sku_id
-                ORDER BY warehouse_id, sku_id
-                """, (rs, rowNum) -> new ReservationAggregate(
-                rs.getLong("warehouse_id"), rs.getLong("sku_id"),
-                rs.getLong("reserved_quantity")), order.merchantId(), order.orderId());
+        List<ReservationAggregate> reservations = OrderReservationIntegrity
+                .reservedAggregates(jdbc,order.merchantId(),order.orderId()).stream()
+                .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
 
         for (ReservationAggregate reservation : reservations) {
             int released = jdbc.update("""
@@ -586,7 +607,7 @@ public class ConsumerOrderService {
             long merchantId, List<CartLine> lines, boolean lock) {
         Map<Long, Long> required = aggregateQuantity(lines);
         if (required.isEmpty()) {
-            return new StockSnapshot(null, null, false, Map.of());
+            return new StockSnapshot(null, null, false, Map.of(), false, List.of());
         }
         List<Long> skuIds = required.keySet().stream().sorted().toList();
         String placeholders = String.join(",", java.util.Collections.nCopies(skuIds.size(), "?"));
@@ -620,18 +641,16 @@ public class ConsumerOrderService {
             warehouseNames.put(row.warehouseId(), row.warehouseName());
         }
 
-        Long selectedWarehouseId = null;
-        String selectedWarehouseName = null;
-        for (Long warehouseId : byWarehouse.keySet()) {
-            Map<Long, Long> available = byWarehouse.get(warehouseId);
-            boolean fulfillsAll = required.entrySet().stream().allMatch(entry ->
-                    available.getOrDefault(entry.getKey(), 0L) >= entry.getValue());
-            if (fulfillsAll) {
-                selectedWarehouseId = warehouseId;
-                selectedWarehouseName = warehouseNames.get(warehouseId);
-                break;
-            }
-        }
+        WarehouseAllocationPlanner.Plan allocationPlan = WarehouseAllocationPlanner.plan(
+                required, rows.stream().map(row -> new WarehouseAllocationPlanner.Stock(
+                        row.warehouseId(), row.skuId(), row.available())).toList());
+
+        // Expose the primary warehouse only when an actual checkout is allowed.
+        Long selectedWarehouseId = allocationPlan.fulfillable()
+                && (allocationPlan.singleWarehouse() || multiWarehouseCheckoutEnabled)
+                ? allocationPlan.allocations().getFirst().warehouseId() : null;
+        String selectedWarehouseName = selectedWarehouseId == null
+                ? null : warehouseNames.get(selectedWarehouseId);
 
         Map<Long, StockItem> stockItems = new HashMap<>();
         for (Long skuId : skuIds) {
@@ -650,7 +669,12 @@ public class ConsumerOrderService {
 
         return new StockSnapshot(
                 selectedWarehouseId, selectedWarehouseName,
-                selectedWarehouseId != null, Map.copyOf(stockItems));
+                allocationPlan.singleWarehouse(), Map.copyOf(stockItems), allocationPlan.fulfillable(), allocationPlan.allocations());
+    }
+
+    private boolean canAllocate(StockSnapshot stock) {
+        return stock.singleWarehouseFulfillable()
+                || (multiWarehouseCheckoutEnabled && stock.multiWarehouseStockAvailable());
     }
 
     private Map<Long, Long> aggregateQuantity(List<CartLine> lines) {
@@ -909,7 +933,8 @@ public class ConsumerOrderService {
 
     private record StockSnapshot(
             Long warehouseId, String warehouseName, boolean singleWarehouseFulfillable,
-            Map<Long, StockItem> items) {}
+            Map<Long, StockItem> items, boolean multiWarehouseStockAvailable,
+            List<WarehouseAllocationPlanner.Allocation> allocations) {}
 
     private record ExpiredOrder(long orderId, long merchantId) {}
 
@@ -949,7 +974,8 @@ public class ConsumerOrderService {
             boolean canCreateOrder,
             Long warehouseId,
             String warehouseName,
-            List<String> blockingReasons,String confirmationFingerprint,String checkoutOwner) {
+            List<String> blockingReasons,String confirmationFingerprint,String checkoutOwner,
+            boolean multiWarehouseStockAvailable) {
         public ConfirmationView {
             items = List.copyOf(items);
             addresses = List.copyOf(addresses);

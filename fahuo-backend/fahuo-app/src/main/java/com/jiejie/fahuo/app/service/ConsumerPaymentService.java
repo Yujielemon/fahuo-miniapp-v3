@@ -559,6 +559,9 @@ public class ConsumerPaymentService {
                 if (!transaction.getTransactionId().equals(payment.transactionId())) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "已成功支付单的微信交易号不一致");
                 }
+                if ("PAID".equals(order.orderStatus()) && "PAID".equals(order.paymentStatus())) {
+                    OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
+                }
                 return null;
             }
 
@@ -586,8 +589,9 @@ public class ConsumerPaymentService {
 
             List<ReservationAggregate> reservations = findReservations(
                     payment.merchantId(), payment.orderId());
-            if (reviewReason == null && reservations.isEmpty()) {
-                reviewReason = "支付成功但未找到有效库存预占，请人工核实";
+            if (reviewReason == null && (reservations.isEmpty()
+                    || !OrderReservationIntegrity.matches(jdbc,payment.merchantId(),payment.orderId(),"RESERVED"))) {
+                reviewReason = "支付成功但库存预占与订单商品数量或仓库不一致，请人工核实";
             }
             if (reviewReason == null && !inventoryCanBeDeducted(payment.merchantId(), reservations)) {
                 reviewReason = "支付成功但预占库存状态异常，请人工核实库存并处理";
@@ -603,6 +607,7 @@ public class ConsumerPaymentService {
                         WHERE merchant_id=? AND id=?
                         """, payment.amount(), Timestamp.valueOf(successTime),
                         payment.merchantId(), payment.orderId());
+                OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
             } else {
                 jdbc.update("""
                         UPDATE sales_order
@@ -664,15 +669,8 @@ public class ConsumerPaymentService {
     }
 
     private List<ReservationAggregate> findReservations(long merchantId, long orderId) {
-        return jdbc.query("""
-                SELECT warehouse_id, sku_id, SUM(quantity) AS quantity
-                FROM sales_order_item_reservation
-                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                GROUP BY warehouse_id, sku_id
-                ORDER BY warehouse_id, sku_id
-                """, (rs, rowNum) -> new ReservationAggregate(
-                rs.getLong("warehouse_id"), rs.getLong("sku_id"), rs.getLong("quantity")),
-                merchantId, orderId);
+        return OrderReservationIntegrity.reservedAggregates(jdbc,merchantId,orderId).stream()
+                .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
     }
 
     private boolean inventoryCanBeDeducted(long merchantId, List<ReservationAggregate> reservations) {

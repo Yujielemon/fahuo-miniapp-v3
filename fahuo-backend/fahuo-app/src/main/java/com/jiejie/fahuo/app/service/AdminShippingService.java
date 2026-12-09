@@ -83,7 +83,7 @@ public class AdminShippingService {
         """;
     public Page list(long m,String state,String no,Long warehouse,int page,int size){
         if(page<1||page>100000||size<1||size>100||(no!=null&&no.length()>32))bad("SHIPPING_QUERY_INVALID","筛选参数无效");
-        List<Object> args=new ArrayList<>();args.add(m);String where=" WHERE o.merchant_id=?";
+        List<Object> args=new ArrayList<>();args.add(m);String where=" WHERE o.merchant_id=? AND o.fulfillment_mode='SINGLE'";
         if(state==null||state.isBlank())state="WAITING";
         switch(state){
             case "WAITING" -> where+=" AND o.order_status IN ('PAID','PAYMENT_REVIEW') AND o.fulfillment_status='UNFULFILLED' AND (t.id IS NULL OR t.status='CANCELLED')";
@@ -274,7 +274,7 @@ public class AdminShippingService {
     }
     private Task requireTask(long m,long id){Task t=task(m,id);if(t==null)throw BusinessException.notFound("SHIPPING_TASK_NOT_FOUND","发货任务不存在");return t;}
     private Row row(long m,String no){
-        Row row=jdbc.query(SELECT+" WHERE o.merchant_id=? AND o.order_no=?",r->r.next()?map(r):null,m,no);
+        Row row=jdbc.query(SELECT+" WHERE o.merchant_id=? AND o.order_no=? AND o.fulfillment_mode='SINGLE'",r->r.next()?map(r):null,m,no);
         if(row==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return row;
     }
     private List<Item> items(long m,long id){

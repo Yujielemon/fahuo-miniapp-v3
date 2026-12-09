@@ -104,6 +104,12 @@ const router = createRouter({
           meta: { title: '发货管理', permission: 'SHIPPING_READ' },
         },
         {
+          path: 'fulfillments',
+          name: 'fulfillments',
+          component: () => import('../views/fulfillment/index.vue'),
+          meta: { title: '多仓履约任务', permission: 'SHIPPING_READ' },
+        },
+        {
           path: 'cost-center',
           name: 'cost-center',
           component: () => import('../views/cost-center/index.vue'),

@@ -92,13 +92,30 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
+    void labelOrderListReadsPrintStatusFromWaybillSchema() {
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        var labels=new com.jiejie.fahuo.app.service.Kuaidi100LabelService(
+                jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),null,null,null,null,null,
+                new ObjectMapper(),"test","","");
+        // MySQL resolves selected columns even when no rows match. Regression for
+        // querying logistics_label_order.print_status, which does not exist in V34.
+        assertTrue(labels.labelOrders(1L,"NOT-FOUND").isEmpty());
+    }
+
+    @Test
     void freshDatabaseMigratesAndBootstrapAssignsExpectedRoles() {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(36, jdbc.queryForObject(
+        assertEquals(40, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
+        assertEquals(4,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name IN
+                    ('order_fulfillment','order_fulfillment_item','logistics_package','logistics_package_item')
+                """,Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -1176,6 +1193,61 @@ class Stage0MysqlIntegrationTest {
                 "SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=?",
                 Integer.class, merchantId, cartId));
 
+        // V37 schema-only verification. Roll back the fixtures; fulfillment is
+        // not yet activated in the existing order/payment/shipping workflow.
+        transaction.executeWithoutResult(status -> {
+            long itemId=jdbc.queryForObject(
+                    "SELECT id FROM sales_order_item WHERE merchant_id=? AND order_id=?",
+                    Long.class,merchantId,order.orderId());
+            jdbc.update("""
+                    INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id)
+                    VALUES(?,?,?)
+                    """,merchantId,order.orderId(),warehouseId);
+            long fulfillmentId=jdbc.queryForObject(
+                    "SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND warehouse_id=?",
+                    Long.class,merchantId,order.orderId(),warehouseId);
+            jdbc.update("""
+                    INSERT INTO order_fulfillment_item(merchant_id,fulfillment_id,order_id,warehouse_id,order_item_id)
+                    VALUES(?,?,?,?,?)
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId,itemId);
+            jdbc.update("""
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-A','AUTO')
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId);
+            jdbc.update("""
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode,carrier_code)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-B','MANUAL','shunfeng')
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId);
+            for(String number:java.util.List.of("TEST-PACKAGE-A","TEST-PACKAGE-B")) {
+                long packageId=jdbc.queryForObject(
+                        "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no=?",
+                        Long.class,merchantId,number);
+                jdbc.update("""
+                        INSERT INTO logistics_package_item(merchant_id,fulfillment_id,package_id,order_item_id,quantity)
+                        VALUES(?,?,?,?,1)
+                        """,merchantId,fulfillmentId,packageId,itemId);
+            }
+            assertEquals(2L,jdbc.queryForObject("""
+                    SELECT SUM(quantity) FROM logistics_package_item
+                    WHERE merchant_id=? AND fulfillment_id=? AND order_item_id=?
+                    """,Long.class,merchantId,fulfillmentId,itemId));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+                    INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id) VALUES(?,?,?)
+                    """,merchantId,order.orderId(),warehouseId));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
+                    VALUES(?,?,?,?,'TEST-INVALID-MANUAL','MANUAL')
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId));
+            long packageA=jdbc.queryForObject(
+                    "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no='TEST-PACKAGE-A'",
+                    Long.class,merchantId);
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+                    INSERT INTO logistics_package_item(merchant_id,fulfillment_id,package_id,order_item_id,quantity)
+                    VALUES(?,?,?,?,1)
+                    """,merchantId,fulfillmentId+9999,packageA,itemId));
+            status.setRollbackOnly();
+        });
+
         // Same customer + same idempotency key returns the original order without a second reservation.
         var retry = transaction.execute(status ->
                 orders.createOrder(principal, address.id(), "order-test-key-001", "请尽快发货",fingerprint));
@@ -1241,6 +1313,7 @@ class Stage0MysqlIntegrationTest {
         var insufficient = orders.getConfirmation(principal, address.id());
         assertFalse(insufficient.canCreateOrder());
         assertFalse(insufficient.stockAvailable());
+        assertFalse(insufficient.multiWarehouseStockAvailable());
         BusinessException stockError = assertThrows(BusinessException.class,
                 () -> transaction.execute(status ->
                         orders.createOrder(principal, address.id(), "order-test-key-002", "")));
@@ -1251,6 +1324,270 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND customer_id=?",
                 Integer.class, merchantId, customerId));
+
+        // Total stock can satisfy the selected cart, but neither warehouse alone can.
+        jdbc.update("""
+                INSERT INTO warehouse(merchant_id,warehouse_code,warehouse_name,status,is_default,sort_order)
+                VALUES(?,'ORDER-WH-02','第二测试仓',1,0,1)
+                """,merchantId);
+        long secondWarehouse=jdbc.queryForObject(
+                "SELECT id FROM warehouse WHERE merchant_id=? AND warehouse_code='ORDER-WH-02'",
+                Long.class,merchantId);
+        jdbc.update("""
+                INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty)
+                VALUES(?,?,?,1,0)
+                """,merchantId,secondWarehouse,skuId);
+        var splitPreview=orders.getConfirmation(principal,address.id());
+        assertTrue(splitPreview.multiWarehouseStockAvailable());
+        assertFalse(splitPreview.stockAvailable());
+        assertFalse(splitPreview.canCreateOrder());
+        assertEquals("ORDER_STOCK_NOT_ENOUGH",assertThrows(BusinessException.class,
+                ()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-split-disabled-001",""))).getCode());
+        assertEquals(0L,jdbc.queryForObject(
+                "SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",
+                Long.class,merchantId,skuId));
+        assertEquals(1,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND customer_id=?",
+                Integer.class,merchantId,customerId));
+        // Explicitly enable experimental checkout ONLY inside this test fixture.
+        org.springframework.test.util.ReflectionTestUtils.setField(orders,"multiWarehouseCheckoutEnabled",true);
+        var enabledPreview=orders.getConfirmation(principal,address.id());
+        assertTrue(enabledPreview.canCreateOrder());
+        assertTrue(enabledPreview.stockAvailable());
+        var splitOrder=transaction.execute(status->orders.createOrder(principal,address.id(),
+                "order-split-enabled-001","",enabledPreview.confirmationFingerprint()));
+        assertEquals("MULTI",jdbc.queryForObject("SELECT fulfillment_mode FROM sales_order WHERE id=?",String.class,splitOrder.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?
+                """,Integer.class,merchantId,splitOrder.orderId()));
+        assertEquals(10L,jdbc.queryForObject("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,warehouseId,skuId));
+        assertEquals(1L,jdbc.queryForObject("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,secondWarehouse,skuId));
+        assertEquals(splitOrder.orderId(),transaction.execute(status->orders.createOrder(principal,address.id(),
+                "order-split-enabled-001","",enabledPreview.confirmationFingerprint())).orderId());
+
+        // A damaged reservation cannot be partly released on expiry.
+        jdbc.update("""
+                UPDATE sales_order SET created_at=DATE_SUB(NOW(3),INTERVAL 16 MINUTE),
+                    payment_deadline_at=DATE_SUB(NOW(3),INTERVAL 1 SECOND) WHERE id=?
+                """,splitOrder.orderId());
+        jdbc.update("UPDATE sales_order_item_reservation SET quantity=9 WHERE order_id=? AND warehouse_id=?",splitOrder.orderId(),warehouseId);
+        assertEquals(Boolean.FALSE,transaction.execute(status->orders.closeExpiredOrder(splitOrder.orderId())));
+        assertEquals(11L,jdbc.queryForObject("SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",Long.class,merchantId,skuId));
+        jdbc.update("UPDATE sales_order_item_reservation SET quantity=10 WHERE order_id=? AND warehouse_id=?",splitOrder.orderId(),warehouseId);
+        assertEquals(Boolean.TRUE,transaction.execute(status->orders.closeExpiredOrder(splitOrder.orderId())));
+        assertEquals(Boolean.FALSE,transaction.execute(status->orders.closeExpiredOrder(splitOrder.orderId())));
+        assertEquals(0L,jdbc.queryForObject("SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",Long.class,merchantId,skuId));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='RELEASE'
+                """,Integer.class,merchantId,splitOrder.orderId()));
+
+        // Recreate the same split from inventory and settle through a fake gateway.
+        transaction.execute(status->carts.addItem(principal,skuId,11,null));
+        var toPay=transaction.execute(status->orders.createOrder(principal,address.id(),"order-split-paid-001",""));
+        String tradeNo="98765432101234567890123456789012";
+        jdbc.update("""
+                INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,
+                    out_trade_no,amount,currency,status)
+                VALUES(?,?,?,'WECHAT',1,?,?,'CNY','PREPAY')
+                """,merchantId,toPay.orderId(),customerId,tradeNo,toPay.payableAmount());
+        WechatPayGateway fakeGateway=new WechatPayGateway(){
+            public boolean isEnabled(){return true;}
+            public String appId(){return "wx-split-test";}
+            public String merchantId(){return "1900000001";}
+            public PaymentInvocation createPrepay(String no,int fen,String openid,String description,String timeExpire){throw new UnsupportedOperationException();}
+            public Transaction query(String no){throw new UnsupportedOperationException();}
+            public void close(String no){throw new UnsupportedOperationException();}
+            public Transaction parseNotification(String serial,String nonce,String signature,String timestamp,String signatureType,String rawBody){throw new UnsupportedOperationException();}
+        };
+        var paymentService=new ConsumerPaymentService(jdbc,fakeGateway,orders,new ObjectMapper(),
+                new DataSourceTransactionManager(jdbc.getDataSource()),"order-test");
+        Transaction settled=new Transaction();
+        settled.setAppid("wx-split-test");settled.setMchid("1900000001");settled.setOutTradeNo(tradeNo);
+        settled.setTransactionId("4200000000000000000000000000000099");
+        settled.setTradeState(Transaction.TradeStateEnum.SUCCESS);settled.setTradeType(Transaction.TradeTypeEnum.JSAPI);
+        TransactionAmount settledAmount=new TransactionAmount();settledAmount.setCurrency("CNY");
+        settledAmount.setTotal(toPay.payableAmount().movePointRight(2).intValueExact());settled.setAmount(settledAmount);
+        TransactionPayer settledPayer=new TransactionPayer();settledPayer.setOpenid(
+                jdbc.queryForObject("SELECT wx_openid FROM customer WHERE id=?",String.class,customerId));
+        settled.setPayer(settledPayer);settled.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        paymentService.handleVerifiedNotification(settled);
+        paymentService.handleVerifiedNotification(settled);
+        assertEquals("PAID",orders.getOrder(principal,toPay.orderNo()).orderStatus());
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment WHERE merchant_id=? AND order_id=?
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_item WHERE merchant_id=? AND order_id=?
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event WHERE merchant_id=? AND order_id=? AND action='AUTO_CREATE'
+                """,Integer.class,merchantId,toPay.orderId()));
+        long fulfillmentA=jdbc.queryForObject("""
+                SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND warehouse_id=?
+                """,Long.class,merchantId,toPay.orderId(),warehouseId);
+        long fulfillmentB=jdbc.queryForObject("""
+                SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND warehouse_id=?
+                """,Long.class,merchantId,toPay.orderId(),secondWarehouse);
+        var tm=new DataSourceTransactionManager(jdbc.getDataSource());
+        var operationLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
+        var adminOrders=new com.jiejie.fahuo.app.service.AdminOrderService(jdbc,tm,orders,operationLogs);
+        jdbc.update("""
+                INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?,'split-fulfillment-operator','test-only-hash','多仓拣货员',1,0,NOW(3))
+                """,merchantId);
+        long fulfillmentActor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='split-fulfillment-operator'",Long.class,merchantId);
+        var fulfillmentService=new com.jiejie.fahuo.app.service.AdminFulfillmentService(jdbc,tm,adminOrders,operationLogs);
+        assertEquals(2L,fulfillmentService.list(merchantId,"ALL",toPay.orderNo(),null,1,20).total());
+        assertEquals(10,fulfillmentService.detail(merchantId,fulfillmentA).items().get(0).quantity());
+        assertEquals(1,fulfillmentService.detail(merchantId,fulfillmentB).items().get(0).quantity());
+        var firstTaskItem=fulfillmentService.detail(merchantId,fulfillmentA).items().get(0);
+        jdbc.update("DELETE FROM order_fulfillment_item WHERE merchant_id=? AND fulfillment_id=? AND order_item_id=?",
+                merchantId,fulfillmentA,firstTaskItem.orderItemId());
+        assertThrows(BusinessException.class,()->fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor));
+        assertEquals("WAITING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        jdbc.update("""
+                INSERT INTO order_fulfillment_item(merchant_id,fulfillment_id,order_id,warehouse_id,order_item_id)
+                VALUES(?,?,?,?,?)
+                """,merchantId,fulfillmentA,toPay.orderId(),warehouseId,firstTaskItem.orderItemId());
+        jdbc.update("UPDATE warehouse SET status=0 WHERE merchant_id=? AND id=?",merchantId,warehouseId);
+        assertEquals("PICKING",fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor).status());
+        jdbc.update("UPDATE warehouse SET status=1 WHERE merchant_id=? AND id=?",merchantId,warehouseId);
+        assertThrows(BusinessException.class,()->fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
+                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
+                        firstTaskItem.orderItemId(),firstTaskItem.quantity()-1))));
+        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+
+        var firstParcel=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),4L)),null)).packages().get(0);
+        assertEquals("DRAFT",firstParcel.status());
+        var duplicateCreate=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),4L)),null));
+        assertEquals(firstParcel.packageId(),duplicateCreate.packages().stream()
+                .filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().packageId());
+        assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),3L)),null)));
+        assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-overalloc-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),7L)),null)));
+        var cancelledDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-cancel-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),6L)),null)).packages().get(1);
+        assertEquals(0L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
+        fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor);
+        assertEquals(6L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
+        var secondDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-002",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),5L)),null)).packages().stream()
+                .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+        var updatedPackages=fulfillmentService.updatePackage(merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),6L)),new java.math.BigDecimal("0.500")));
+        var secondParcel=updatedPackages.packages().stream()
+                .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
+        assertEquals(new java.math.BigDecimal("0.500"),secondParcel.weightKg());
+        var emptyDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand(
+                        "fulfillment-empty-001",java.util.List.of(),null)).packages().stream()
+                .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+        assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
+                .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
+                .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,secondParcel.packageId(),fulfillmentActor)
+                .packages().stream().filter(p->p.packageId()==secondParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        fulfillmentService.cancelPackage(merchantId,fulfillmentA,emptyDraft.packageId(),fulfillmentActor);
+        assertEquals("PACKED",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        assertEquals(10L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).packedQuantity());
+        assertThrows(BusinessException.class,()->fulfillmentService.cancelPackage(merchantId,fulfillmentA,
+                firstParcel.packageId(),fulfillmentActor));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND fulfillment_id=? AND action='PACKAGE_PACK'
+                """,Integer.class,merchantId,fulfillmentA));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND fulfillment_id=? AND action='PACK'
+                """,Integer.class,merchantId,fulfillmentA));
+        assertEquals("WAITING",fulfillmentService.detail(merchantId,fulfillmentB).task().status());
+
+        // The V39 compatibility endpoint still creates and packs one complete parcel.
+        fulfillmentService.startPicking(merchantId,fulfillmentB,fulfillmentActor);
+        var secondTaskItem=fulfillmentService.detail(merchantId,fulfillmentB).items().get(0);
+        assertEquals("PACKED",fulfillmentService.pack(merchantId,fulfillmentB,fulfillmentActor,
+                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
+                        secondTaskItem.orderItemId(),secondTaskItem.quantity()))).status());
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
+                """,Integer.class,merchantId,fulfillmentB));
+        var legacyShipping=new com.jiejie.fahuo.app.service.AdminShippingService(jdbc,tm,adminOrders);
+        assertEquals(0L,legacyShipping.list(merchantId,"WAITING",null,null,1,20).total());
+        assertThrows(BusinessException.class,()->transaction.executeWithoutResult(
+                status->adminOrders.requireFulfillable(merchantId,toPay.orderNo())));
+        transaction.executeWithoutResult(status->adminOrders.requireMultiWarehouseFulfillable(merchantId,toPay.orderNo()));
+        assertEquals(0L,jdbc.queryForObject("SELECT SUM(on_hand_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",Long.class,merchantId,skuId));
+        assertEquals(0L,jdbc.queryForObject("SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",Long.class,merchantId,skuId));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='DEDUCT'
+                """,Integer.class,merchantId,toPay.orderId()));
+
+        // Old shipping path must not be able to ship an entire MULTI order.
+
+        // Fixture records a verified full refund; no actual refund or logistics API is invoked.
+        for(String username:java.util.List.of("split-restock-submit","split-restock-review"))
+            jdbc.update("""
+                    INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                    VALUES(?,?,'test-only-hash',?,1,0,NOW(3))
+                    """,merchantId,username,username);
+        long submitter=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='split-restock-submit'",Long.class,merchantId);
+        long reviewer=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='split-restock-review'",Long.class,merchantId);
+        long paymentId=jdbc.queryForObject("SELECT id FROM payment_transaction WHERE out_trade_no=?",Long.class,tradeNo);
+        jdbc.update("""
+                INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason,status)
+                VALUES(?,?,?,'split-refund-fixture-001','98765432101234567890123456789013',?,'测试全额退款','SUCCESS')
+                """,merchantId,paymentId,submitter,toPay.payableAmount());
+        var restockService=new com.jiejie.fahuo.app.service.AdminRefundRestockService(jdbc,tm,
+                new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,tm,operationLogs),operationLogs);
+        var restock=restockService.submit(merchantId,submitter,
+                new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(toPay.orderNo(),"split-restock-key-001","两仓实物均已核实",true));
+        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核").status());
+        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核").status());
+        assertEquals(10L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,warehouseId,skuId));
+        assertEquals(1L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,secondWarehouse,skuId));
+        assertEquals("REFUNDED",orders.getOrder(principal,toPay.orderNo()).orderStatus());
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND order_id=? AND action='CANCEL_REFUND'
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(5,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(5,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND order_id=? AND action='PACKAGE_CANCEL'
+                """,Integer.class,merchantId,toPay.orderId()));
     }
 
     @Test

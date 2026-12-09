@@ -9,6 +9,7 @@ on:
       - feature/consumer-profile-customer-no
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - feature/multi-warehouse-fulfillment
   pull_request:
     branches:
       - main
@@ -16,6 +17,7 @@ on:
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
+      - feature/kuaidi100-electronic-waybill
 
 permissions:
   contents: read
