@@ -45,7 +45,7 @@ public class AdminFulfillmentService {
                (SELECT COUNT(*) FROM logistics_package p
                 WHERE p.merchant_id=f.merchant_id AND p.fulfillment_id=f.id AND p.status<>'CANCELLED') AS package_count,
                (SELECT COUNT(*) FROM logistics_package p
-                WHERE p.merchant_id=f.merchant_id AND p.fulfillment_id=f.id AND p.status='PACKED') AS packed_package_count,
+                WHERE p.merchant_id=f.merchant_id AND p.fulfillment_id=f.id AND p.status IN ('PACKED','SHIPPED','SIGNED')) AS packed_package_count,
                f.created_at,f.started_at,f.packed_at
         FROM order_fulfillment f
         JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
@@ -403,7 +403,7 @@ public class AdminFulfillmentService {
     }
 
     private Map<Long,Long> packageQuantityTotals(long merchantId,long fulfillmentId,boolean packedOnly) {
-        String packageState=packedOnly?"p.status='PACKED'":"p.status<>'CANCELLED'";
+        String packageState=packedOnly?"p.status IN ('PACKED','SHIPPED','SIGNED')":"p.status<>'CANCELLED'";
         String sql="""
                 SELECT pi.order_item_id,SUM(pi.quantity)
                 FROM logistics_package_item pi
