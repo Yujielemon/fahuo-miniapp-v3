@@ -506,15 +506,9 @@ public class ConsumerOrderService {
                 """, order.orderId(), order.merchantId());
         if (changed != 1) return false;
 
-        List<ReservationAggregate> reservations = jdbc.query("""
-                SELECT warehouse_id, sku_id, SUM(quantity) AS reserved_quantity
-                FROM sales_order_item_reservation
-                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                GROUP BY warehouse_id, sku_id
-                ORDER BY warehouse_id, sku_id
-                """, (rs, rowNum) -> new ReservationAggregate(
-                rs.getLong("warehouse_id"), rs.getLong("sku_id"),
-                rs.getLong("reserved_quantity")), order.merchantId(), order.orderId());
+        List<ReservationAggregate> reservations = OrderReservationIntegrity
+                .reservedAggregates(jdbc,order.merchantId(),order.orderId()).stream()
+                .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
 
         for (ReservationAggregate reservation : reservations) {
             int released = jdbc.update("""
