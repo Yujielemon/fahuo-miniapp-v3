@@ -1452,7 +1452,9 @@ class Stage0MysqlIntegrationTest {
                 INSERT INTO order_fulfillment_item(merchant_id,fulfillment_id,order_id,warehouse_id,order_item_id)
                 VALUES(?,?,?,?,?)
                 """,merchantId,fulfillmentA,toPay.orderId(),warehouseId,firstTaskItem.orderItemId());
+        jdbc.update("UPDATE warehouse SET status=0 WHERE merchant_id=? AND id=?",merchantId,warehouseId);
         assertEquals("PICKING",fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor).status());
+        jdbc.update("UPDATE warehouse SET status=1 WHERE merchant_id=? AND id=?",merchantId,warehouseId);
         assertThrows(BusinessException.class,()->fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
                 java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
                         firstTaskItem.orderItemId(),firstTaskItem.quantity()-1))));
