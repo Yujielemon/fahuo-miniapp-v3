@@ -92,6 +92,18 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
+    void labelOrderListReadsPrintStatusFromWaybillSchema() {
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration").load().migrate();
+        var labels=new com.jiejie.fahuo.app.service.Kuaidi100LabelService(
+                jdbc,new DataSourceTransactionManager(jdbc.getDataSource()),null,null,null,null,null,
+                new ObjectMapper(),"test","","");
+        // MySQL resolves selected columns even when no rows match. Regression for
+        // querying logistics_label_order.print_status, which does not exist in V34.
+        assertTrue(labels.labelOrders(1L,"NOT-FOUND").isEmpty());
+    }
+
+    @Test
     void freshDatabaseMigratesAndBootstrapAssignsExpectedRoles() {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
@@ -1241,6 +1253,7 @@ class Stage0MysqlIntegrationTest {
         var insufficient = orders.getConfirmation(principal, address.id());
         assertFalse(insufficient.canCreateOrder());
         assertFalse(insufficient.stockAvailable());
+        assertFalse(insufficient.multiWarehouseStockAvailable());
         BusinessException stockError = assertThrows(BusinessException.class,
                 () -> transaction.execute(status ->
                         orders.createOrder(principal, address.id(), "order-test-key-002", "")));
@@ -1251,6 +1264,31 @@ class Stage0MysqlIntegrationTest {
         assertEquals(1, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND customer_id=?",
                 Integer.class, merchantId, customerId));
+
+        // Total stock can satisfy the selected cart, but neither warehouse alone can.
+        jdbc.update("""
+                INSERT INTO warehouse(merchant_id,warehouse_code,warehouse_name,status,is_default,sort_order)
+                VALUES(?,'ORDER-WH-02','第二测试仓',1,0,1)
+                """,merchantId);
+        long secondWarehouse=jdbc.queryForObject(
+                "SELECT id FROM warehouse WHERE merchant_id=? AND warehouse_code='ORDER-WH-02'",
+                Long.class,merchantId);
+        jdbc.update("""
+                INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty)
+                VALUES(?,?,?,1,0)
+                """,merchantId,secondWarehouse,skuId);
+        var splitPreview=orders.getConfirmation(principal,address.id());
+        assertTrue(splitPreview.multiWarehouseStockAvailable());
+        assertFalse(splitPreview.stockAvailable());
+        assertFalse(splitPreview.canCreateOrder());
+        assertEquals("ORDER_STOCK_NOT_ENOUGH",assertThrows(BusinessException.class,
+                ()->transaction.execute(status->orders.createOrder(principal,address.id(),"order-split-disabled-001",""))).getCode());
+        assertEquals(0L,jdbc.queryForObject(
+                "SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",
+                Long.class,merchantId,skuId));
+        assertEquals(1,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND customer_id=?",
+                Integer.class,merchantId,customerId));
     }
 
     @Test
