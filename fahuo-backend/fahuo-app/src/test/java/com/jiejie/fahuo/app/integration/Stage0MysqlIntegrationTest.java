@@ -1661,9 +1661,10 @@ class Stage0MysqlIntegrationTest {
                 new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,tm,operationLogs),operationLogs);
         var restock=restockService.submit(merchantId,submitter,
                 new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(toPay.orderNo(),"split-restock-key-001","两仓实物均已核实",true));
-        // Race two real package-service transactions (different warehouse tasks) against
-        // the refund approval. All three must serialize on sales_order before touching
-        // fulfillment/package rows; task-first locking can deadlock against refund review.
+        // Race real package-service transactions from different warehouse tasks against
+        // refund approval. The first call idempotently cancels an already-cancelled draft;
+        // the second is rejected by the existing refund record. Both must acquire the
+        // order lock before their task/package locks, avoiding the task-first deadlock.
         long legacyPackageId=jdbc.queryForObject("""
                 SELECT id FROM logistics_package
                 WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
@@ -1678,17 +1679,13 @@ class Stage0MysqlIntegrationTest {
                     throw new IllegalStateException("refund/package lock race start timed out");
                 return restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核");
             };
-            java.util.concurrent.Callable<String> packFirstWarehouse=()->{
+            java.util.concurrent.Callable<String> cancelFirstWarehouse=()->{
                 lockReady.countDown();
                 if(!lockStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
                     throw new IllegalStateException("first package lock race start timed out");
-                try {
-                    return fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
-                            .packages().stream().filter(p->p.packageId()==firstParcel.packageId())
-                            .findFirst().orElseThrow().status();
-                } catch(BusinessException expectedRefundConflict) {
-                    return "BLOCKED_BY_REFUND";
-                }
+                return fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor)
+                        .packages().stream().filter(p->p.packageId()==cancelledDraft.packageId())
+                        .findFirst().orElseThrow().status();
             };
             java.util.concurrent.Callable<String> packSecondWarehouse=()->{
                 lockReady.countDown();
@@ -1698,20 +1695,18 @@ class Stage0MysqlIntegrationTest {
                     return fulfillmentService.packPackage(merchantId,fulfillmentB,legacyPackageId,fulfillmentActor)
                             .packages().stream().filter(p->p.packageId()==legacyPackageId)
                             .findFirst().orElseThrow().status();
-                } catch(BusinessException expectedRefundConflict) {
-                    return "BLOCKED_BY_REFUND";
+                } catch(BusinessException expectedActiveRefundConflict) {
+                    return "BLOCKED_BY_ACTIVE_REFUND";
                 }
             };
             var approvalFuture=lockPool.submit(approveCall);
-            var firstPackageFuture=lockPool.submit(packFirstWarehouse);
+            var firstPackageFuture=lockPool.submit(cancelFirstWarehouse);
             var secondPackageFuture=lockPool.submit(packSecondWarehouse);
             assertTrue(lockReady.await(5,java.util.concurrent.TimeUnit.SECONDS));
             lockStart.countDown();
             assertEquals("APPROVED",approvalFuture.get(20,java.util.concurrent.TimeUnit.SECONDS).status());
-            assertTrue(java.util.List.of("PACKED","BLOCKED_BY_REFUND").contains(
-                    firstPackageFuture.get(20,java.util.concurrent.TimeUnit.SECONDS)));
-            assertTrue(java.util.List.of("PACKED","BLOCKED_BY_REFUND").contains(
-                    secondPackageFuture.get(20,java.util.concurrent.TimeUnit.SECONDS)));
+            assertEquals("CANCELLED",firstPackageFuture.get(20,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("BLOCKED_BY_ACTIVE_REFUND",secondPackageFuture.get(20,java.util.concurrent.TimeUnit.SECONDS));
         } finally {
             lockStart.countDown();
             lockPool.shutdownNow();
