@@ -1,0 +1,161 @@
+name: C01 Apollo MySQL 8.4 Integration
+
+on:
+  push:
+    branches:
+      - ops/apollo-docker-bootstrap
+    paths:
+      - ".github/c01-mysql.trigger"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  c01-mysql-integration:
+    name: C01 - Stage0 MySQL integration suite (24 tests)
+    runs-on: [self-hosted, Linux, X64, apollo-mysql-ci]
+    timeout-minutes: 60
+    env:
+      SOURCE_BRANCH: feature/multi-warehouse-fulfillment
+      EXPECTED_SOURCE_SHA: 745625d8b67361a76498fa3901c335ad41855d01d20f039e86362223c8157d13
+    steps:
+      - name: Verify dedicated Apollo runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "Runner host: $(hostname)"
+          test "$(hostname)" = "apollo"
+          id
+          id -nG | tr ' ' '\n' | grep -qx docker
+          test -S /var/run/docker.sock
+          systemctl is-active --quiet docker
+          docker info --format 'Docker server={{.ServerVersion}}; storage={{.Driver}}'
+          java -version
+          mvn -version
+          python3 --version
+          mkdir -p "$GITHUB_WORKSPACE/ci-evidence"
+
+      - name: Checkout exact PR #11 source commit (SHA-256 repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -Eeuo pipefail
+          rm -rf "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "refs/heads/${SOURCE_BRANCH}"
+          git checkout --detach FETCH_HEAD
+          actual_sha="$(git rev-parse HEAD)"
+          echo "Expected source SHA: ${EXPECTED_SOURCE_SHA}"
+          echo "Actual source SHA:   ${actual_sha}"
+          test "$actual_sha" = "$EXPECTED_SOURCE_SHA"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          mkdir -p ci-evidence
+          git rev-parse HEAD > ci-evidence/source-commit.txt
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: fahuo-backend/pom.xml
+
+      - name: Pull the real MySQL 8.4 image through Docker daemon proxy
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker pull mysql:8.4 2>&1 | tee ci-evidence/mysql-image-pull.log
+          docker image inspect mysql:8.4 --format 'Image={{.RepoTags}}; ID={{.Id}}; Digest={{join .RepoDigests ","}}'             | tee ci-evidence/mysql-image-inspect.txt
+
+      - name: Execute Stage0MysqlIntegrationTest against MySQL 8.4
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          mvn -B -ntp -f fahuo-backend/pom.xml             -pl fahuo-app -am             -Dtest=Stage0MysqlIntegrationTest             -Dsurefire.failIfNoSpecifiedTests=false             clean test 2>&1 | tee ci-evidence/maven-c01-mysql-test.log
+
+      - name: Enforce C01 MySQL test gate and write report
+        if: always()
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          import sys
+
+          report = Path("fahuo-backend/fahuo-app/target/surefire-reports/TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml")
+          output = Path("ci-evidence/C01-summary.md")
+          if not report.is_file():
+              output.write_text(
+                  "# C01 Apollo MySQL 8.4 Integration\n\n"
+                  "- Result: FAIL\n"
+                  "- Reason: Surefire XML report is missing.\n",
+                  encoding="utf-8",
+              )
+              print(f"Missing test report: {report}")
+              sys.exit(1)
+
+          suite = ET.parse(report).getroot()
+          tests = int(suite.attrib.get("tests", "0"))
+          skipped = int(suite.attrib.get("skipped", "0"))
+          failures = int(suite.attrib.get("failures", "0"))
+          errors = int(suite.attrib.get("errors", "0"))
+          cases = suite.findall("testcase")
+          passed = sum(
+              1 for case in cases
+              if case.find("failure") is None
+              and case.find("error") is None
+              and case.find("skipped") is None
+          )
+
+          ok = tests == 24 and skipped == 0 and failures == 0 and errors == 0
+          result = "PASS" if ok else "FAIL"
+          output.write_text(
+              "# C01 Apollo MySQL 8.4 Integration\n\n"
+              f"- Result: {result}\n"
+              "- Runner: apollo-vm-runner on host apollo\n"
+              "- Source branch: feature/multi-warehouse-fulfillment\n"
+              "- Source commit: 745625d8b67361a76498fa3901c335ad41855d01d20f039e86362223c8157d13\n"
+              "- Database: real MySQL 8.4 Docker image (Testcontainers)\n"
+              f"- Tests: {tests}\n"
+              f"- Passed: {passed}\n"
+              f"- Skipped: {skipped}\n"
+              f"- Failures: {failures}\n"
+              f"- Errors: {errors}\n",
+              encoding="utf-8",
+          )
+
+          with open(Path(__import__("os").environ["GITHUB_STEP_SUMMARY"]), "a", encoding="utf-8") as summary:
+              summary.write(output.read_text(encoding="utf-8"))
+
+          print(f"C01 result={result}; tests={tests}; passed={passed}; skipped={skipped}; failures={failures}; errors={errors}")
+          if not ok:
+              sys.exit(1)
+          PY
+
+      - name: Capture Docker diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p ci-evidence
+          docker version > ci-evidence/docker-version.txt 2>&1 || true
+          docker ps -a > ci-evidence/docker-containers.txt 2>&1 || true
+          docker images > ci-evidence/docker-images.txt 2>&1 || true
+
+      - name: Upload C01 test evidence to GitHub
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: C01-apollo-mysql84-${{ github.run_id }}
+          path: |
+            ci-evidence/
+            fahuo-backend/fahuo-app/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 30
