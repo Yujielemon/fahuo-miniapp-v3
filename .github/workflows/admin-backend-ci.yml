@@ -74,7 +74,7 @@ jobs:
       - name: Require MySQL integration tests to execute
         working-directory: fahuo-backend
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
