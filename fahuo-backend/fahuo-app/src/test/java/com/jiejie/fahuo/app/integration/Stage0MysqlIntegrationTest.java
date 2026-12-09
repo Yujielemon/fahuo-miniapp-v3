@@ -1476,11 +1476,18 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
         fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor);
         assertEquals(6L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
-        var secondParcel=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+        var secondDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
-                                firstTaskItem.orderItemId(),6L)),null)).packages().stream()
+                                firstTaskItem.orderItemId(),5L)),null)).packages().stream()
                 .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+        var updatedPackages=fulfillmentService.updatePackage(merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),6L)),new java.math.BigDecimal("0.500")));
+        var secondParcel=updatedPackages.packages().stream()
+                .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
+        assertEquals(new java.math.BigDecimal("0.500"),secondParcel.weightKg());
         assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
                 .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
         assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
