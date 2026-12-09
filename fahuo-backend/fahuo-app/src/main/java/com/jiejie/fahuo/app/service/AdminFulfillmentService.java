@@ -83,7 +83,7 @@ public class AdminFulfillmentService {
         return tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
-            activeWarehouse(merchantId,locked.warehouseId());
+            requireWarehouseExists(merchantId,locked.warehouseId());
             List<TaskItem> allocatedItems=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
             assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),allocatedItems);
             if("PICKING".equals(locked.status())||"PACKED".equals(locked.status()))
@@ -169,11 +169,13 @@ public class AdminFulfillmentService {
         return task;
     }
 
-    private void activeWarehouse(long merchantId,long warehouseId) {
-        Integer enabled=jdbc.query("""
-                SELECT status FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?r.getInt(1):null,merchantId,warehouseId);
-        if(!Objects.equals(enabled,1))bad("FULFILLMENT_WAREHOUSE_DISABLED","原分配仓库已停用，需先恢复仓库或由管理员处理");
+    private void requireWarehouseExists(long merchantId,long warehouseId) {
+        Long existing=jdbc.query("""
+                SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE
+                """,r->r.next()?r.getLong(1):null,merchantId,warehouseId);
+        // Disabling a warehouse prevents new allocations; it must not strand
+        // already-paid orders whose inventory was deducted from this warehouse.
+        if(existing==null)bad("FULFILLMENT_WAREHOUSE_MISSING","原分配仓库不存在，需管理员核实履约数据");
     }
 
     private TaskRow require(long merchantId,long fulfillmentId) {
