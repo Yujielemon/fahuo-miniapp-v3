@@ -525,9 +525,9 @@ public class AdminFulfillmentService {
         if(locator==null)
             throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
 
-        // Use the same merchant + order_no unique index as AdminOrderService and
-        // AdminRefundRestockService. Locking by id first would invert primary/secondary
-        // index acquisition when the shared order guard later locks by order_no.
+        // Use uk_sales_order_merchant_no, the same merchant + order_no unique index
+        // as AdminOrderService and AdminRefundRestockService. Locking by id first would
+        // invert primary/secondary index acquisition when the shared guard later locks by order_no.
         Long lockedOrderId=jdbc.query("""
                 SELECT id FROM sales_order
                 WHERE merchant_id=? AND order_no=? FOR UPDATE
