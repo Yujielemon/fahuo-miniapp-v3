@@ -16,9 +16,9 @@ function decorateTracks(rows){
   .filter(x=>Number.isFinite(x.time)&&x.time>0).sort((a,b)=>b.time-a.time)
 }
 function providerLabel(provider){
- return provider==='WECHAT'?'微信物流助手':provider==='EXTERNAL'?'外部物流平台':'物流运单'
+ return provider==='WECHAT'?'微信物流助手':provider==='KUAIDI100'?'快递100':provider==='EXTERNAL'?'外部物流平台':'物流运单'
 }
 function syncLabel(status){
- return status==='SUCCESS'?'轨迹已同步':status==='QUERYING'?'正在查询':status==='FAILED'?'上次查询失败':status==='SUPERSEDED'?'查询结果已更新':'尚未查询'
+ return status==='SUCCESS'?'轨迹已同步':status==='QUERYING'?'正在查询':status==='FAILED'?'上次查询失败':status==='SUPERSEDED'?'查询结果已更新':status==='THROTTLED'?'查询频率受限':'尚未查询'
 }
 module.exports={localTime,trackTime,decorateTracks,providerLabel,syncLabel}

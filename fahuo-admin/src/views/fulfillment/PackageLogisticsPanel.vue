@@ -38,8 +38,10 @@ const weight=ref<number|undefined>(undefined),cargo=ref('服装'),remark=ref('')
 
 const manualPolicies=computed(()=>view.value?.carrierOptions.filter(x=>x.enabled)||[])
 const selectedPolicy=computed(()=>manualPolicies.value.find(x=>x.carrierCode+':'+x.accountId===selectedPolicyKey.value)||null)
-const canSelectCarrier=computed(()=>Boolean(view.value)&&props.packageStatus==='PACKED'&&!view.value?.waybill&&auth.hasPermission('SHIPPING_PREPARE'))
-const canCreateLabel=computed(()=>Boolean(view.value)&&props.packageStatus==='PACKED'&&!view.value?.waybill&&auth.hasPermission('LOGISTICS_LABEL_CREATE'))
+const canSelectCarrier=computed(()=>Boolean(view.value)&&props.packageStatus==='PACKED'&&!view.value?.waybill
+  &&!view.value.attempts.some(x=>['PENDING','UNKNOWN'].includes(x.status))&&auth.hasPermission('SHIPPING_PREPARE'))
+const canCreateLabel=computed(()=>Boolean(view.value)&&props.packageStatus==='PACKED'&&!view.value?.waybill
+  &&!view.value.attempts.some(x=>['PENDING','UNKNOWN'].includes(x.status))&&auth.hasPermission('LOGISTICS_LABEL_CREATE'))
 const canShip=computed(()=>Boolean(view.value?.canShip)&&auth.hasPermission('SHIPPING_CONFIRM'))
 const canTrack=computed(()=>Boolean(view.value?.waybill)&&['SHIPPED','SIGNED'].includes(props.packageStatus)&&auth.hasPermission('LOGISTICS_SYNC'))
 
@@ -257,12 +259,12 @@ watch(()=>[props.fulfillmentId,props.packageId],()=>void load())
         <el-button v-if="view.waybill.labelUrl" @click="openLabel">打开电子面单</el-button>
         <el-button v-if="['IMAGE','HTML'].includes(view.waybill.printType)&&view.waybill.labelUrl&&auth.hasPermission('LOGISTICS_LABEL_PRINT')"
           type="success" plain :loading="busy" @click="confirmPrint(false)">确认本地打印完成</el-button>
-        <el-button v-if="view.waybill.printType==='NON'&&!view.waybill.supportsLabelTemplate&&auth.hasPermission('LOGISTICS_LABEL_PRINT')"
+        <el-button v-if="view.waybill.printType==='NON'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')"
           type="success" plain :loading="busy" @click="confirmPrint(true)">确认网点打印完成</el-button>
         <el-button v-if="['CLOUD','ORDERFIRST'].includes(view.waybill.printType)&&auth.hasPermission('LOGISTICS_LABEL_PRINT')"
-          :disabled="['PENDING','UNKNOWN'].includes(view.waybill.printStatus||'')" :loading="busy" @click="reprint">平台复打</el-button>
+          :disabled="['PENDING','UNKNOWN'].includes(view.waybill.printStatus||'')||['PENDING','UNKNOWN'].includes(view.waybill.cancelStatus||'')" :loading="busy" @click="reprint">平台复打</el-button>
         <el-button v-if="props.packageStatus==='PACKED'&&view.waybill.supportsCancel&&auth.hasPermission('LOGISTICS_LABEL_CANCEL')"
-          type="danger" plain :loading="busy" @click="cancelLabel">取消面单</el-button>
+          type="danger" plain :disabled="['PENDING','UNKNOWN'].includes(view.waybill.printStatus||'')||['PENDING','UNKNOWN'].includes(view.waybill.cancelStatus||'')" :loading="busy" @click="cancelLabel">取消面单</el-button>
         <el-button v-if="canShip" type="primary" :loading="busy" @click="ship">确认本包裹发货</el-button>
         <el-button v-if="canTrack" :loading="busy" @click="refreshTrack">刷新物流轨迹</el-button>
       </div>

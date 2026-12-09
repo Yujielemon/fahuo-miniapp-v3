@@ -654,8 +654,8 @@ public class AdminPackageLogisticsService {
                 if(!Set.of("IMAGE","HTML").contains(context.printType())||!StringUtils.hasText(context.labelUrl()))
                     bad("KUAIDI100_LOCAL_PRINT_STATE","仅有面单链接的IMAGE/HTML本地打印模式允许确认");
             } else {
-                if(context.supportsLabelTemplate()||!"NON".equals(context.printType()))
-                    bad("KUAIDI100_PROVIDER_PRINT_STATE","仅网点自行打印且不返回面单模板的快递公司允许此确认");
+                if(!"NON".equals(context.printType()))
+                    bad("KUAIDI100_PROVIDER_PRINT_STATE","仅NON网点打印模式允许确认网点打印");
             }
             if("SUCCESS".equals(context.printStatus()))return;
             if(context.printStatus()!=null&&!Set.of("PENDING","FAILED").contains(context.printStatus()))

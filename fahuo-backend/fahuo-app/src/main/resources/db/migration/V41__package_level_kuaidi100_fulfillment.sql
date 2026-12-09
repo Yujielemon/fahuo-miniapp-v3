@@ -1,6 +1,12 @@
 -- V41: package-scoped Kuaidi100 waybills and per-package shipment lifecycle.
 -- Legacy SINGLE shipping_task waybills remain valid; MULTI package waybills use package scope.
 
+-- V40 allowed manual selection without binding a warehouse account. Normalize any
+-- incomplete legacy manual selections before enforcing the V41 account invariant.
+UPDATE logistics_package
+SET selection_mode='AUTO',carrier_code=NULL,account_id=NULL
+WHERE selection_mode='MANUAL' AND (carrier_code IS NULL OR account_id IS NULL);
+
 ALTER TABLE logistics_package
     ADD COLUMN carrier_selected_by BIGINT UNSIGNED NULL AFTER account_id,
     ADD COLUMN carrier_selected_at DATETIME(3) NULL AFTER carrier_selected_by,
