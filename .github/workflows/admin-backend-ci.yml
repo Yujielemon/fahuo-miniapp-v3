@@ -64,6 +64,35 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
+      - name: Diagnose Apollo Runner Docker access
+        shell: bash
+        run: |
+          set +e
+          echo "========== Runner identity =========="
+          whoami
+          id
+          echo "HOME=${HOME:-<unset>}"
+          echo "RUNNER_NAME=${RUNNER_NAME:-<unset>}"
+          echo "RUNNER_OS=${RUNNER_OS:-<unset>}"
+          echo "========== Docker environment =========="
+          echo "DOCKER_HOST=${DOCKER_HOST:-<unset>}"
+          echo "DOCKER_CONTEXT=${DOCKER_CONTEXT:-<unset>}"
+          command -v docker || true
+          docker context ls 2>&1 || true
+          echo "========== Docker socket =========="
+          ls -l /var/run/docker.sock 2>&1 || true
+          stat -c 'owner=%U group=%G mode=%a type=%F' /var/run/docker.sock 2>&1 || true
+          if [ -S /var/run/docker.sock ]; then
+            test -r /var/run/docker.sock && echo "socket-readable=yes" || echo "socket-readable=no"
+            test -w /var/run/docker.sock && echo "socket-writable=yes" || echo "socket-writable=no"
+          else
+            echo "docker-socket-not-present"
+          fi
+          echo "========== Docker daemon =========="
+          timeout 12 docker version 2>&1 || true
+          timeout 12 docker info 2>&1 | head -80 || true
+          echo "========== Testcontainers hints =========="
+          env | grep -E '^(DOCKER|TESTCONTAINERS|XDG_RUNTIME_DIR)=' | sed -E 's/(PASSWORD|TOKEN|SECRET)=.*/\1=<redacted>/I' || true
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
