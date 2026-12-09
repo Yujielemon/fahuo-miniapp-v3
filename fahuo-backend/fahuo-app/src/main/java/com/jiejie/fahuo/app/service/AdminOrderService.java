@@ -112,11 +112,12 @@ public class AdminOrderService {
         // Current locking reads are mandatory even if the caller previously opened
         // a repeatable-read snapshot. Refund creation and payment settlement also lock the order first.
         GuardOrder o=jdbc.query("""
-                SELECT order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,warehouse_id
+                SELECT order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,warehouse_id,fulfillment_mode
                 FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7)):null,m,id);
+                """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null,m,id);
         if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)blocked("订单、支付或履约状态不允许发货");
+        if(!"SINGLE".equals(o.fulfillmentMode()))blocked("多仓订单须通过包裹级履约流程，禁止使用旧单仓发货入口");
         if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),m,id).isEmpty())
             blocked("存在有效售后申请，禁止发货");
         List<GuardPayment> ps=jdbc.query("""
@@ -149,7 +150,7 @@ public class AdminOrderService {
         for(GuardItem item:items)if(quantities.getOrDefault(item.id(),0L)!=item.quantity())blocked("库存扣减记录不完整");
     }
     private void blocked(String reason){throw BusinessException.conflict("ORDER_FULFILLMENT_BLOCKED",reason);}
-    private record GuardOrder(String orderStatus,String paymentStatus,String fulfillmentStatus,BigDecimal paid,BigDecimal payable,String reason,long warehouseId){}
+    private record GuardOrder(String orderStatus,String paymentStatus,String fulfillmentStatus,BigDecimal paid,BigDecimal payable,String reason,long warehouseId,String fulfillmentMode){}
     private record GuardPayment(long id,String status,BigDecimal amount){}
     private record GuardItem(long id,long skuId,long quantity){}
     private record GuardReservation(long itemId,long skuId,long warehouseId,long quantity,String status){}
@@ -157,6 +158,8 @@ public class AdminOrderService {
         if(!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paidAmount().compareTo(o.payableAmount())!=0||o.payableAmount().signum()<=0||o.reviewReason()!=null)
             return "订单、支付或履约状态不允许发货";
+        String mode=jdbc.queryForObject("SELECT fulfillment_mode FROM sales_order WHERE merchant_id=? AND id=?",String.class,m,o.id());
+        if(!"SINGLE".equals(mode))return "多仓订单须通过包裹级履约流程，禁止使用旧单仓发货入口";
         if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL",(rs,n)->rs.getLong(1),m,o.id()).isEmpty())return "存在有效售后申请，禁止发货";
         if(o.refundCount()>0)return "存在退款记录，需核实售后后才能发货";
         Long success=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status='SUCCESS' AND amount=?",Long.class,m,o.id(),o.payableAmount());
