@@ -24,9 +24,11 @@ final class OrderFulfillmentTaskGenerator {
                 merchantId,orderId);
         if(order==null)throw new IllegalStateException("支付订单不存在");
         if(!"MULTI".equals(order.mode()))return 0;
+        // Duplicate payment callbacks may arrive after fulfillment has advanced.
+        // Only the freshly paid, not-yet-fulfilled state is eligible for task creation.
         if(!"PAID".equals(order.orderStatus())||!"PAID".equals(order.paymentStatus())
                 ||!"UNFULFILLED".equals(order.fulfillmentStatus())||order.reviewReason()!=null)
-            throw new IllegalStateException("多仓订单状态不允许生成履约任务");
+            return 0;
         if(!OrderReservationIntegrity.matches(jdbc,merchantId,orderId,"DEDUCTED"))
             throw new IllegalStateException("多仓订单扣减库存与订单商品明细不一致，禁止生成履约任务");
 
