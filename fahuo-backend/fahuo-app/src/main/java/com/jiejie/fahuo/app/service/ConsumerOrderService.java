@@ -494,6 +494,8 @@ public class ConsumerOrderService {
                 SELECT status FROM payment_transaction WHERE merchant_id=? AND order_id=? FOR UPDATE
                 """, (rs,n)->rs.getString(1),order.merchantId(),order.orderId());
         if (states.stream().anyMatch(s -> !"CLOSED".equals(s) && !"FAILED".equals(s))) return false;
+        if (!OrderReservationIntegrity.matches(jdbc,order.merchantId(),order.orderId(),"RESERVED"))
+            return false;
         int changed = jdbc.update("""
                 UPDATE sales_order
                 SET order_status='CLOSED', closed_at=NOW(3), updated_at=NOW(3)
