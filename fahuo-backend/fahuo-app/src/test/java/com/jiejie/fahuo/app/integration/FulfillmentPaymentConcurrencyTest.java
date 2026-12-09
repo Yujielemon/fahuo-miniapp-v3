@@ -121,6 +121,24 @@ class FulfillmentPaymentConcurrencyTest {
                 jdbc, gateway, orders, new ObjectMapper(),
                 new DataSourceTransactionManager(jdbc.getDataSource()), TEST_MERCHANT_CODE);
 
+        // Negative callback cases must be rejected before any inventory/order mutation.
+        Transaction wrongAmount = copyTransaction(paid);
+        wrongAmount.getAmount().setTotal(9999);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> payments.handleVerifiedNotification(wrongAmount));
+        Transaction wrongApp = copyTransaction(paid);
+        wrongApp.setAppid("wx-untrusted-app");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> payments.handleVerifiedNotification(wrongApp));
+        assertEquals("UNPAID", jdbc.queryForObject(
+                "SELECT payment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class, merchantId, order.orderId()));
+        assertEquals(0, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='DEDUCT'
+                """, Integer.class, merchantId, order.orderId()));
+
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
@@ -170,6 +188,41 @@ class FulfillmentPaymentConcurrencyTest {
                 SELECT COUNT(*) FROM inventory
                 WHERE merchant_id=? AND sku_id=? AND on_hand_qty=0
                 """, Integer.class, merchantId, skuId));
+
+        // A replay carrying a different WeChat transaction ID is a conflict,
+        // not an idempotent duplicate; it must not change the settled state.
+        Transaction conflictingReplay = copyTransaction(paid);
+        conflictingReplay.setTransactionId("4200000000000000000000000000000099");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> payments.handleVerifiedNotification(conflictingReplay));
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='DEDUCT'
+                """, Integer.class, merchantId, order.orderId()));
+        assertEquals(2, jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment
+                WHERE merchant_id=? AND order_id=?
+                """, Integer.class, merchantId, order.orderId()));
+    }
+
+    private static Transaction copyTransaction(Transaction source) {
+        Transaction copy = new Transaction();
+        copy.setAppid(source.getAppid());
+        copy.setMchid(source.getMchid());
+        copy.setOutTradeNo(source.getOutTradeNo());
+        copy.setTransactionId(source.getTransactionId());
+        copy.setTradeState(source.getTradeState());
+        copy.setTradeType(source.getTradeType());
+        TransactionAmount amount = new TransactionAmount();
+        amount.setCurrency(source.getAmount().getCurrency());
+        amount.setTotal(source.getAmount().getTotal());
+        copy.setAmount(amount);
+        TransactionPayer payer = new TransactionPayer();
+        payer.setOpenid(source.getPayer().getOpenid());
+        copy.setPayer(payer);
+        copy.setSuccessTime(source.getSuccessTime());
+        return copy;
     }
 
     private static void deliver(ConsumerPaymentService payments, Transaction paid,
