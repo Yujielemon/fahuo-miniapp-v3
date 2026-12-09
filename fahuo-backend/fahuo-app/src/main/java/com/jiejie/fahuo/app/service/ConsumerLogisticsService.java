@@ -112,8 +112,20 @@ public class ConsumerLogisticsService {
         });
 
         try {
+            // Persisted carrier codes use the canonical Kuaidi100 dictionary
+            // (for example, "shunfeng"). WeChat logistics expects its own
+            // delivery_id (for example, "SF"), matching AdminLogisticsService.
+            String wechatCarrier = input.carrierCode();
+            if (input.useWechat()) {
+                try {
+                    wechatCarrier = com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient
+                            .fromKuaidi100Code(input.carrierCode());
+                } catch (IllegalArgumentException ignored) {
+                    // Keep historical WeChat waybill codes that predate canonicalization.
+                }
+            }
             List<WechatLogisticsGateway.Track> tracks = input.useWechat()
-                    ? wechatGateway.path(input.providerOrderNo(), input.openid(), input.carrierCode(), input.trackingNo())
+                    ? wechatGateway.path(input.providerOrderNo(), input.openid(), wechatCarrier, input.trackingNo())
                     : kuaidi100.query(input.carrierCode(), input.trackingNo(), input.recipientPhone());
             if (tracks == null || tracks.size() > 200 || tracks.stream().anyMatch(track ->
                     track == null || track.time() <= 0 || track.type() < 0 ||
