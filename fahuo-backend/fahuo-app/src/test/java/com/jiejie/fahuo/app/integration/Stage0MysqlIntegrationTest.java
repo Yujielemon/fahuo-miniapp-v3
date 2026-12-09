@@ -1443,8 +1443,16 @@ class Stage0MysqlIntegrationTest {
         assertEquals(2L,fulfillmentService.list(merchantId,"ALL",toPay.orderNo(),null,1,20).total());
         assertEquals(10,fulfillmentService.detail(merchantId,fulfillmentA).items().get(0).quantity());
         assertEquals(1,fulfillmentService.detail(merchantId,fulfillmentB).items().get(0).quantity());
-        assertEquals("PICKING",fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor).status());
         var firstTaskItem=fulfillmentService.detail(merchantId,fulfillmentA).items().get(0);
+        jdbc.update("DELETE FROM order_fulfillment_item WHERE merchant_id=? AND fulfillment_id=? AND order_item_id=?",
+                merchantId,fulfillmentA,firstTaskItem.orderItemId());
+        assertThrows(BusinessException.class,()->fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor));
+        assertEquals("WAITING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        jdbc.update("""
+                INSERT INTO order_fulfillment_item(merchant_id,fulfillment_id,order_id,warehouse_id,order_item_id)
+                VALUES(?,?,?,?,?)
+                """,merchantId,fulfillmentA,toPay.orderId(),warehouseId,firstTaskItem.orderItemId());
+        assertEquals("PICKING",fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor).status());
         assertThrows(BusinessException.class,()->fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
                 java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
                         firstTaskItem.orderItemId(),firstTaskItem.quantity()-1))));
