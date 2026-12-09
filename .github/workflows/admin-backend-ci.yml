@@ -64,6 +64,10 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
+      - name: Set up Maven
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: "3.9.9"
       - name: Diagnose Apollo Runner Docker access
         shell: bash
         run: |
@@ -99,7 +103,7 @@ jobs:
       - name: Require MySQL integration tests to execute
         working-directory: fahuo-backend
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
@@ -121,7 +125,7 @@ jobs:
       - name: Require V39 concurrency tests to execute
         working-directory: fahuo-backend
         run: |
-          python - <<'PY'
+          python3 - <<'PY'
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
