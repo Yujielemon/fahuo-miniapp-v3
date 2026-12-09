@@ -510,21 +510,20 @@ public class AdminFulfillmentService {
     }
 
     private LockedTask lockTask(long merchantId,long fulfillmentId) {
-        Long orderId=jdbc.query("""
-                SELECT order_id FROM order_fulfillment
-                WHERE merchant_id=? AND id=?
-                """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId);
-        if(orderId==null)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
-        String orderNo=jdbc.query("""
-                SELECT order_no FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?r.getString(1):null,merchantId,orderId);
-        if(orderNo==null)throw BusinessException.notFound("ORDER_NOT_FOUND","关联订单不存在");
+        // Start with a locking read. A plain read here would establish a REPEATABLE READ
+        // snapshot before waiting for the order lock; later allocation SUM queries could
+        // then miss a package committed by the transaction that held that lock.
         LockedTask task=jdbc.query("""
-                SELECT id,order_id,warehouse_id,status FROM order_fulfillment
-                WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?new LockedTask(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),orderNo):null,
+                SELECT f.id,f.order_id,f.warehouse_id,f.status,o.order_no
+                FROM order_fulfillment f
+                JOIN sales_order o
+                  ON o.merchant_id=f.merchant_id AND o.id=f.order_id
+                WHERE f.merchant_id=? AND f.id=?
+                FOR UPDATE
+                """,r->r.next()?new LockedTask(r.getLong("id"),r.getLong("order_id"),
+                        r.getLong("warehouse_id"),r.getString("status"),r.getString("order_no")):null,
                 merchantId,fulfillmentId);
-        if(task==null||task.orderId()!=orderId)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
+        if(task==null)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
         return task;
     }
 
