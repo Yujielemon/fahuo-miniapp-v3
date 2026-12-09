@@ -1,0 +1,101 @@
+name: Apollo Runner Docker Bootstrap
+
+on:
+  push:
+    branches:
+      - ops/apollo-docker-bootstrap
+    paths:
+      - ".github/workflows/apollo-runner-bootstrap.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install-docker:
+    name: Install Docker Engine and Python 3 on Apollo
+    runs-on: [self-hosted, Linux, X64, fahuo-ci]
+    timeout-minutes: 25
+    steps:
+      - name: Install Docker Engine and Python 3
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          echo "=== Apollo Runner identity ==="
+          id
+          echo "Runner host: $(hostname)"
+          . /etc/os-release
+          echo "OS: ${PRETTY_NAME:-unknown}"
+
+          if ! command -v apt-get >/dev/null 2>&1; then
+            echo "::error::This bootstrap currently supports Debian/Ubuntu hosts with apt-get."
+            exit 10
+          fi
+
+          SUDO=()
+          if [ "$(id -u)" -ne 0 ]; then
+            if ! command -v sudo >/dev/null 2>&1 || ! sudo -n true; then
+              echo "::error::Runner has neither root privileges nor passwordless sudo. Run the documented host install commands as an administrator."
+              exit 11
+            fi
+            SUDO=(sudo -n)
+          fi
+
+          echo "=== Install Docker Engine and Python 3 ==="
+          "${SUDO[@]}" apt-get update
+          "${SUDO[@]}" env DEBIAN_FRONTEND=noninteractive apt-get install -y docker.io python3
+
+          echo "=== Enable Docker daemon ==="
+          "${SUDO[@]}" systemctl enable --now docker
+          systemctl is-active --quiet docker
+
+          echo "=== Installed versions ==="
+          docker --version
+          python3 --version
+          systemctl --no-pager --full status docker | sed -n '1,18p'
+
+          echo "=== Check Runner service and Docker socket access ==="
+          RUNNER_SERVICE="$(systemctl list-units --type=service --all --no-legend 'actions.runner.*.service' | awk '$1 ~ /apollo-vm-runner-02/ {print $1; exit}')"
+          if [ -z "$RUNNER_SERVICE" ]; then
+            echo "::error::Could not identify the Apollo Runner systemd service containing apollo-vm-runner-02."
+            systemctl list-units --type=service --all --no-legend 'actions.runner.*.service'
+            exit 12
+          fi
+          echo "Runner service: $RUNNER_SERVICE"
+
+          if docker info >/dev/null 2>&1; then
+            echo "Docker socket is already accessible to the Runner process."
+          else
+            if [ "$(id -u)" -eq 0 ]; then
+              echo "::error::Runner runs as root but cannot access Docker. Inspect docker.service and /var/run/docker.sock."
+              ls -l /var/run/docker.sock || true
+              journalctl -u docker -n 80 --no-pager || true
+              exit 13
+            fi
+
+            RUNNER_USER="$(id -un)"
+            SERVICE_USER="$(systemctl show "$RUNNER_SERVICE" -p User --value)"
+            if [ -z "$SERVICE_USER" ] || [ "$SERVICE_USER" != "$RUNNER_USER" ]; then
+              echo "::error::Runner process user ($RUNNER_USER) does not match the detected service user ($SERVICE_USER). Refusing to change another account's permissions."
+              exit 14
+            fi
+
+            echo "Granting the Runner service account access through the docker group: $RUNNER_USER"
+            "${SUDO[@]}" usermod -aG docker "$RUNNER_USER"
+
+            if ! command -v systemd-run >/dev/null 2>&1; then
+              echo "::error::systemd-run is unavailable; the Runner service must be restarted by an administrator after this job."
+              exit 15
+            fi
+
+            RESTART_UNIT="apollo-runner-restart-after-docker-$(date +%s)"
+            echo "Scheduling a delayed Runner restart so this bootstrap job can finish first."
+            "${SUDO[@]}" systemd-run --unit="$RESTART_UNIT" --on-active=60s /bin/systemctl restart "$RUNNER_SERVICE"
+            echo "Runner restart scheduled. Docker access will be verified by the next CI run after the service restarts."
+          fi
+
+          echo "=== Bootstrap installation phase complete ==="
+          echo "Docker daemon: $(systemctl is-active docker)"
+          echo "Docker socket:"
+          ls -l /var/run/docker.sock
