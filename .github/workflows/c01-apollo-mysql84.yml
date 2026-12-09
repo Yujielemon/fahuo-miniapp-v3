@@ -72,7 +72,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           docker pull mysql:8.4 2>&1 | tee ci-evidence/mysql-image-pull.log
-          docker image inspect mysql:8.4 --format 'Image={{.RepoTags}}; ID={{.Id}}; Digest={{join .RepoDigests ","}}'             | tee ci-evidence/mysql-image-inspect.txt
+          docker image inspect mysql:8.4 --format 'Image={{.RepoTags}}; ID={{.Id}}' | tee ci-evidence/mysql-image-inspect.txt
 
       - name: Execute Stage0MysqlIntegrationTest against MySQL 8.4
         shell: bash
