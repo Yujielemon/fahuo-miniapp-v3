@@ -116,27 +116,15 @@
             <artifactId>mysql-connector-j</artifactId>
             <scope>runtime</scope>
         </dependency>
-        <!-- Spring Boot 4 Flyway 自动配置 -->
+        <!-- Spring Boot 4 Flyway auto configuration -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
-
-<!-- Flyway MySQL 数据库支持 -->
         <dependency>
             <groupId>org.flywaydb</groupId>
             <artifactId>flyway-mysql</artifactId>
         </dependency>
-
-
-
-
-
-
-
-
-
-
         <dependency>
             <groupId>org.springdoc</groupId>
             <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
@@ -168,4 +156,25 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- Self-hosted runners do not require Docker; the hosted integration job
+             runs this MySQL/Testcontainers class separately with Docker available. -->
+        <profile>
+            <id>ci-no-docker</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <excludes>
+                                <exclude>**/Stage0MysqlIntegrationTest.java</exclude>
+                            </excludes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

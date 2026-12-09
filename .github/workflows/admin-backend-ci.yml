@@ -2,58 +2,64 @@ name: Admin and Backend CI
 
 on:
   push:
-    branches:
-      - main
-      - feature/admin-product-management
-      - feature/local-image-storage
-      - feature/stage0-integration
-      - feature/stage1-price-center
-      - feature/fix-miniprogram-bottom-nav
-      - feature/kuaidi100-account-config
-      - feature/kuaidi100-electronic-waybill
-      - feature/consumer-profile-customer-no
+    branches-ignore:
+      - ci/ci-01-seven-runner-hardening
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
-      - ".github/workflows/admin-backend-ci.yml"
+      - "scripts/ci/**"
+      - ".github/workflows/**"
   pull_request:
-    branches:
-      - main
-      - feature/stage0-integration
-      - feature/stage1-price-center
-      - feature/fix-miniprogram-bottom-nav
-      - feature/kuaidi100-account-config
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
-      - ".github/workflows/admin-backend-ci.yml"
+      - "scripts/ci/**"
+      - ".github/workflows/**"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-build:
-    name: Backend Maven build
-    runs-on: ubuntu-latest
+    name: Backend Maven build (self-hosted)
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 40
     steps:
-      - name: Configure SHA-256 Git object format
-        run: git config --global init.defaultObjectFormat sha256
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Checkout SHA-256 repository
+        uses: actions/checkout@v7
+
       - name: Set up Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
           cache: maven
-          cache-dependency-path: fahuo-backend/pom.xml
-      - name: Build backend
+          cache-dependency-path: |
+            fahuo-backend/pom.xml
+            fahuo-backend/**/pom.xml
+
+      - name: Install pinned Maven (no system Maven required)
+        run: bash scripts/ci/install-maven.sh
+
+      - name: Verify runner toolchain and repository format
+        run: |
+          set -euo pipefail
+          java --version
+          mvn --version
+          git --version
+          test "$(git rev-parse --show-object-format)" = "sha256"
+
+      - name: Build backend and run non-Docker tests
         working-directory: fahuo-backend
-        run: mvn -B -ntp verify
+        run: mvn -B -ntp -Pci-no-docker verify
+
       - name: Upload backend JAR
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fahuo-backend-${{ github.sha }}
           path: fahuo-backend/fahuo-app/target/fahuo-app-1.0.0-SNAPSHOT.jar
@@ -62,30 +68,108 @@ jobs:
 
   admin-build:
     name: Admin Vue production build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 30
     steps:
-      - name: Configure SHA-256 Git object format
-        run: git config --global init.defaultObjectFormat sha256
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Checkout SHA-256 repository
+        uses: actions/checkout@v7
+
       - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
           cache-dependency-path: fahuo-admin/package-lock.json
+
+      - name: Verify Node toolchain
+        run: |
+          node --version
+          npm --version
+
       - name: Install dependencies
         working-directory: fahuo-admin
-        run: npm ci
+        run: npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-factor=2 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000
+
       - name: Build admin
         working-directory: fahuo-admin
         run: npm run build
+
       - name: Upload admin distribution
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fahuo-admin-${{ github.sha }}
           path: fahuo-admin/dist/
           if-no-files-found: error
+          retention-days: 7
+
+  mysql-integration:
+    name: MySQL 8.4 integration tests (Docker-hosted)
+    needs: backend-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Checkout SHA-256 repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            fahuo-backend/pom.xml
+            fahuo-backend/**/pom.xml
+
+      - name: Set up Python 3.12 for report validation
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Maven
+        run: bash scripts/ci/install-maven.sh
+
+      - name: Verify Docker is available for Testcontainers
+        run: docker info
+
+      - name: Run full backend verification including MySQL integration tests
+        working-directory: fahuo-backend
+        run: mvn -B -ntp clean verify
+
+      - name: Require MySQL integration tests to execute without skips
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path(
+              "fahuo-backend/fahuo-app/target/surefire-reports/"
+              "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml"
+          )
+          if not report.is_file():
+              raise SystemExit(f"Missing MySQL integration test report: {report}")
+
+          suite = ET.parse(report).getroot()
+          tests = int(suite.attrib.get("tests", "0"))
+          skipped = int(suite.attrib.get("skipped", "0"))
+          failures = int(suite.attrib.get("failures", "0"))
+          errors = int(suite.attrib.get("errors", "0"))
+
+          if tests <= 0 or skipped != 0 or failures != 0 or errors != 0:
+              raise SystemExit(
+                  "MySQL integration tests not accepted: "
+                  f"tests={tests}, skipped={skipped}, "
+                  f"failures={failures}, errors={errors}"
+              )
+
+          print(f"MySQL integration tests passed: {tests} executed, 0 skipped.")
+          PY
+
+      - name: Upload MySQL integration test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fahuo-mysql-integration-report-${{ github.sha }}
+          path: fahuo-backend/fahuo-app/target/surefire-reports/
+          if-no-files-found: warn
           retention-days: 7

@@ -1,0 +1,122 @@
+name: CI-01 Seven Runner Full Validation
+
+on:
+  push:
+    branches:
+      - ci/ci-01-seven-runner-hardening
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-01-seven-runner-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-each-runner:
+    name: Full build on ${{ matrix.runner_name }}
+    runs-on: [self-hosted, Linux, X64, "${{ matrix.runner_label }}"]
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - runner_name: "Apollo Runner 01"
+            runner_label: fahuo-ci
+          - runner_name: "Apollo Runner 02"
+            runner_label: apollo-vm-runner-02-local
+          - runner_name: "Apollo Runner 03"
+            runner_label: apollo-vm-runner-03-local
+          - runner_name: "Apollo Runner 04"
+            runner_label: apollo-vm-runner-04-local
+          - runner_name: "Apollo Runner 05"
+            runner_label: apollo-vm-runner-05-local
+          - runner_name: "External Runner 01"
+            runner_label: runner-01
+          - runner_name: "External Runner 02"
+            runner_label: runner-02
+
+    steps:
+      - name: Checkout SHA-256 repository
+        uses: actions/checkout@v7
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: |
+            fahuo-backend/pom.xml
+            fahuo-backend/**/pom.xml
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: fahuo-admin/package-lock.json
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned Maven
+        run: bash scripts/ci/install-maven.sh
+
+      - name: Verify this exact runner and all required tools
+        run: |
+          set -euo pipefail
+          echo "Runner name: $RUNNER_NAME"
+          echo "Runner OS: $RUNNER_OS"
+          echo "Runner architecture: $RUNNER_ARCH"
+          test "$RUNNER_OS" = "Linux"
+          test "$RUNNER_ARCH" = "X64"
+          test "$(git rev-parse --show-object-format)" = "sha256"
+          java --version
+          mvn --version
+          node --version
+          npm --version
+          python --version
+          python3 --version
+
+      - name: Build backend and run non-Docker tests
+        working-directory: fahuo-backend
+        run: mvn -B -ntp -Pci-no-docker verify
+
+      - name: Install admin dependencies
+        working-directory: fahuo-admin
+        run: npm ci --no-audit --no-fund --fetch-retries=5 --fetch-retry-factor=2 --fetch-retry-mintimeout=10000 --fetch-retry-maxtimeout=120000
+
+      - name: Build admin production bundle
+        working-directory: fahuo-admin
+        run: npm run build
+
+      - name: Check Mini Program JavaScript syntax
+        run: find miniprogram -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
+
+      - name: Validate Mini Program JSON
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          files = [
+              Path("miniprogram/app.json"),
+              Path("miniprogram/project.config.json"),
+              Path("miniprogram/sitemap.json"),
+              *Path("miniprogram/pages").rglob("*.json"),
+          ]
+          for file in files:
+              json.loads(file.read_text(encoding="utf-8"))
+              print(f"JSON OK: {file}")
+          PY
+
+      - name: Validate Mini Program UI contracts
+        run: python scripts/check-miniapp-ui.py
+
+      - name: Test Mini Program catalog and search behavior
+        run: node --test scripts/test-miniapp-catalog.cjs
