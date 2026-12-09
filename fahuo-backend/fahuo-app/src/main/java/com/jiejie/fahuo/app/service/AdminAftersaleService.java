@@ -43,7 +43,7 @@ public class AdminAftersaleService {
         return tx.execute(s->{
             Order o=lockOrder(m,no);
             if(o.customer()!=p.customerId())missing();
-            Case prior=jdbc.query(SELECT+" WHERE c.merchant_id=? AND c.order_id=? AND c.active_order_id IS NOT NULL FOR UPDATE",r->r.next()?map(r):null,m,o.id());
+            Case prior=jdbc.query(SELECT+" WHERE c.merchant_id=? AND c.order_id=? AND c.active_order_id IS NOT NULL FOR UPDATE OF c",r->r.next()?map(r):null,m,o.id());
             if(prior!=null){if(prior.reason().equals(n))return consumer(prior);bad("AFTERSALE_EXISTS","已有售后申请");}
             String type="SHIPPED".equals(o.fulfillment())?"RETURN_REFUND":"REFUND_ONLY";
             validatePayment(m,o,type);
@@ -168,14 +168,14 @@ public class AdminAftersaleService {
     }
     private Order lockOrder(long m,String no){
         if(no==null||no.isBlank()||no.length()>32)missing();
-        Order o=jdbc.query("SELECT id,customer_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",
-            r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8)):null,m,no);
+        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,customer_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason",
+            r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8)):null);
         if(o==null)missing();return o;
     }
     private void own(ConsumerPrincipal p,Order o,Case c){if(o.customer()!=p.customerId()||c.customerId()!=p.customerId()||c.orderId()!=o.id())missing();}
     private Case require(long m,long id,boolean lock){
         if(lock&&jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,id)==null)missing();
-        Case c=jdbc.query(SELECT+" WHERE c.merchant_id=? AND c.id=?"+(lock?" FOR UPDATE":""),r->r.next()?map(r):null,m,id);
+        Case c=jdbc.query(SELECT+" WHERE c.merchant_id=? AND c.id=?"+(lock?" FOR UPDATE OF c":""),r->r.next()?map(r):null,m,id);
         if(c==null)missing();return c;
     }
     private Case map(java.sql.ResultSet r)throws java.sql.SQLException{return new Case(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getBigDecimal(8),r.getObject(9,Long.class),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getObject(14,Long.class),r.getString(15),r.getString(16),r.getObject(17,Long.class),r.getString(18),r.getString(19),r.getString(20),r.getObject(21,LocalDateTime.class),r.getString(22));}

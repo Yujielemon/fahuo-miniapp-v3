@@ -38,7 +38,7 @@ public class AdminRefundRestockService {
         String reason=note(c.reason());
         return tx.execute(s->{
             Order o=lockOrder(m,c.orderNo());
-            Restock existing=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.request_key=? FOR UPDATE",r->r.next()?map(r):null,m,c.requestKey());
+            Restock existing=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.request_key=? FOR UPDATE OF r",r->r.next()?map(r):null,m,c.requestKey());
             if(existing!=null){if(existing.orderId()==o.id()&&existing.createdBy()==actor&&existing.reason().equals(reason))return existing;bad("RESTOCK_KEY","请求编号已使用");}
             if(!jdbc.query("SELECT id FROM refund_restock WHERE merchant_id=? AND order_id=? AND status IN ('PENDING','APPROVED') FOR UPDATE",(r,n)->r.getLong(1),m,o.id()).isEmpty())bad("RESTOCK_EXISTS","已有库存恢复记录");
             validate(m,o);
@@ -169,10 +169,10 @@ public class AdminRefundRestockService {
         }
     }
     private Order lockOrder(long m,String no){
-        Order o=jdbc.query("SELECT id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9)):null,m,no);
+        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9)):null);
         if(o==null)missing();return o;
     }
-    private Restock require(long m,long id,boolean lock){Restock r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.id=?"+(lock?" FOR UPDATE":""),rs->rs.next()?map(rs):null,m,id);if(r==null)missing();return r;}
+    private Restock require(long m,long id,boolean lock){Restock r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.id=?"+(lock?" FOR UPDATE OF r":""),rs->rs.next()?map(rs):null,m,id);if(r==null)missing();return r;}
     private Restock map(java.sql.ResultSet r)throws java.sql.SQLException{return new Restock(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getLong(6),r.getObject(7,Long.class),r.getString(8),r.getObject(9,LocalDateTime.class));}
     private String note(String s){if(s==null||s.isBlank()||s.length()>255)bad("RESTOCK_NOTE","请输入实物核实凭证及说明（1至255字）");return s.trim();}
     private void log(long m,long actor,String action,long id){logs.record(m,actor,"AFTERSALE",action,"REFUND_RESTOCK",id,"全额退款库存恢复复核",null,null);}

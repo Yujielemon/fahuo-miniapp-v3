@@ -114,13 +114,10 @@ public class Kuaidi100LabelService {
         String attemptKey=command.requestKey()+"-"+candidate.carrierCode();
         String orderId=providerOrderId(merchantId,command.orderNo(),candidate.carrierCode(),command.requestKey());
         return tx.execute(status -> {
-            OrderContext order=jdbc.query("""
-                    SELECT o.id,o.order_no,o.warehouse_id,o.order_status,o.payment_status,o.fulfillment_status,
-                           o.recipient_name_snapshot,o.recipient_phone_snapshot,CAST(o.address_snapshot AS CHAR)
-                    FROM sales_order o WHERE o.merchant_id=? AND o.order_no=? FOR UPDATE
-                    """,r->r.next()?new OrderContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
-                    r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9)):null,
-                    merchantId,command.orderNo());
+            OrderContext order=SalesOrderLock.byNumber(jdbc,merchantId,command.orderNo(),
+                    "id,order_no,warehouse_id,order_status,payment_status,fulfillment_status,recipient_name_snapshot,recipient_phone_snapshot,CAST(address_snapshot AS CHAR)",
+                    r->r.next()?new OrderContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
+                    r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9)):null);
             if(order==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");
             orders.requireFulfillable(merchantId,command.orderNo());
             Task task=jdbc.query("""
@@ -523,6 +520,14 @@ public class Kuaidi100LabelService {
     public LabelView reconcile(long merchantId,long actor,long labelOrderId) {
         if(!client.enabled())bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用");
         ReconcileContext context=tx.execute(status -> {
+            Long salesOrderId=jdbc.query("""
+                    SELECT t.order_id FROM logistics_label_order l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    WHERE l.merchant_id=? AND l.id=?
+                    """,r->r.next()?r.getLong(1):null,merchantId,labelOrderId);
+            if(salesOrderId==null||SalesOrderLock.byId(jdbc,merchantId,salesOrderId,"id",
+                    r->r.next()?r.getLong(1):null)==null)
+                throw BusinessException.notFound("KUAIDI100_LABEL_ORDER_NOT_FOUND","电子面单申请记录不存在");
             ReconcileContext row=jdbc.query("""
                     SELECT l.id,l.task_id,l.order_id,o.order_no,t.warehouse_id,t.status,l.carrier_code,
                            l.account_id,l.status,l.request_payload_ciphertext,l.label_url,l.tracking_no,
@@ -530,11 +535,11 @@ public class Kuaidi100LabelService {
                     FROM logistics_label_order l
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
-                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    WHERE l.merchant_id=? AND l.id=? AND t.order_id=? FOR UPDATE OF l,t
                     """,r->r.next()?new ReconcileContext(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
                     r.getLong(5),r.getString(6),r.getString(7),r.getLong(8),r.getString(9),r.getString(10),
                     r.getString(11),r.getString(12),r.getString(13),r.getObject(14,LocalDateTime.class),null):null,
-                    merchantId,labelOrderId);
+                    merchantId,labelOrderId,salesOrderId);
             if(row==null)throw BusinessException.notFound("KUAIDI100_LABEL_ORDER_NOT_FOUND","电子面单申请记录不存在");
             if(!Set.of("PENDING","UNKNOWN","SUCCESS").contains(row.status()))
                 bad("KUAIDI100_RECONCILE_STATE","只有处理中、结果未知或面单链接待生成的记录允许核对");

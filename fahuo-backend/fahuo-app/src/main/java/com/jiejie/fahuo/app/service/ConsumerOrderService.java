@@ -200,6 +200,8 @@ public class ConsumerOrderService {
             throw BusinessException.badRequest("ORDER_CONFIRMATION_REQUIRED","请重新确认订单");
         String safeRemark=remark==null||remark.isBlank()?null:remark.trim();
         if(safeRemark!=null&&safeRemark.length()>500)throw BusinessException.badRequest("ORDER_REMARK_INVALID","备注最多500字符");
+        // New-order idempotency is serialized by the customer lock above. Keep its current
+        // unique-key lookup: no canonical order lock is acquired on this replay-only path.
         var previousOrders=jdbc.query("""
                 SELECT id,confirmation_fingerprint,remark FROM sales_order
                 WHERE merchant_id=? AND customer_id=? AND idempotency_key=? LIMIT 1 FOR UPDATE
@@ -452,20 +454,25 @@ public class ConsumerOrderService {
      */
     @Transactional
     public int closeExpiredOrders() {
-        List<ExpiredOrder> expired = jdbc.query("""
-                SELECT id, merchant_id
+        // Candidate discovery must not lock the expiry index before the canonical order lock.
+        List<ExpiryCandidate> expired = jdbc.query("""
+                SELECT id, merchant_id, order_no
                 FROM sales_order
                 WHERE order_status='PENDING_PAYMENT'
                   AND payment_deadline_at<=NOW(3)
                 ORDER BY payment_deadline_at, id
                 LIMIT 100
-                FOR UPDATE SKIP LOCKED
-                """, (rs, rowNum) -> new ExpiredOrder(
-                rs.getLong("id"), rs.getLong("merchant_id")));
+                """, (rs, rowNum) -> new ExpiryCandidate(
+                rs.getLong("id"), rs.getLong("merchant_id"),rs.getString("order_no")));
 
         int closedCount = 0;
-        for (ExpiredOrder order : expired) {
-            if (closeExpiredOrderInternal(order)) closedCount++;
+        for (ExpiryCandidate candidate : expired) {
+            ExpiredOrder order=SalesOrderLock.byNumberSkipLocked(jdbc,candidate.merchantId(),candidate.orderNo(),
+                    "id,merchant_id,order_status,payment_deadline_at<=NOW(3)",
+                    rs->rs.next()&&rs.getLong(1)==candidate.orderId()
+                            &&"PENDING_PAYMENT".equals(rs.getString(3))&&rs.getBoolean(4)
+                            ?new ExpiredOrder(rs.getLong(1),rs.getLong(2)):null);
+            if(order!=null&&closeExpiredOrderInternal(order))closedCount++;
         }
         return closedCount;
     }
@@ -476,15 +483,15 @@ public class ConsumerOrderService {
      */
     @Transactional
     public boolean closeExpiredOrder(long orderId) {
-        List<ExpiredOrder> rows = jdbc.query("""
-                SELECT id, merchant_id
-                FROM sales_order
-                WHERE id=? AND order_status='PENDING_PAYMENT'
-                  AND payment_deadline_at<=NOW(3)
-                FOR UPDATE
-                """, (rs, rowNum) -> new ExpiredOrder(
-                rs.getLong("id"), rs.getLong("merchant_id")), orderId);
-        return !rows.isEmpty() && closeExpiredOrderInternal(rows.get(0));
+        ExpiryCandidate candidate=jdbc.query("SELECT id,merchant_id,order_no FROM sales_order WHERE id=?",
+                rs->rs.next()?new ExpiryCandidate(rs.getLong(1),rs.getLong(2),rs.getString(3)):null,orderId);
+        if(candidate==null)return false;
+        ExpiredOrder order=SalesOrderLock.byNumber(jdbc,candidate.merchantId(),candidate.orderNo(),
+                "id,merchant_id,order_status,payment_deadline_at<=NOW(3)",
+                rs->rs.next()&&rs.getLong(1)==candidate.orderId()
+                        &&"PENDING_PAYMENT".equals(rs.getString(3))&&rs.getBoolean(4)
+                        ?new ExpiredOrder(rs.getLong(1),rs.getLong(2)):null);
+        return order!=null&&closeExpiredOrderInternal(order);
     }
 
     private boolean closeExpiredOrderInternal(ExpiredOrder order) {
@@ -937,6 +944,7 @@ public class ConsumerOrderService {
             List<WarehouseAllocationPlanner.Allocation> allocations) {}
 
     private record ExpiredOrder(long orderId, long merchantId) {}
+    private record ExpiryCandidate(long orderId,long merchantId,String orderNo) {}
 
     private record ReservationAggregate(long warehouseId, long skuId, long quantity) {}
 

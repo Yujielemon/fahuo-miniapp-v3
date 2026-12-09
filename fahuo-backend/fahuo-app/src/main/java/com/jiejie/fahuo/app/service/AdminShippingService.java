@@ -262,7 +262,7 @@ public class AdminShippingService {
     }
     private Locked lockOrder(long m,String no){
         if(no==null||no.isBlank()||no.length()>32)bad("SHIPPING_ORDER_INVALID","订单号无效");
-        Locked o=jdbc.query("SELECT id,warehouse_id,fulfillment_status FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?new Locked(r.getLong(1),r.getLong(2),r.getString(3)):null,m,no);
+        Locked o=SalesOrderLock.byNumber(jdbc,m,no,"id,warehouse_id,fulfillment_status",r->r.next()?new Locked(r.getLong(1),r.getLong(2),r.getString(3)):null);
         if(o==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return o;
     }
     private void activeWarehouse(long m,long wh){

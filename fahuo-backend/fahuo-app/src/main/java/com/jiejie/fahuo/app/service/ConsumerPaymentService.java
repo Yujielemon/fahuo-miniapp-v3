@@ -801,15 +801,9 @@ public class ConsumerPaymentService {
     }
 
     private OrderPaymentRow findOrderForUpdate(ConsumerPrincipal principal, String orderNo) {
-        return jdbc.query("""
-                SELECT id, merchant_id, customer_id, order_status, payment_status,
-                       payable_amount, paid_amount, payment_deadline_at, paid_at,
-                       payment_review_reason
-                FROM sales_order
-                WHERE merchant_id=? AND customer_id=? AND order_no=?
-                FOR UPDATE
-                """, rs -> rs.next() ? mapOrder(rs) : null,
-                principal.merchantId(), principal.customerId(), orderNo);
+        return SalesOrderLock.byCustomerNumber(jdbc,principal.merchantId(),principal.customerId(),orderNo,
+                "id, merchant_id, customer_id, order_status, payment_status, payable_amount, paid_amount, payment_deadline_at, paid_at, payment_review_reason",
+                rs -> rs.next() ? mapOrder(rs) : null);
     }
 
     private OrderPaymentRow findOrderById(long merchantId, long orderId) {
@@ -822,12 +816,9 @@ public class ConsumerPaymentService {
     }
 
     private OrderPaymentRow findOrderByIdForUpdate(long merchantId, long orderId) {
-        return jdbc.query("""
-                SELECT id, merchant_id, customer_id, order_status, payment_status,
-                       payable_amount, paid_amount, payment_deadline_at, paid_at,
-                       payment_review_reason
-                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """, rs -> rs.next() ? mapOrder(rs) : null, merchantId, orderId);
+        return SalesOrderLock.byId(jdbc,merchantId,orderId,
+                "id, merchant_id, customer_id, order_status, payment_status, payable_amount, paid_amount, payment_deadline_at, paid_at, payment_review_reason",
+                rs -> rs.next() ? mapOrder(rs) : null);
     }
 
     private OrderPaymentRow mapOrder(java.sql.ResultSet rs) throws java.sql.SQLException {

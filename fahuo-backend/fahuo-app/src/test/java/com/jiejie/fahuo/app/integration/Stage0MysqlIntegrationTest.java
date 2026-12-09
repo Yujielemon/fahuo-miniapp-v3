@@ -1696,6 +1696,7 @@ class Stage0MysqlIntegrationTest {
                             .packages().stream().filter(p->p.packageId()==legacyPackageId)
                             .findFirst().orElseThrow().status();
                 } catch(BusinessException expectedActiveRefundConflict) {
+                    assertEquals("ORDER_FULFILLMENT_BLOCKED",expectedActiveRefundConflict.getCode());
                     return "BLOCKED_BY_ACTIVE_REFUND";
                 }
             };

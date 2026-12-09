@@ -42,11 +42,8 @@ public class AdminRefundService {
             Long orderId = jdbc.query("SELECT order_id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?",
                     rs -> rs.next() ? rs.getLong(1) : null, merchantId, tradeNo);
             if (orderId == null) throw BusinessException.notFound("PAYMENT_NOT_FOUND","支付单不存在");
-            OrderRow order = jdbc.query("""
-                    SELECT order_status,payment_status,fulfillment_status FROM sales_order
-                    WHERE merchant_id=? AND id=? FOR UPDATE
-                    """, rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3)) : null,
-                    merchantId, orderId);
+            OrderRow order = SalesOrderLock.byId(jdbc,merchantId,orderId,"order_status,payment_status,fulfillment_status",
+                    rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3)) : null);
             PaymentRow p = jdbc.query("""
                     SELECT id,transaction_id,amount,status,currency FROM payment_transaction
                     WHERE merchant_id=? AND out_trade_no=? FOR UPDATE
@@ -98,7 +95,7 @@ public class AdminRefundService {
         RefundRow row=tx.execute(s->{
             Long oid=jdbc.query("SELECT order_id FROM aftersale_case WHERE merchant_id=? AND id=?",r->r.next()?r.getLong(1):null,m,caseId);
             if(oid==null)throw BusinessException.notFound("AFTERSALE_NOT_FOUND","售后单不存在");
-            String state=jdbc.query("SELECT order_status FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getString(1):null,m,oid);
+            String state=SalesOrderLock.byId(jdbc,m,oid,"order_status",r->r.next()?r.getString(1):null);
             String no=jdbc.query("SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND id=? AND status='APPROVED' FOR UPDATE",r->r.next()?r.getString(1):null,m,caseId);
             if(no==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
             RefundRow r=find(m,no,true);

@@ -17,11 +17,9 @@ final class OrderFulfillmentTaskGenerator {
         if (!TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("自动生成履约任务必须与支付结算处于同一事务");
 
-        Order order=jdbc.query("""
-                SELECT fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason
-                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)):null,
-                merchantId,orderId);
+        Order order=SalesOrderLock.byId(jdbc,merchantId,orderId,
+                "fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason",
+                r->r.next()?new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)):null);
         if(order==null)throw new IllegalStateException("支付订单不存在");
         if(!"MULTI".equals(order.mode()))return 0;
         // Duplicate payment callbacks may arrive after fulfillment has advanced.
