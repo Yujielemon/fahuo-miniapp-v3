@@ -14,7 +14,7 @@ permissions:
 jobs:
   verify:
     name: Verify Docker and Python on Apollo
-    runs-on: [self-hosted, Linux, X64, fahuo-ci]
+    runs-on: [self-hosted, Linux, X64, apollo-mysql-ci]
     timeout-minutes: 10
     steps:
       - name: Verify host and Docker access
