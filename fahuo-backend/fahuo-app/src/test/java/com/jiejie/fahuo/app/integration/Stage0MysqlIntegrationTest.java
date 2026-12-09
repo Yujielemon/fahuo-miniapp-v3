@@ -1234,10 +1234,13 @@ class Stage0MysqlIntegrationTest {
             assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
                     INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id) VALUES(?,?,?)
                     """,merchantId,order.orderId(),warehouseId));
-            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+            var invalidSelection = assertThrows(org.springframework.dao.DataAccessException.class,()->jdbc.update("""
                     INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode)
                     VALUES(?,?,?,?,'TEST-INVALID-MANUAL','test-invalid-manual','MANUAL')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId));
+            var sqlCause = assertInstanceOf(java.sql.SQLException.class, invalidSelection.getMostSpecificCause());
+            assertEquals(3819, sqlCause.getErrorCode());
+            assertTrue(sqlCause.getMessage().contains("ck_logistics_package_selection"));
             long packageA=jdbc.queryForObject(
                     "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no='TEST-PACKAGE-A'",
                     Long.class,merchantId);
