@@ -109,7 +109,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(39, jdbc.queryForObject(
+        assertEquals(40, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -1459,17 +1459,59 @@ class Stage0MysqlIntegrationTest {
                 java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
                         firstTaskItem.orderItemId(),firstTaskItem.quantity()-1))));
         assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
-        assertEquals("PACKED",fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
-                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
-                        firstTaskItem.orderItemId(),firstTaskItem.quantity()))).status());
-        assertEquals("PACKED",fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
-                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
-                        firstTaskItem.orderItemId(),firstTaskItem.quantity()))).status());
+
+        var firstParcel=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),4L)),null)).packages().get(0);
+        assertEquals("DRAFT",firstParcel.status());
+        assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),7L)),null)));
+        var cancelledDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),6L)),null)).packages().get(1);
+        assertEquals(0L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
+        fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor);
+        assertEquals(6L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
+        var secondParcel=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),6L)),null)).packages().stream()
+                .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+        assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
+                .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
+                .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,secondParcel.packageId(),fulfillmentActor)
+                .packages().stream().filter(p->p.packageId()==secondParcel.packageId()).findFirst().orElseThrow().status());
+        assertEquals("PACKED",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        assertEquals(10L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).packedQuantity());
+        assertThrows(BusinessException.class,()->fulfillmentService.cancelPackage(merchantId,fulfillmentA,
+                firstParcel.packageId(),fulfillmentActor));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND fulfillment_id=? AND action='PACKAGE_PACK'
+                """,Integer.class,merchantId,fulfillmentA));
         assertEquals(1,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM order_fulfillment_event
                 WHERE merchant_id=? AND fulfillment_id=? AND action='PACK'
                 """,Integer.class,merchantId,fulfillmentA));
         assertEquals("WAITING",fulfillmentService.detail(merchantId,fulfillmentB).task().status());
+
+        // The V39 compatibility endpoint still creates and packs one complete parcel.
+        fulfillmentService.startPicking(merchantId,fulfillmentB,fulfillmentActor);
+        var secondTaskItem=fulfillmentService.detail(merchantId,fulfillmentB).items().get(0);
+        assertEquals("PACKED",fulfillmentService.pack(merchantId,fulfillmentB,fulfillmentActor,
+                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
+                        secondTaskItem.orderItemId(),secondTaskItem.quantity()))).status());
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
+                """,Integer.class,merchantId,fulfillmentB));
         var legacyShipping=new com.jiejie.fahuo.app.service.AdminShippingService(jdbc,tm,adminOrders);
         assertEquals(0L,legacyShipping.list(merchantId,"WAITING",null,null,1,20).total());
         assertThrows(BusinessException.class,()->transaction.executeWithoutResult(
