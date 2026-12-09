@@ -1,0 +1,38 @@
+name: Apollo Runner Docker Smoke Test
+
+on:
+  push:
+    branches:
+      - feature/v39-concurrency-tests
+    paths:
+      - ".github/workflows/runner-docker-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-smoke:
+    name: Docker check ${{ matrix.slot }}
+    runs-on: [self-hosted, linux, x64]
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        slot: [1, 2, 3, 4, 5]
+    steps:
+      - name: Identify runner and verify Docker daemon access
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "========== TASK ${{ matrix.slot }} =========="
+          echo "Runner name: ${RUNNER_NAME:-unknown}"
+          echo "Runner user: $(id)"
+          echo "Docker socket:"
+          stat -c 'owner=%U group=%G mode=%a' /var/run/docker.sock
+          echo "Docker client/server:"
+          docker version
+          docker info --format 'DockerServer={{.ServerVersion}}'
+          echo "Run a real container:"
+          docker run --rm hello-world
+          echo "DOCKER_SMOKE_RESULT=PASS"
