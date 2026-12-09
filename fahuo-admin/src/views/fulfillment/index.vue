@@ -22,11 +22,11 @@ interface CheckItem {orderItemId:number;quantity:number}
 const rows=ref<TaskRow[]>([]),warehouses=ref<Warehouse[]>([]),total=ref(0),page=ref(1)
 const state=ref('WAITING'),orderNo=ref(''),warehouseId=ref<number>()
 const loading=ref(false),busy=ref(false),visible=ref(false)
-const detail=ref<Detail|null>(null),checks=ref<Record<number,number>>({})
+const detail=ref<Detail|null>(null),checks=ref<Record<number,number|undefined>>({})
 let requestSeq=0,detailSeq=0
 
 const statusLabels:Record<string,string>={
-  WAITING:'待拣货',PICKING:'拣货中',PACKED:'已打包',
+  WAITING:'待拣货',PICKING:'拣货中',PACKED:'已打包',CANCELLED:'已取消',
   PAID:'已付款',UNFULFILLED:'待发货',PARTIALLY_SHIPPED:'部分发货',
   AUTO_CREATE:'系统自动生成',START_PICKING:'开始拣货',PACK:'完成打包'
 }
@@ -59,7 +59,7 @@ async function open(id:number){
     if(data.code!=='SUCCESS')throw new Error(data.message)
     if(seq===detailSeq){
       detail.value=data.data
-      checks.value=Object.fromEntries(data.data.items.map(i=>[i.orderItemId,i.quantity]))
+      checks.value={}
     }
   }catch(e){if(seq===detailSeq)ElMessage.error(getErrorMessage(e))}
 }
@@ -83,7 +83,7 @@ async function pack(){
   try{await ElMessageBox.confirm('请确认本仓库所有商品已完成实物拣货及数量复核。','确认打包')}catch{return}
   busy.value=true
   try{
-    const payload:CheckItem[]=current.items.map(i=>({orderItemId:i.orderItemId,quantity:checks.value[i.orderItemId]}))
+    const payload:CheckItem[]=current.items.map(i=>({orderItemId:i.orderItemId,quantity:checks.value[i.orderItemId] as number}))
     const {data}=await http.post<ApiResponse<TaskRow>>(base+'/'+task.fulfillmentId+'/pack',payload)
     if(data.code!=='SUCCESS')throw new Error(data.message)
     ElMessage.success('本仓库履约任务已打包')
