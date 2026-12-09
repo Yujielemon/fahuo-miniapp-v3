@@ -144,10 +144,12 @@ public class AdminFulfillmentService {
                         """,merchantId,fulfillmentId,packageId,item.orderItemId(),item.quantity());
             }
             event(merchantId,locked,actor,"PACKAGE_CREATE","兼容整仓打包接口自动创建单包裹");
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET status='PACKED',packed_by=?,packed_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
                     """,actor,merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，打包未生效");
             event(merchantId,locked,actor,"PACKAGE_PACK","单包裹已完成数量核对及打包");
             completeTaskIfAllPackagesPacked(merchantId,locked,actor);
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACK",
@@ -251,6 +253,8 @@ public class AdminFulfillmentService {
 
     public PackageWorkspace updatePackage(long merchantId,long fulfillmentId,long packageId,long actor,
                                           PackageCommand command) {
+        if(command==null)
+            bad("FULFILLMENT_PACKAGE_COMMAND_INVALID","包裹修改请求不能为空");
         return tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             requirePackageEditingTask(merchantId,locked);
@@ -259,18 +263,20 @@ public class AdminFulfillmentService {
             PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
             if(!"DRAFT".equals(parcel.status()))
                 bad("FULFILLMENT_PACKAGE_STATE","只有草稿包裹可以修改");
-            validateWeight(command==null?null:command.weightKg());
+            validateWeight(command.weightKg());
             List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
             assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
-            List<PackageItemCommand> lines=command==null?List.of():command.items();
+            List<PackageItemCommand> lines=command.items();
             Map<Long,Long> quantities=validatePackageItems(merchantId,fulfillmentId,expected,packageId,lines);
             jdbc.update("DELETE FROM logistics_package_item WHERE merchant_id=? AND fulfillment_id=? AND package_id=?",
                     merchantId,fulfillmentId,packageId);
             insertPackageItems(merchantId,fulfillmentId,packageId,quantities);
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET weight_kg=?
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
-                    """,command==null?null:command.weightKg(),merchantId,fulfillmentId,packageId);
+                    """,command.weightKg(),merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，修改未生效");
             event(merchantId,locked,actor,"PACKAGE_UPDATE","修改包裹 "+parcel.packageNo()+" 商品及数量");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_UPDATE",
                     "LOGISTICS_PACKAGE",packageId,"修改仓库履约包裹 "+parcel.packageNo(),null,null);
@@ -314,10 +320,12 @@ public class AdminFulfillmentService {
                 bad("FULFILLMENT_STATE","当前仓库任务不能取消包裹");
             if(!"DRAFT".equals(parcel.status()))
                 bad("FULFILLMENT_PACKAGE_STATE","只能取消尚未打包的草稿包裹");
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
                     """,actor,merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，取消未生效");
             event(merchantId,locked,actor,"PACKAGE_CANCEL","取消草稿包裹 "+parcel.packageNo()+"，释放商品数量分配");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_CANCEL",
                     "LOGISTICS_PACKAGE",packageId,"取消草稿包裹 "+parcel.packageNo(),null,null);
