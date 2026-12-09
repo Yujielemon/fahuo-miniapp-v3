@@ -109,7 +109,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(38, jdbc.queryForObject(
+        assertEquals(39, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -1416,6 +1416,55 @@ class Stage0MysqlIntegrationTest {
         paymentService.handleVerifiedNotification(settled);
         paymentService.handleVerifiedNotification(settled);
         assertEquals("PAID",orders.getOrder(principal,toPay.orderNo()).orderStatus());
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment WHERE merchant_id=? AND order_id=?
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_item WHERE merchant_id=? AND order_id=?
+                """,Integer.class,merchantId,toPay.orderId()));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event WHERE merchant_id=? AND order_id=? AND action='AUTO_CREATE'
+                """,Integer.class,merchantId,toPay.orderId()));
+        long fulfillmentA=jdbc.queryForObject("""
+                SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND warehouse_id=?
+                """,Long.class,merchantId,toPay.orderId(),warehouseId);
+        long fulfillmentB=jdbc.queryForObject("""
+                SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND warehouse_id=?
+                """,Long.class,merchantId,toPay.orderId(),secondWarehouse);
+        var tm=new DataSourceTransactionManager(jdbc.getDataSource());
+        var operationLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
+        var adminOrders=new com.jiejie.fahuo.app.service.AdminOrderService(jdbc,tm,orders,operationLogs);
+        jdbc.update("""
+                INSERT INTO sys_staff(merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?,'split-fulfillment-operator','test-only-hash','多仓拣货员',1,0,NOW(3))
+                """,merchantId);
+        long fulfillmentActor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='split-fulfillment-operator'",Long.class,merchantId);
+        var fulfillmentService=new com.jiejie.fahuo.app.service.AdminFulfillmentService(jdbc,tm,adminOrders,operationLogs);
+        assertEquals(2L,fulfillmentService.list(merchantId,"ALL",toPay.orderNo(),null,1,20).total());
+        assertEquals(1,fulfillmentService.detail(merchantId,fulfillmentA).items().get(0).quantity());
+        assertEquals(10,fulfillmentService.detail(merchantId,fulfillmentB).items().get(0).quantity());
+        assertEquals("PICKING",fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor).status());
+        var firstTaskItem=fulfillmentService.detail(merchantId,fulfillmentA).items().get(0);
+        assertThrows(BusinessException.class,()->fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
+                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
+                        firstTaskItem.orderItemId(),firstTaskItem.quantity()-1))));
+        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
+        assertEquals("PACKED",fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
+                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
+                        firstTaskItem.orderItemId(),firstTaskItem.quantity()))).status());
+        assertEquals("PACKED",fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
+                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.CheckItem(
+                        firstTaskItem.orderItemId(),firstTaskItem.quantity()))).status());
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_event
+                WHERE merchant_id=? AND fulfillment_id=? AND action='PACK'
+                """,Integer.class,merchantId,fulfillmentA));
+        assertEquals("WAITING",fulfillmentService.detail(merchantId,fulfillmentB).task().status());
+        var legacyShipping=new com.jiejie.fahuo.app.service.AdminShippingService(jdbc,tm,adminOrders);
+        assertEquals(0L,legacyShipping.list(merchantId,"WAITING",null,null,1,20).total());
+        assertThrows(BusinessException.class,()->transaction.executeWithoutResult(
+                status->adminOrders.requireFulfillable(merchantId,toPay.orderNo())));
+        transaction.executeWithoutResult(status->adminOrders.requireMultiWarehouseFulfillable(merchantId,toPay.orderNo()));
         assertEquals(0L,jdbc.queryForObject("SELECT SUM(on_hand_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",Long.class,merchantId,skuId));
         assertEquals(0L,jdbc.queryForObject("SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",Long.class,merchantId,skuId));
         assertEquals(2,jdbc.queryForObject("""
@@ -1424,11 +1473,6 @@ class Stage0MysqlIntegrationTest {
                 """,Integer.class,merchantId,toPay.orderId()));
 
         // Old shipping path must not be able to ship an entire MULTI order.
-        var tm=new DataSourceTransactionManager(jdbc.getDataSource());
-        var operationLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
-        var adminOrders=new com.jiejie.fahuo.app.service.AdminOrderService(jdbc,tm,orders,operationLogs);
-        assertThrows(BusinessException.class,()->transaction.executeWithoutResult(
-                status->adminOrders.requireFulfillable(merchantId,toPay.orderNo())));
 
         // Fixture records a verified full refund; no actual refund or logistics API is invoked.
         for(String username:java.util.List.of("split-restock-submit","split-restock-review"))
