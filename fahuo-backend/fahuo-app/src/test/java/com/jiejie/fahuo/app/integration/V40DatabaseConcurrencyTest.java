@@ -280,7 +280,7 @@ class V40DatabaseConcurrencyTest {
     }
 
     @Test
-    void packageHeaderAndItemsRollbackTogetherOnInjectedFailure() {
+    void packageHeaderItemsEventAndStateRollbackTogetherOnInjectedFailures() {
         assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> {
             long parcel = createParcel(1, 100, "ROLLBACK-1", "ROLLBACK-REQ-1");
             jdbc.update("INSERT INTO package_item VALUES(1,100,?,1001,2)", parcel);
@@ -288,10 +288,7 @@ class V40DatabaseConcurrencyTest {
         }));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM parcel WHERE package_no='ROLLBACK-1'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM package_item WHERE merchant_id=1 AND fulfillment_id=100", Integer.class));
-    }
 
-    @Test
-    void packageEventAndStateRollbackTogetherOnInjectedFailure() {
         long parcel = createParcel(1, 100, "EVENT-ROLLBACK", "EVENT-ROLLBACK-REQ");
         assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> {
             jdbc.update("UPDATE parcel SET status='PACKED' WHERE id=?", parcel);
