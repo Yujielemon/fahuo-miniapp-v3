@@ -99,6 +99,7 @@ function formatStatus(status:string){return statusLabels[status]||status}
 function tagType(status:string):'success'|'warning'|'info'|'danger'{
   if(status==='PACKED')return 'success'
   if(status==='PICKING')return 'warning'
+  if(status==='CANCELLED')return 'danger'
   if(status==='WAITING')return 'info'
   return 'info'
 }
@@ -121,6 +122,7 @@ onMounted(async()=>{
           <el-option label="待拣货" value="WAITING"/>
           <el-option label="拣货中" value="PICKING"/>
           <el-option label="已打包" value="PACKED"/>
+          <el-option label="已取消" value="CANCELLED"/>
           <el-option label="全部" value="ALL"/>
         </el-select>
       </el-form-item>
