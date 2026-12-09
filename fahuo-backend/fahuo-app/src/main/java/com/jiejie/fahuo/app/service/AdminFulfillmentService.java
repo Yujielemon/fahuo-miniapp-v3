@@ -182,15 +182,16 @@ public class AdminFulfillmentService {
     private List<TaskItem> items(long merchantId,long fulfillmentId,long orderId,long warehouseId) {
         return jdbc.query("""
                 SELECT i.id,i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,
-                       CAST(i.specification_snapshot AS CHAR),SUM(r.quantity) AS quantity
+                       CAST(i.specification_snapshot AS CHAR),a.quantity
                 FROM order_fulfillment_item fi
                 JOIN sales_order_item i ON i.merchant_id=fi.merchant_id AND i.order_id=fi.order_id AND i.id=fi.order_item_id
-                JOIN sales_order_item_reservation r
-                  ON r.merchant_id=fi.merchant_id AND r.order_id=fi.order_id
-                 AND r.warehouse_id=fi.warehouse_id AND r.order_item_id=fi.order_item_id
-                 AND r.status='DEDUCTED'
+                JOIN (
+                    SELECT merchant_id,order_id,warehouse_id,order_item_id,SUM(quantity) AS quantity
+                    FROM sales_order_item_reservation WHERE status='DEDUCTED'
+                    GROUP BY merchant_id,order_id,warehouse_id,order_item_id
+                ) a ON a.merchant_id=fi.merchant_id AND a.order_id=fi.order_id
+                   AND a.warehouse_id=fi.warehouse_id AND a.order_item_id=fi.order_item_id
                 WHERE fi.merchant_id=? AND fi.fulfillment_id=? AND fi.order_id=? AND fi.warehouse_id=?
-                GROUP BY i.id,i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,i.specification_snapshot
                 ORDER BY i.id
                 """,(r,n)->new TaskItem(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
                 r.getString(5),r.getInt(6)),merchantId,fulfillmentId,orderId,warehouseId);
