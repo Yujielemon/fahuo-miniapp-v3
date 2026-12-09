@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.LocalDateTime;
+import java.time.LocalDateTime;\nimport java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -101,37 +101,341 @@ public class AdminFulfillmentService {
         });
     }
 
+    /**
+     * Compatibility endpoint: package the complete warehouse allocation as one parcel.
+     * New V40 clients should use create/update/packPackage to split a task into parcels.
+     */
     public TaskRow pack(long merchantId,long fulfillmentId,long actor,List<CheckItem> checks) {
         return tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
-            activeWarehouse(merchantId,locked.warehouseId());
+            requireWarehouseExists(merchantId,locked.warehouseId());
             List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
             assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
-            if(!Set.of("PICKING","PACKED").contains(locked.status()))
-                bad("FULFILLMENT_STATE","仅拣货中的任务可以确认打包");
-            if(checks==null||checks.size()!=expected.size()||checks.size()>1000)
-                bad("FULFILLMENT_CHECK_INVALID","必须核对本仓库全部商品");
-            Map<Long,Integer> actual=new HashMap<>();
-            for(CheckItem check:checks) {
-                if(check==null||check.orderItemId()==null||check.quantity()==null||check.quantity()<=0
-                        ||actual.putIfAbsent(check.orderItemId(),check.quantity())!=null)
-                    bad("FULFILLMENT_CHECK_INVALID","商品或实际数量无效，不能重复提交商品");
-            }
-            for(TaskItem item:expected) {
-                if(!Objects.equals(actual.get(item.orderItemId()),item.quantity()))
-                    bad("FULFILLMENT_CHECK_INVALID","实际拣货数量与本仓库分配数量不一致");
-            }
+            validateLegacyChecks(expected,checks);
             if("PACKED".equals(locked.status()))return require(merchantId,fulfillmentId);
+            if(!"PICKING".equals(locked.status()))
+                bad("FULFILLMENT_STATE","仅拣货中的任务可以打包");
+            Integer existing=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM logistics_package
+                    WHERE merchant_id=? AND fulfillment_id=? AND status<>'CANCELLED'
+                    """,Integer.class,merchantId,fulfillmentId);
+            if(existing!=null&&existing>0)
+                bad("FULFILLMENT_PACKAGE_EXISTS","已创建包裹，请逐个包裹完成打包，不能再使用整仓一键打包");
+
+            String packageNo=nextPackageNo();
+            jdbc.update("""
+                    INSERT INTO logistics_package
+                        (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,status,selection_mode)
+                    VALUES(?,?,?,?,?,'DRAFT','AUTO')
+                    """,merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),packageNo);
+            long packageId=packageId(merchantId,fulfillmentId,packageNo);
+            for(TaskItem item:expected) {
+                jdbc.update("""
+                        INSERT INTO logistics_package_item
+                            (merchant_id,fulfillment_id,package_id,order_item_id,quantity)
+                        VALUES(?,?,?,?,?)
+                        """,merchantId,fulfillmentId,packageId,item.orderItemId(),item.quantity());
+            }
+            event(merchantId,locked,actor,"PACKAGE_CREATE","兼容整仓打包接口自动创建单包裹");
+            jdbc.update("""
+                    UPDATE logistics_package SET status='PACKED',packed_by=?,packed_at=NOW(3)
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
+                    """,actor,merchantId,fulfillmentId,packageId);
+            event(merchantId,locked,actor,"PACKAGE_PACK","单包裹已完成数量核对及打包");
+            completeTaskIfAllPackagesPacked(merchantId,locked,actor);
+            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACK",
+                    "ORDER_FULFILLMENT",fulfillmentId,"多仓履约任务以单包裹方式完成打包",null,null);
+            return require(merchantId,fulfillmentId);
+        });
+    }
+
+    public PackageWorkspace packageWorkspace(long merchantId,long fulfillmentId) {
+        TaskRow task=require(merchantId,fulfillmentId);
+        List<TaskItem> taskItems=items(merchantId,fulfillmentId,task.orderId(),task.warehouseId());
+        Map<Long,Long> assigned=packageQuantityTotals(merchantId,fulfillmentId,false);
+        Map<Long,Long> packed=packageQuantityTotals(merchantId,fulfillmentId,true);
+
+        List<PackageItem> packageItems=jdbc.query("""
+                SELECT pi.package_id,i.id,i.product_name_snapshot,i.style_code_snapshot,
+                       i.sku_code_snapshot,CAST(i.specification_snapshot AS CHAR),pi.quantity
+                FROM logistics_package_item pi
+                JOIN sales_order_item i
+                  ON i.merchant_id=pi.merchant_id AND i.order_id=?
+                 AND i.id=pi.order_item_id
+                WHERE pi.merchant_id=? AND pi.fulfillment_id=?
+                ORDER BY pi.package_id,pi.order_item_id
+                """,(r,n)->new PackageItem(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
+                r.getString(5),r.getString(6),r.getLong(7)),task.orderId(),merchantId,fulfillmentId);
+        Map<Long,List<PackageItem>> itemsByPackage=new HashMap<>();
+        for(PackageItem item:packageItems)
+            itemsByPackage.computeIfAbsent(item.packageId(),key->new ArrayList<>()).add(item);
+
+        List<PackageRow> packages=jdbc.query("""
+                SELECT p.id,p.package_no,p.status,p.weight_kg,p.created_at,p.packed_at,p.cancelled_at,
+                       COUNT(pi.order_item_id) AS item_count,COALESCE(SUM(pi.quantity),0) AS total_quantity
+                FROM logistics_package p
+                LEFT JOIN logistics_package_item pi
+                  ON pi.merchant_id=p.merchant_id AND pi.fulfillment_id=p.fulfillment_id
+                 AND pi.package_id=p.id
+                WHERE p.merchant_id=? AND p.fulfillment_id=?
+                GROUP BY p.id,p.package_no,p.status,p.weight_kg,p.created_at,p.packed_at,p.cancelled_at
+                ORDER BY p.id
+                """,(r,n)->{
+                    long id=r.getLong("id");
+                    return new PackageRow(id,r.getString("package_no"),r.getString("status"),
+                            r.getBigDecimal("weight_kg"),r.getObject("created_at",LocalDateTime.class),
+                            r.getObject("packed_at",LocalDateTime.class),r.getObject("cancelled_at",LocalDateTime.class),
+                            r.getLong("item_count"),r.getLong("total_quantity"),
+                            itemsByPackage.getOrDefault(id,List.of()));
+                },merchantId,fulfillmentId);
+
+        List<PackageAllocation> allocations=taskItems.stream().map(item->{
+            long assignedQty=assigned.getOrDefault(item.orderItemId(),0L);
+            long packedQty=packed.getOrDefault(item.orderItemId(),0L);
+            return new PackageAllocation(item.orderItemId(),item.productName(),item.styleCode(),item.skuCode(),
+                    item.specification(),item.quantity(),assignedQty,packedQty,item.quantity()-assignedQty);
+        }).toList();
+        return new PackageWorkspace(allocations,packages);
+    }
+
+    public PackageWorkspace createPackage(long merchantId,long fulfillmentId,long actor,PackageCommand command) {
+        return tx.execute(status->{
+            LockedTask locked=lockTask(merchantId,fulfillmentId);
+            requirePackageEditingTask(merchantId,locked);
+            List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
+            assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
+            if(!"PICKING".equals(locked.status()))
+                bad("FULFILLMENT_STATE","只有拣货中的仓库任务可以新增包裹");
+            validateWeight(command==null?null:command.weightKg());
+            List<PackageItemCommand> lines=command==null?List.of():command.items();
+            Map<Long,Long> quantities=validatePackageItems(merchantId,fulfillmentId,expected,0L,lines);
+            String packageNo=nextPackageNo();
+            jdbc.update("""
+                    INSERT INTO logistics_package
+                        (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,status,selection_mode,weight_kg)
+                    VALUES(?,?,?,?,?,'DRAFT','AUTO',?)
+                    """,merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),packageNo,
+                    command==null?null:command.weightKg());
+            long id=packageId(merchantId,fulfillmentId,packageNo);
+            insertPackageItems(merchantId,fulfillmentId,id,quantities);
+            event(merchantId,locked,actor,"PACKAGE_CREATE","新增包裹 "+packageNo);
+            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_CREATE",
+                    "LOGISTICS_PACKAGE",id,"新增仓库履约包裹 "+packageNo,null,null);
+            return packageWorkspace(merchantId,fulfillmentId);
+        });
+    }
+
+    public PackageWorkspace updatePackage(long merchantId,long fulfillmentId,long packageId,long actor,
+                                          PackageCommand command) {
+        return tx.execute(status->{
+            LockedTask locked=lockTask(merchantId,fulfillmentId);
+            requirePackageEditingTask(merchantId,locked);
+            if(!"PICKING".equals(locked.status()))
+                bad("FULFILLMENT_STATE","当前仓库任务不能修改包裹");
+            PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            if(!"DRAFT".equals(parcel.status()))
+                bad("FULFILLMENT_PACKAGE_STATE","只有草稿包裹可以修改");
+            validateWeight(command==null?null:command.weightKg());
+            List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
+            assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
+            List<PackageItemCommand> lines=command==null?List.of():command.items();
+            Map<Long,Long> quantities=validatePackageItems(merchantId,fulfillmentId,expected,packageId,lines);
+            jdbc.update("DELETE FROM logistics_package_item WHERE merchant_id=? AND fulfillment_id=? AND package_id=?",
+                    merchantId,fulfillmentId,packageId);
+            insertPackageItems(merchantId,fulfillmentId,packageId,quantities);
+            jdbc.update("""
+                    UPDATE logistics_package SET weight_kg=?
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
+                    """,command==null?null:command.weightKg(),merchantId,fulfillmentId,packageId);
+            event(merchantId,locked,actor,"PACKAGE_UPDATE","修改包裹 "+parcel.packageNo()+" 商品及数量");
+            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_UPDATE",
+                    "LOGISTICS_PACKAGE",packageId,"修改仓库履约包裹 "+parcel.packageNo(),null,null);
+            return packageWorkspace(merchantId,fulfillmentId);
+        });
+    }
+
+    public PackageWorkspace packPackage(long merchantId,long fulfillmentId,long packageId,long actor) {
+        return tx.execute(status->{
+            LockedTask locked=lockTask(merchantId,fulfillmentId);
+            orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
+            requireWarehouseExists(merchantId,locked.warehouseId());
+            PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            if("PACKED".equals(parcel.status()))return packageWorkspace(merchantId,fulfillmentId);
+            if(!"PICKING".equals(locked.status())||!"DRAFT".equals(parcel.status()))
+                bad("FULFILLMENT_PACKAGE_STATE","只有拣货中的仓库任务下的草稿包裹可以打包");
+            List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
+            assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
+            List<PackageItemCommand> lines=packageItemCommands(merchantId,fulfillmentId,packageId);
+            if(lines.isEmpty())bad("FULFILLMENT_PACKAGE_EMPTY","空包裹不能完成打包");
+            validatePackageItems(merchantId,fulfillmentId,expected,packageId,lines);
+            jdbc.update("""
+                    UPDATE logistics_package SET status='PACKED',packed_by=?,packed_at=NOW(3)
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
+                    """,actor,merchantId,fulfillmentId,packageId);
+            event(merchantId,locked,actor,"PACKAGE_PACK","包裹 "+parcel.packageNo()+" 已完成打包");
+            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_PACK",
+                    "LOGISTICS_PACKAGE",packageId,"包裹完成打包 "+parcel.packageNo(),null,null);
+            completeTaskIfAllPackagesPacked(merchantId,locked,actor);
+            return packageWorkspace(merchantId,fulfillmentId);
+        });
+    }
+
+    public PackageWorkspace cancelPackage(long merchantId,long fulfillmentId,long packageId,long actor) {
+        return tx.execute(status->{
+            LockedTask locked=lockTask(merchantId,fulfillmentId);
+            requirePackageEditingTask(merchantId,locked);
+            if(!"PICKING".equals(locked.status()))
+                bad("FULFILLMENT_STATE","当前仓库任务不能取消包裹");
+            PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            if("CANCELLED".equals(parcel.status()))return packageWorkspace(merchantId,fulfillmentId);
+            if(!"DRAFT".equals(parcel.status()))
+                bad("FULFILLMENT_PACKAGE_STATE","只能取消尚未打包的草稿包裹");
+            jdbc.update("""
+                    UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3)
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
+                    """,actor,merchantId,fulfillmentId,packageId);
+            event(merchantId,locked,actor,"PACKAGE_CANCEL","取消草稿包裹 "+parcel.packageNo()+"，释放商品数量分配");
+            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_CANCEL",
+                    "LOGISTICS_PACKAGE",packageId,"取消草稿包裹 "+parcel.packageNo(),null,null);
+            return packageWorkspace(merchantId,fulfillmentId);
+        });
+    }
+
+    private void requirePackageEditingTask(long merchantId,LockedTask locked) {
+        orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
+        requireWarehouseExists(merchantId,locked.warehouseId());
+    }
+
+    private PackageLock lockPackage(long merchantId,long fulfillmentId,long packageId) {
+        PackageLock parcel=jdbc.query("""
+                SELECT id,package_no,status FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND id=? FOR UPDATE
+                """,r->r.next()?new PackageLock(r.getLong(1),r.getString(2),r.getString(3)):null,
+                merchantId,fulfillmentId,packageId);
+        if(parcel==null)throw BusinessException.notFound("FULFILLMENT_PACKAGE_NOT_FOUND","包裹不存在");
+        return parcel;
+    }
+
+    private Map<Long,Long> validatePackageItems(long merchantId,long fulfillmentId,List<TaskItem> expected,
+                                                long excludePackageId,List<PackageItemCommand> lines) {
+        if(lines==null||lines.size()>1000)
+            bad("FULFILLMENT_PACKAGE_ITEMS_INVALID","包裹商品明细无效");
+        Map<Long,Long> allocated=new HashMap<>();
+        for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
+        Map<Long,Long> requested=new HashMap<>();
+        for(PackageItemCommand line:lines) {
+            if(line==null||line.orderItemId()==null||line.quantity()==null||line.quantity()<=0
+                    ||line.quantity()>1_000_000_000L
+                    ||requested.putIfAbsent(line.orderItemId(),line.quantity())!=null)
+                bad("FULFILLMENT_PACKAGE_ITEMS_INVALID","包裹商品或数量无效，商品不能重复提交");
+            if(!allocated.containsKey(line.orderItemId()))
+                bad("FULFILLMENT_PACKAGE_ITEM_SCOPE","包裹商品必须属于当前仓库履约任务");
+        }
+        Map<Long,Long> assignedElsewhere=jdbc.query("""
+                SELECT pi.order_item_id,SUM(pi.quantity)
+                FROM logistics_package_item pi
+                JOIN logistics_package p
+                  ON p.merchant_id=pi.merchant_id AND p.fulfillment_id=pi.fulfillment_id
+                 AND p.id=pi.package_id
+                WHERE pi.merchant_id=? AND pi.fulfillment_id=?
+                  AND p.status<>'CANCELLED' AND p.id<>?
+                GROUP BY pi.order_item_id
+                """,rs->{Map<Long,Long> result=new HashMap<>();while(rs.next())
+                    result.put(rs.getLong(1),rs.getLong(2));return result;},
+                merchantId,fulfillmentId,excludePackageId);
+        for(var entry:requested.entrySet()) {
+            long other=assignedElsewhere.getOrDefault(entry.getKey(),0L);
+            if(Math.addExact(other,entry.getValue())>allocated.get(entry.getKey()))
+                bad("FULFILLMENT_PACKAGE_OVER_ALLOCATED","包裹商品数量超过本仓库原分配数量");
+        }
+        return requested;
+    }
+
+    private void insertPackageItems(long merchantId,long fulfillmentId,long packageId,Map<Long,Long> quantities) {
+        for(var entry:quantities.entrySet())jdbc.update("""
+                INSERT INTO logistics_package_item
+                    (merchant_id,fulfillment_id,package_id,order_item_id,quantity)
+                VALUES(?,?,?,?,?)
+                """,merchantId,fulfillmentId,packageId,entry.getKey(),entry.getValue());
+    }
+
+    private List<PackageItemCommand> packageItemCommands(long merchantId,long fulfillmentId,long packageId) {
+        return jdbc.query("""
+                SELECT order_item_id,quantity FROM logistics_package_item
+                WHERE merchant_id=? AND fulfillment_id=? AND package_id=? ORDER BY order_item_id
+                """,(r,n)->new PackageItemCommand(r.getLong(1),r.getLong(2)),
+                merchantId,fulfillmentId,packageId);
+    }
+
+    private Map<Long,Long> packageQuantityTotals(long merchantId,long fulfillmentId,boolean packedOnly) {
+        String packageState=packedOnly?"p.status='PACKED'":"p.status<>'CANCELLED'";
+        return jdbc.query("""
+                SELECT pi.order_item_id,SUM(pi.quantity)
+                FROM logistics_package_item pi
+                JOIN logistics_package p
+                  ON p.merchant_id=pi.merchant_id AND p.fulfillment_id=pi.fulfillment_id
+                 AND p.id=pi.package_id
+                WHERE pi.merchant_id=? AND pi.fulfillment_id=? AND """+packageState+"""
+                GROUP BY pi.order_item_id
+                """,rs->{Map<Long,Long> result=new HashMap<>();while(rs.next())
+                    result.put(rs.getLong(1),rs.getLong(2));return result;},merchantId,fulfillmentId);
+    }
+
+    private void completeTaskIfAllPackagesPacked(long merchantId,LockedTask task,long actor) {
+        List<TaskItem> expected=items(merchantId,task.id(),task.orderId(),task.warehouseId());
+        Map<Long,Long> assigned=packageQuantityTotals(merchantId,task.id(),false);
+        Map<Long,Long> packed=packageQuantityTotals(merchantId,task.id(),true);
+        Integer drafts=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status='DRAFT'
+                """,Integer.class,merchantId,task.id());
+        Integer active=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status<>'CANCELLED'
+                """,Integer.class,merchantId,task.id());
+        boolean complete=!expected.isEmpty()&&drafts!=null&&drafts==0&&active!=null&&active>0
+                &&expected.stream().allMatch(item->
+                    assigned.getOrDefault(item.orderItemId(),0L)==item.quantity()
+                    &&packed.getOrDefault(item.orderItemId(),0L)==item.quantity());
+        if(complete&&"PICKING".equals(task.status())) {
             jdbc.update("""
                     UPDATE order_fulfillment SET status='PACKED',packed_by=?,packed_at=NOW(3)
                     WHERE merchant_id=? AND id=? AND status='PICKING'
-                    """,actor,merchantId,fulfillmentId);
-            event(merchantId,locked,actor,"PACK","本仓库商品数量已逐项人工核对并打包");
-            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACK",
-                    "ORDER_FULFILLMENT",fulfillmentId,"多仓履约任务完成拣货核对及打包",null,null);
-            return require(merchantId,fulfillmentId);
-        });
+                    """,actor,merchantId,task.id());
+            event(merchantId,task,actor,"PACK","本仓库所有包裹均已打包，且商品数量完整覆盖仓库分配");
+            logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_ALL_PACKAGES_PACKED",
+                    "ORDER_FULFILLMENT",task.id(),"本仓库全部包裹打包完成",null,null);
+        }
+    }
+
+    private void validateWeight(java.math.BigDecimal weight) {
+        if(weight!=null&&(weight.signum()<=0||weight.scale()>3||weight.precision()>10))
+            bad("FULFILLMENT_PACKAGE_WEIGHT_INVALID","包裹重量必须大于0，最多3位小数且不超过数据库范围");
+    }
+
+    private void validateLegacyChecks(List<TaskItem> expected,List<CheckItem> checks) {
+        if(checks==null||checks.size()!=expected.size()||checks.size()>1000)
+            bad("FULFILLMENT_CHECK_INVALID","必须核对本仓库全部商品");
+        Map<Long,Integer> actual=new HashMap<>();
+        for(CheckItem check:checks) {
+            if(check==null||check.orderItemId()==null||check.quantity()==null||check.quantity()<=0
+                    ||actual.putIfAbsent(check.orderItemId(),check.quantity())!=null)
+                bad("FULFILLMENT_CHECK_INVALID","商品或实际数量无效，不能重复提交商品");
+        }
+        for(TaskItem item:expected)if(!Objects.equals(actual.get(item.orderItemId()),item.quantity()))
+            bad("FULFILLMENT_CHECK_INVALID","实际拣货数量与本仓库分配数量不一致");
+    }
+
+    private String nextPackageNo() { return "PKG"+java.util.UUID.randomUUID().toString().replace("-","").toUpperCase(); }
+
+    private long packageId(long merchantId,long fulfillmentId,String packageNo) {
+        Long id=jdbc.query("""
+                SELECT id FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND package_no=? FOR UPDATE
+                """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId,packageNo);
+        if(id==null)throw new IllegalStateException("包裹创建后无法读取主键");
+        return id;
     }
 
     private void assertTaskAllocation(long merchantId,long fulfillmentId,long orderId,long warehouseId,List<TaskItem> items) {
@@ -230,6 +534,17 @@ public class AdminFulfillmentService {
             String specification,int quantity) {}
     public record Event(String actorType,Long operatorId,String action,String note,LocalDateTime createdAt) {}
     public record CheckItem(Long orderItemId,Integer quantity) {}
+    public record PackageItemCommand(Long orderItemId,Long quantity) {}
+    public record PackageCommand(List<PackageItemCommand> items,BigDecimal weightKg) {}
+    private record PackageLock(long id,String packageNo,String status) {}
+    public record PackageItem(long packageId,long orderItemId,String productName,String styleCode,
+            String skuCode,String specification,long quantity) {}
+    public record PackageAllocation(long orderItemId,String productName,String styleCode,String skuCode,
+            String specification,long allocatedQuantity,long assignedQuantity,long packedQuantity,long remainingQuantity) {}
+    public record PackageRow(long packageId,String packageNo,String status,BigDecimal weightKg,
+            LocalDateTime createdAt,LocalDateTime packedAt,LocalDateTime cancelledAt,
+            long itemCount,long totalQuantity,List<PackageItem> items) {}
+    public record PackageWorkspace(List<PackageAllocation> allocations,List<PackageRow> packages) {}
     public record Detail(TaskRow task,List<TaskItem> items,List<Event> events) {}
     public record Page(List<TaskRow> items,long total,int page,int pageSize) {}
 }
