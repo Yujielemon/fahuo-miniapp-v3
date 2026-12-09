@@ -136,30 +136,12 @@ public class AdminOrderService {
             if(!jdbc.query("SELECT id FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(rs,n)->rs.getLong(1),m,p.id()).isEmpty())
                 blocked("存在退款记录，需核实售后后才能发货");
         }
-        List<GuardItem> items=jdbc.query("""
-                SELECT id,sku_id,quantity FROM sales_order_item WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
-                """,(rs,n)->new GuardItem(rs.getLong(1),rs.getLong(2),rs.getLong(3)),m,id);
-        List<GuardReservation> reservations=jdbc.query("""
-                SELECT order_item_id,sku_id,warehouse_id,quantity,status FROM sales_order_item_reservation
-                WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
-                """,(rs,n)->new GuardReservation(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4),rs.getString(5)),m,id);
-        if(items.isEmpty())blocked("库存扣减记录不完整");
-        Map<Long,GuardItem> byId=new HashMap<>();
-        for(GuardItem item:items)byId.put(item.id(),item);
-        Map<Long,Long> quantities=new HashMap<>();
-        for(GuardReservation r:reservations){
-            GuardItem item=byId.get(r.itemId());
-            if(item==null||item.skuId()!=r.skuId()||o.warehouseId()!=r.warehouseId()||!"DEDUCTED".equals(r.status()))
-                blocked("库存扣减记录不完整");
-            quantities.merge(r.itemId(),r.quantity(),Math::addExact);
-        }
-        for(GuardItem item:items)if(quantities.getOrDefault(item.id(),0L)!=item.quantity())blocked("库存扣减记录不完整");
+        if(!OrderReservationIntegrity.matches(jdbc,m,id,"DEDUCTED"))
+            blocked("订单商品与仓库库存扣减明细不完整或不一致");
     }
     private void blocked(String reason){throw BusinessException.conflict("ORDER_FULFILLMENT_BLOCKED",reason);}
     private record GuardOrder(String orderStatus,String paymentStatus,String fulfillmentStatus,BigDecimal paid,BigDecimal payable,String reason,long warehouseId,String fulfillmentMode){}
     private record GuardPayment(long id,String status,BigDecimal amount){}
-    private record GuardItem(long id,long skuId,long quantity){}
-    private record GuardReservation(long itemId,long skuId,long warehouseId,long quantity,String status){}
     private String fulfillmentBlock(long m,Summary o){
         if(!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paidAmount().compareTo(o.payableAmount())!=0||o.payableAmount().signum()<=0||o.reviewReason()!=null)
