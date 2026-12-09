@@ -113,7 +113,9 @@ public class ConsumerLogisticsService {
 
         try {
             List<WechatLogisticsGateway.Track> tracks = input.useWechat()
-                    ? wechatGateway.path(input.providerOrderNo(), input.openid(),\n                        com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toWechatDeliveryId(input.carrierCode()),\n                        input.trackingNo())
+                    ? wechatGateway.path(input.providerOrderNo(), input.openid(),
+                        com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toWechatDeliveryId(input.carrierCode()),
+                        input.trackingNo())
                     : kuaidi100.query(input.carrierCode(), input.trackingNo(), input.recipientPhone());
             if (tracks == null || tracks.size() > 200 || tracks.stream().anyMatch(track ->
                     track == null || track.time() <= 0 || track.type() < 0 ||
