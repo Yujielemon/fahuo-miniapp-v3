@@ -4,8 +4,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.app.service.ConsumerAddressService;
 import com.jiejie.fahuo.app.service.ConsumerOrderService;
 import com.jiejie.fahuo.app.service.ConsumerPaymentService;
-import com.jiejie.fahuo.app.service.ConsumerPriceQuoteService;
-import com.jiejie.fahuo.app.service.SchemeEPricingService;
+import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
+import com.jiejie.fahuo.product.SchemeEPricingService;
 import com.jiejie.fahuo.app.wechat.WechatPayGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.wechat.pay.java.service.payments.model.Transaction;
@@ -236,7 +236,7 @@ class FulfillmentPaymentConcurrencyTest {
                 INSERT INTO warehouse
                     (merchant_id,warehouse_code,warehouse_name,status,is_default,sort_order)
                 VALUES(?,?,?,1,0,0)
-                """, merchantId, code, code, code);
+                """, merchantId, code, code);
         long warehouseId = jdbc.queryForObject("""
                 SELECT id FROM warehouse WHERE merchant_id=? AND warehouse_code=?
                 """, Long.class, merchantId, code);
