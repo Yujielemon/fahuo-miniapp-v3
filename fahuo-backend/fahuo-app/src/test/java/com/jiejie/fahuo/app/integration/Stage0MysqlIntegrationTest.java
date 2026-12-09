@@ -1566,8 +1566,8 @@ class Stage0MysqlIntegrationTest {
                 new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,tm,operationLogs),operationLogs);
         var restock=restockService.submit(merchantId,submitter,
                 new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(toPay.orderNo(),"split-restock-key-001","两仓实物均已核实",true));
-        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,"原仓复核").status());
-        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,"原仓复核").status());
+        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核").status());
+        assertEquals("APPROVED",restockService.review(merchantId,restock.id(),reviewer,true,true,"原仓复核").status());
         assertEquals(10L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
                 Long.class,merchantId,warehouseId,skuId));
         assertEquals(1L,jdbc.queryForObject("SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
