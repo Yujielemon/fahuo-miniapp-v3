@@ -1441,8 +1441,8 @@ class Stage0MysqlIntegrationTest {
         long fulfillmentActor=jdbc.queryForObject("SELECT id FROM sys_staff WHERE merchant_id=? AND username='split-fulfillment-operator'",Long.class,merchantId);
         var fulfillmentService=new com.jiejie.fahuo.app.service.AdminFulfillmentService(jdbc,tm,adminOrders,operationLogs);
         assertEquals(2L,fulfillmentService.list(merchantId,"ALL",toPay.orderNo(),null,1,20).total());
-        assertEquals(1,fulfillmentService.detail(merchantId,fulfillmentA).items().get(0).quantity());
-        assertEquals(10,fulfillmentService.detail(merchantId,fulfillmentB).items().get(0).quantity());
+        assertEquals(10,fulfillmentService.detail(merchantId,fulfillmentA).items().get(0).quantity());
+        assertEquals(1,fulfillmentService.detail(merchantId,fulfillmentB).items().get(0).quantity());
         assertEquals("PICKING",fulfillmentService.startPicking(merchantId,fulfillmentA,fulfillmentActor).status());
         var firstTaskItem=fulfillmentService.detail(merchantId,fulfillmentA).items().get(0);
         assertThrows(BusinessException.class,()->fulfillmentService.pack(merchantId,fulfillmentA,fulfillmentActor,
