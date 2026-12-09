@@ -39,9 +39,9 @@ const weight=ref<number|undefined>(undefined),cargo=ref('服装'),remark=ref('')
 const manualPolicies=computed(()=>view.value?.carrierOptions.filter(x=>x.enabled)||[])
 const selectedPolicy=computed(()=>manualPolicies.value.find(x=>x.carrierCode+':'+x.accountId===selectedPolicyKey.value)||null)
 const canSelectCarrier=computed(()=>Boolean(view.value)&&props.packageStatus==='PACKED'&&!view.value?.waybill
-  &&!view.value.attempts.some(x=>['PENDING','UNKNOWN'].includes(x.status))&&auth.hasPermission('SHIPPING_PREPARE'))
+  &&!view.value?.attempts.some(x=>['PENDING','UNKNOWN'].includes(x.status))&&auth.hasPermission('SHIPPING_PREPARE'))
 const canCreateLabel=computed(()=>Boolean(view.value)&&props.packageStatus==='PACKED'&&!view.value?.waybill
-  &&!view.value.attempts.some(x=>['PENDING','UNKNOWN'].includes(x.status))&&auth.hasPermission('LOGISTICS_LABEL_CREATE'))
+  &&!view.value?.attempts.some(x=>['PENDING','UNKNOWN'].includes(x.status))&&auth.hasPermission('LOGISTICS_LABEL_CREATE'))
 const canShip=computed(()=>Boolean(view.value?.canShip)&&auth.hasPermission('SHIPPING_CONFIRM'))
 const canTrack=computed(()=>Boolean(view.value?.waybill)&&['SHIPPED','SIGNED'].includes(props.packageStatus)&&auth.hasPermission('LOGISTICS_SYNC'))
 
