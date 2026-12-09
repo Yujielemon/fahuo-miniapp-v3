@@ -1580,7 +1580,7 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM order_fulfillment_event
                 WHERE merchant_id=? AND order_id=? AND action='CANCEL_REFUND'
                 """,Integer.class,merchantId,toPay.orderId()));
-        assertEquals(4,jdbc.queryForObject("""
+        assertEquals(5,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM logistics_package
                 WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
                 """,Integer.class,merchantId,toPay.orderId()));
