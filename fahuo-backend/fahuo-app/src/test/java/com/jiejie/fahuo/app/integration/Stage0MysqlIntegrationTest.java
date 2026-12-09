@@ -1234,7 +1234,7 @@ class Stage0MysqlIntegrationTest {
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId);
             jdbc.update("""
                     INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode,carrier_code)
-                    VALUES(?,?,?,?,'TEST-PACKAGE-B','test-package-b-key-001','MANUAL','shunfeng')
+                    VALUES(?,?,?,?,'TEST-PACKAGE-B','test-package-b-key-001','AUTO','shunfeng')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId);
             for(String number:java.util.List.of("TEST-PACKAGE-A","TEST-PACKAGE-B")) {
                 long packageId=jdbc.queryForObject(
