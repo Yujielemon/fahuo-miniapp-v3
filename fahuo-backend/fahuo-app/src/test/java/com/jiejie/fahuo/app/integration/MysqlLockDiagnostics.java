@@ -17,13 +17,28 @@ import java.util.regex.Pattern;
 final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallback, TestExecutionExceptionHandler {
     private final MySQLContainer<?> mysql;
     private volatile Session current;
+    private boolean diagnosticGrantReady;
+
+    // Grant only inside the disposable container, via its local root socket.
+    // The application JDBC account is already known to work through the mapped port.
+    private synchronized void prepareDiagnosticAccount() throws Exception {
+        if(diagnosticGrantReady)return;
+        if(!mysql.isRunning())throw new SQLException("Test container not running");
+        if(!"test".equals(mysql.getUsername()))throw new SQLException("Unexpected test account");
+        var result=mysql.execInContainer("sh","-c",
+                "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" mysql --protocol=socket -uroot -e \"GRANT PROCESS ON *.* TO 'test'@'%'; GRANT SELECT ON performance_schema.* TO 'test'@'%';\"");
+        if(result.getExitCode()!=0)throw new SQLException("Test diagnostic grant failed","HY000");
+        diagnosticGrantReady=true;
+    }
     MysqlLockDiagnostics(MySQLContainer<?> mysql){this.mysql=Objects.requireNonNull(mysql);}
 
     @Override public void beforeEach(ExtensionContext context){
         Session s=new Session(context.getRequiredTestClass().getSimpleName(),context.getRequiredTestMethod().getName());
         current=s;
-        try(Connection c=connect()){s.baseline=counter(c);}
-        catch(Exception e){s.note("baseline",e);}
+        try{
+            prepareDiagnosticAccount();
+            try(Connection c=connect()){s.baseline=counter(c);}
+        }catch(Exception e){s.note("baseline",e);}
         s.executor=Executors.newSingleThreadScheduledExecutor(r->{
             Thread t=new Thread(r,"mysql-lock-diagnostics");t.setDaemon(true);return t;
         });
@@ -76,7 +91,7 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
     private Connection connect()throws SQLException{
         if(!mysql.isRunning())throw new SQLException("Test container not running");
         Properties p=new Properties();
-        p.setProperty("user","root");p.setProperty("password",mysql.getPassword());
+        p.setProperty("user",mysql.getUsername());p.setProperty("password",mysql.getPassword());
         p.setProperty("connectTimeout","2000");p.setProperty("socketTimeout","3000");
         return DriverManager.getConnection(mysql.getJdbcUrl(),p);
     }
@@ -218,7 +233,7 @@ final class MysqlLockDiagnostics implements BeforeEachCallback, AfterEachCallbac
         Session(String suite,String method){this.suite=suite;this.method=method;}
         synchronized void add(String sample){if(waits.size()>=12)waits.removeFirst();waits.addLast(sample);}
         synchronized String samples(){return waits.isEmpty()?"[none]\n":String.join("\n",waits);}
-        synchronized void note(String phase,Throwable e){if(errors.size()<16)errors.add(phase+": "+e.getClass().getSimpleName()+" codes="+codes(e));}
+        synchronized void note(String phase,Throwable e){if(errors.size()<16)errors.add(phase+": "+e.getClass().getSimpleName()+" sqlstate="+(e instanceof SQLException sql?metadata(sql.getSQLState()):"[none]")+" codes="+codes(e));}
         synchronized String notes(){return errors.isEmpty()?"[none]\n":String.join("\n",errors)+"\n";}
     }
 }
