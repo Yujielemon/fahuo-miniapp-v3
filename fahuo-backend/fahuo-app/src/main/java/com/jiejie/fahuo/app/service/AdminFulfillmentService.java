@@ -378,18 +378,26 @@ public class AdminFulfillmentService {
                                                       long excludePackageId,Map<Long,Long> requested) {
         Map<Long,Long> allocated=new HashMap<>();
         for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
-        Map<Long,Long> assignedElsewhere=jdbc.query("""
-                SELECT pi.order_item_id,SUM(pi.quantity)
+        // Use a locking/current read here. lockTask() has already performed a
+        // consistent read to discover order_id; under MySQL REPEATABLE READ that
+        // snapshot can predate waiting for the order lock. A plain aggregate SELECT
+        // would then miss package rows committed by the transaction we waited for,
+        // allowing concurrent requests to over-allocate the same order item.
+        List<PackageItemCommand> assignedLines=jdbc.query("""
+                SELECT pi.order_item_id,pi.quantity
                 FROM logistics_package_item pi
                 JOIN logistics_package p
                   ON p.merchant_id=pi.merchant_id AND p.fulfillment_id=pi.fulfillment_id
                  AND p.id=pi.package_id
                 WHERE pi.merchant_id=? AND pi.fulfillment_id=?
                   AND p.status<>'CANCELLED' AND p.id<>?
-                GROUP BY pi.order_item_id
-                """,rs->{Map<Long,Long> result=new HashMap<>();while(rs.next())
-                    result.put(rs.getLong(1),rs.getLong(2));return result;},
+                ORDER BY pi.order_item_id,p.id
+                FOR UPDATE
+                """,(rs,n)->new PackageItemCommand(rs.getLong(1),rs.getLong(2)),
                 merchantId,fulfillmentId,excludePackageId);
+        Map<Long,Long> assignedElsewhere=new HashMap<>();
+        for(PackageItemCommand line:assignedLines)
+            assignedElsewhere.merge(line.orderItemId(),line.quantity(),Math::addExact);
         for(var entry:requested.entrySet()) {
             long other=assignedElsewhere.getOrDefault(entry.getKey(),0L);
             if(Math.addExact(other,entry.getValue())>allocated.get(entry.getKey()))
