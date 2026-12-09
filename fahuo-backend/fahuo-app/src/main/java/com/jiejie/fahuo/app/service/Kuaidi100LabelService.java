@@ -501,12 +501,11 @@ public class Kuaidi100LabelService {
             throw BusinessException.badRequest("KUAIDI100_ORDER_NO_INVALID","订单编号无效");
         return jdbc.query("""
                 SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,
-                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.print_status,l.created_at,
-                       c.supports_label_template,
-                       (SELECT w.id FROM logistics_waybill w WHERE w.merchant_id=l.merchant_id
-                         AND w.provider='KUAIDI100' AND w.provider_order_no=l.order_id AND w.status='ACTIVE'
-                         ORDER BY w.id DESC LIMIT 1) AS waybill_id
+                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),w.print_status,l.created_at,
+                       c.supports_label_template,w.id AS waybill_id
                 FROM logistics_label_order l
+                LEFT JOIN logistics_waybill w ON w.merchant_id=l.merchant_id AND w.task_id=l.task_id
+                    AND w.provider='KUAIDI100' AND w.provider_order_no=l.order_id AND w.status='ACTIVE'
                 JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
