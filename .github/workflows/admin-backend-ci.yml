@@ -100,6 +100,58 @@ jobs:
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
+      - name: Collect backend test diagnostics
+        if: always()
+        working-directory: fahuo-backend
+        shell: bash
+        run: |
+          echo "========== Maven/Surefire report inventory =========="
+          find fahuo-app/target -maxdepth 3 -type f \\( -path '*/surefire-reports/*' -o -name '*.dump' -o -name '*.dumpstream' \\) -print 2>/dev/null | sort || true
+          echo "========== Surefire test summaries =========="
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports = sorted(Path("fahuo-app/target/surefire-reports").glob("TEST-*.xml"))
+          if not reports:
+              print("NO_SUREFIRE_XML_REPORTS_FOUND")
+          for path in reports:
+              try:
+                  root = ET.parse(path).getroot()
+                  print(
+                      f"{path.name}: tests={root.attrib.get('tests')} "
+                      f"failures={root.attrib.get('failures')} "
+                      f"errors={root.attrib.get('errors')} "
+                      f"skipped={root.attrib.get('skipped')} "
+                      f"time={root.attrib.get('time')}"
+                  )
+              except Exception as exc:
+                  print(f"UNREADABLE_REPORT {path}: {exc}")
+          PY
+          echo "========== JVM dump files =========="
+          for f in fahuo-app/target/surefire-reports/*.dump fahuo-app/target/surefire-reports/*.dumpstream; do
+            if [ -f "$f" ]; then
+              echo "----- $f -----"
+              tail -120 "$f" || true
+            fi
+          done
+          echo "========== Runner memory snapshot =========="
+          free -h || true
+          for f in /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.events; do
+            if [ -r "$f" ]; then echo "----- $f -----"; cat "$f"; fi
+          done
+          echo "========== Kernel OOM evidence (if permitted) =========="
+          (dmesg -T 2>/dev/null | grep -Ei 'out of memory|oom-kill|killed process' | tail -40) || true
+      - name: Upload backend test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-diagnostics-${{ github.run_id }}
+          path: |
+            fahuo-backend/fahuo-app/target/surefire-reports/
+            fahuo-backend/fahuo-app/target/*.dump
+            fahuo-backend/fahuo-app/target/*.dumpstream
+          if-no-files-found: warn
+          retention-days: 7
       - name: Require MySQL integration tests to execute
         working-directory: fahuo-backend
         run: |
