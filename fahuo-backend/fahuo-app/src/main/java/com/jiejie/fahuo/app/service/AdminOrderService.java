@@ -106,6 +106,12 @@ public class AdminOrderService {
     // This is a reusable guard, not a shipment reservation. Future shipment mutations
     // must invoke it inside the same order-locking transaction as their state change.
     public void requireFulfillable(long m,String no){
+        requireFulfillableMode(m,no,"SINGLE");
+    }
+    public void requireMultiWarehouseFulfillable(long m,String no){
+        requireFulfillableMode(m,no,"MULTI");
+    }
+    private void requireFulfillableMode(long m,String no,String expectedMode){
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("履约校验必须在业务事务内调用");
         long id=lock(m,no);
@@ -117,7 +123,7 @@ public class AdminOrderService {
                 """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null,m,id);
         if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)blocked("订单、支付或履约状态不允许发货");
-        if(!"SINGLE".equals(o.fulfillmentMode()))blocked("多仓订单须通过包裹级履约流程，禁止使用旧单仓发货入口");
+        if(!expectedMode.equals(o.fulfillmentMode()))blocked("订单履约模式与当前发货入口不匹配");
         if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),m,id).isEmpty())
             blocked("存在有效售后申请，禁止发货");
         List<GuardPayment> ps=jdbc.query("""
