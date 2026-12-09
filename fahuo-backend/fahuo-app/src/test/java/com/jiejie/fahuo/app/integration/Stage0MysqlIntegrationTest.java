@@ -1234,10 +1234,16 @@ class Stage0MysqlIntegrationTest {
             assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
                     INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id) VALUES(?,?,?)
                     """,merchantId,order.orderId(),warehouseId));
-            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+            // MySQL 8.4 reports CHECK constraint error 3819 as UncategorizedSQLException
+            // through JdbcTemplate's default SQLException translator. Assert the database
+            // constraint itself rather than assuming Spring's exception subclass.
+            org.springframework.jdbc.UncategorizedSQLException invalidSelection = assertThrows(
+                    org.springframework.jdbc.UncategorizedSQLException.class, () -> jdbc.update("""
                     INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode)
                     VALUES(?,?,?,?,'TEST-INVALID-MANUAL','stage0-invalid-manual','MANUAL')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId));
+            assertEquals(3819, invalidSelection.getSQLException().getErrorCode());
+            assertTrue(invalidSelection.getSQLException().getMessage().contains("ck_logistics_package_selection"));
             long packageA=jdbc.queryForObject(
                     "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no='TEST-PACKAGE-A'",
                     Long.class,merchantId);
