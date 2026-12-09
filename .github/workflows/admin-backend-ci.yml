@@ -54,6 +54,28 @@ jobs:
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
+      - name: Require MySQL integration tests to execute
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path("fahuo-app/target/surefire-reports/TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml")
+          if not report.is_file():
+              raise SystemExit(f"Missing MySQL integration test report: {report}")
+          suite = ET.parse(report).getroot()
+          tests = int(suite.attrib.get("tests", "0"))
+          skipped = int(suite.attrib.get("skipped", "0"))
+          failures = int(suite.attrib.get("failures", "0"))
+          errors = int(suite.attrib.get("errors", "0"))
+          if tests == 0 or skipped > 0 or failures > 0 or errors > 0:
+              raise SystemExit(
+                  f"MySQL integration tests not accepted: tests={tests}, "
+                  f"skipped={skipped}, failures={failures}, errors={errors}"
+              )
+          print(f"MySQL integration tests passed: {tests} executed, 0 skipped.")
+          PY
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
         with:
