@@ -1,1 +1,1 @@
-Run C01 against the pinned PR #11 source commit using the dedicated Apollo MySQL Runner.
+Retry C01 MySQL 8.4 integration after correcting the Docker image inspection template.
