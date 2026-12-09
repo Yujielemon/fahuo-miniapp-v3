@@ -83,7 +83,7 @@ final class OrderFulfillmentTaskGenerator {
         for(int i=0;i<existing.size();i++) {
             Task task=existing.get(i);
             long warehouseId=warehouses.get(i);
-            if(task.warehouseId()!=warehouseId||"CANCELLED".equals(task.status()))
+            if(task.warehouseId()!=warehouseId)
                 throw new IllegalStateException("已存在的仓库履约任务与原库存分配不一致");
             List<Long> expected=allocations.stream().filter(a->a.warehouseId()==warehouseId)
                     .map(Allocation::orderItemId).toList();
