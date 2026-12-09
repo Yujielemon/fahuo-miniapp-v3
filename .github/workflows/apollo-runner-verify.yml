@@ -1,0 +1,36 @@
+name: Apollo Runner Docker Verification
+
+on:
+  push:
+    branches:
+      - ops/apollo-docker-bootstrap
+    paths:
+      - ".github/runner-verify.trigger"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify Docker and Python on Apollo
+    runs-on: [self-hosted, Linux, X64, fahuo-ci]
+    timeout-minutes: 10
+    steps:
+      - name: Verify host and Docker access
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          echo "Runner: $(hostname)"
+          id
+          test "$(hostname)" = "apollo"
+          test -S /var/run/docker.sock
+          systemctl is-active --quiet docker
+          docker version
+          docker info --format 'Docker server={{.ServerVersion}}; storage={{.Driver}}'
+          python3 --version
+          if ! id -nG | tr ' ' '\n' | grep -qx docker; then
+            echo "::error::Current Runner process is not a member of the docker group."
+            exit 21
+          fi
+          echo "Apollo Docker and Python verification passed."
