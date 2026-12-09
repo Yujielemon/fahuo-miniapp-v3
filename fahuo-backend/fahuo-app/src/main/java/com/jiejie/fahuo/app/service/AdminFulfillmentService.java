@@ -133,16 +133,18 @@ public class AdminFulfillmentService {
     }
 
     private void assertTaskAllocation(long merchantId,long fulfillmentId,long orderId,long warehouseId,List<TaskItem> items) {
-        Long reservationCount=jdbc.queryForObject("""
-                SELECT COUNT(*) FROM sales_order_item_reservation
+        List<Long> reservationItems=jdbc.query("""
+                SELECT order_item_id FROM sales_order_item_reservation
                 WHERE merchant_id=? AND order_id=? AND warehouse_id=? AND status='DEDUCTED'
-                """,Long.class,merchantId,orderId,warehouseId);
-        Long taskItemCount=jdbc.queryForObject("""
-                SELECT COUNT(*) FROM order_fulfillment_item
+                ORDER BY order_item_id FOR UPDATE
+                """,(r,n)->r.getLong(1),merchantId,orderId,warehouseId);
+        List<Long> taskItems=jdbc.query("""
+                SELECT order_item_id FROM order_fulfillment_item
                 WHERE merchant_id=? AND fulfillment_id=? AND order_id=? AND warehouse_id=?
-                """,Long.class,merchantId,fulfillmentId,orderId,warehouseId);
-        if(items.isEmpty()||!Objects.equals(reservationCount,taskItemCount)
-                ||items.stream().anyMatch(i->i.quantity()<=0))
+                ORDER BY order_item_id FOR UPDATE
+                """,(r,n)->r.getLong(1),merchantId,fulfillmentId,orderId,warehouseId);
+        if(items.isEmpty()||!reservationItems.equals(taskItems)
+                ||items.size()!=reservationItems.size()||items.stream().anyMatch(i->i.quantity()<=0))
             bad("FULFILLMENT_ALLOCATION_INVALID","本仓库履约任务商品明细与原库存扣减分配不一致");
     }
 
