@@ -11,7 +11,7 @@ interface Warehouse {id:number;code:string;name:string;status:number;isDefault:b
 interface TaskRow {
   fulfillmentId:number;orderId:number;orderNo:string;warehouseId:number;warehouseName:string
   orderStatus:string;paymentStatus:string;orderFulfillmentStatus:string;status:string
-  itemCount:number;totalQuantity:number;createdAt:string;startedAt:string|null;packedAt:string|null
+  itemCount:number;totalQuantity:number;packageCount:number;packedPackageCount:number;createdAt:string;startedAt:string|null;packedAt:string|null
 }
 interface TaskItem {orderItemId:number;productName:string;styleCode:string;skuCode:string;specification:string;quantity:number}
 interface Event {actorType:string;operatorId:number|null;action:string;note:string|null;createdAt:string}
@@ -225,6 +225,7 @@ onMounted(async()=>{
       <el-table-column prop="warehouseName" label="履约仓库" min-width="130"/>
       <el-table-column label="商品种类" width="100"><template #default="{row}">{{row.itemCount}}</template></el-table-column>
       <el-table-column label="分配总数量" width="110"><template #default="{row}">{{row.totalQuantity}}</template></el-table-column>
+      <el-table-column label="包裹进度" width="115"><template #default="{row}">{{row.packedPackageCount}} / {{row.packageCount}}</template></el-table-column>
       <el-table-column label="任务状态" width="150"><template #default="{row}"><el-tag :type="tagType(row.status)">{{formatStatus(row.status)}}</el-tag></template></el-table-column>
       <el-table-column label="订单状态" width="110"><template #default="{row}">{{formatStatus(row.orderStatus)}}</template></el-table-column>
       <el-table-column prop="createdAt" label="生成时间" min-width="175"/>
