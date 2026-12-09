@@ -51,9 +51,9 @@ public class AdminRefundRestockService {
         String n=note(note);
         if(approve&&!physicalChecked)bad("RESTOCK_PHYSICAL","复核人须确认全部实物已回到原仓且可售");
         return tx.execute(s->{
-            // Global write-lock order: sales_order -> order_fulfillment -> logistics_package
-            // -> reservation/inventory rows. The preliminary lookup is non-locking; this
-            // transaction's READ_COMMITTED isolation prevents a stale snapshot after waiting.
+            // Lock sales_order first, then this refund_restock row, then fulfillment
+            // tasks/packages and inventory rows. Package writers also lock sales_order first.
+            // READ_COMMITTED keeps the preliminary non-locking lookup from pinning a stale snapshot.
             Restock before=require(m,id,false);Order o=lockOrder(m,before.orderNo());Restock r=require(m,id,true);
             if(r.createdBy()==actor)bad("RESTOCK_SELF_REVIEW","提交人与复核人不能相同");
             String result=approve?"APPROVED":"REJECTED";
