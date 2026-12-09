@@ -512,30 +512,36 @@ public class AdminFulfillmentService {
     }
 
     private LockedTask lockTask(long merchantId,long fulfillmentId) {
-        // Lock order rows before fulfillment rows. The initial lookup is intentionally
-        // non-locking and this TransactionTemplate uses READ_COMMITTED, so it cannot pin
-        // a repeatable-read snapshot while waiting for the order lock.
-        Long orderId=jdbc.query("""
-                SELECT order_id FROM order_fulfillment
-                WHERE merchant_id=? AND id=?
-                """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId);
-        if(orderId==null)
+        // Resolve immutable order identifiers without locking. READ_COMMITTED prevents
+        // this lookup from pinning a snapshot while the transaction waits for the order.
+        TaskLocator locator=jdbc.query("""
+                SELECT f.order_id,o.order_no
+                FROM order_fulfillment f
+                JOIN sales_order o
+                  ON o.merchant_id=f.merchant_id AND o.id=f.order_id
+                WHERE f.merchant_id=? AND f.id=?
+                """,r->r.next()?new TaskLocator(r.getLong("order_id"),r.getString("order_no")):null,
+                merchantId,fulfillmentId);
+        if(locator==null)
             throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
 
-        String orderNo=jdbc.query("""
-                SELECT order_no FROM sales_order
-                WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?r.getString(1):null,merchantId,orderId);
-        if(orderNo==null)
-            throw new IllegalStateException("仓库履约任务关联的订单不存在");
+        // Use the same merchant + order_no unique index as AdminOrderService and
+        // AdminRefundRestockService. Locking by id first would invert primary/secondary
+        // index acquisition when the shared order guard later locks by order_no.
+        Long lockedOrderId=jdbc.query("""
+                SELECT id FROM sales_order
+                WHERE merchant_id=? AND order_no=? FOR UPDATE
+                """,r->r.next()?r.getLong(1):null,merchantId,locator.orderNo());
+        if(lockedOrderId==null||lockedOrderId.longValue()!=locator.orderId())
+            throw new IllegalStateException("仓库履约任务关联的订单不存在或已变化");
 
         LockedTask task=jdbc.query("""
                 SELECT id,order_id,warehouse_id,status
                 FROM order_fulfillment
                 WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
                 """,r->r.next()?new LockedTask(r.getLong("id"),r.getLong("order_id"),
-                        r.getLong("warehouse_id"),r.getString("status"),orderNo):null,
-                merchantId,fulfillmentId,orderId);
+                        r.getLong("warehouse_id"),r.getString("status"),locator.orderNo()):null,
+                merchantId,fulfillmentId,locator.orderId());
         if(task==null)
             throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
         return task;
@@ -594,6 +600,7 @@ public class AdminFulfillmentService {
 
     private void bad(String code,String message) { throw BusinessException.conflict(code,message); }
 
+    private record TaskLocator(long orderId,String orderNo) {}
     private record LockedTask(long id,long orderId,long warehouseId,String status,String orderNo) {}
     public record TaskRow(long fulfillmentId,long orderId,String orderNo,long warehouseId,String warehouseName,
             String orderStatus,String paymentStatus,String orderFulfillmentStatus,String status,
