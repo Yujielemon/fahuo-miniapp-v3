@@ -33,14 +33,17 @@ public class Kuaidi100SubscriptionOutboxWorker {
             throw BusinessException.badRequest("KUAIDI100_SUBSCRIPTION_DISABLED","快递100轨迹订阅未启用");
         return tx.execute(status -> {
             WaybillState waybill=jdbc.query("""
-                    SELECT l.provider,l.status,t.status
+                    SELECT l.provider,l.status,COALESCE(t.status,p.status)
                     FROM logistics_waybill l
-                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    LEFT JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    LEFT JOIN logistics_package p ON p.merchant_id=l.merchant_id
+                        AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
                     WHERE l.merchant_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new WaybillState(r.getString(1),r.getString(2),r.getString(3)):null,
                     merchantId,waybillId);
             if(waybill==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
-            if("WECHAT".equals(waybill.provider())||!"ACTIVE".equals(waybill.waybillStatus())||!"SHIPPED".equals(waybill.taskStatus()))
+            if("WECHAT".equals(waybill.provider())||!"ACTIVE".equals(waybill.waybillStatus())
+                    ||!java.util.Set.of("SHIPPED","SIGNED").contains(waybill.taskStatus()))
                 throw BusinessException.badRequest("KUAIDI100_SUBSCRIPTION_SCOPE","仅已发货的外部/Kuaidi100有效运单支持重试订阅");
             JobView job=jdbc.query("""
                     SELECT id,status,attempt_count,max_attempts FROM logistics_provider_job
@@ -100,9 +103,13 @@ public class Kuaidi100SubscriptionOutboxWorker {
             Subscription subscription=jdbc.query("""
                     SELECT l.carrier_code,l.tracking_no,o.recipient_phone_snapshot
                     FROM logistics_waybill l
-                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
-                    JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
-                    WHERE l.merchant_id=? AND l.id=? AND l.status='ACTIVE' AND t.status='SHIPPED'
+                    LEFT JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    LEFT JOIN logistics_package p ON p.merchant_id=l.merchant_id
+                        AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
+                    LEFT JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
+                    JOIN sales_order o ON o.merchant_id=l.merchant_id AND o.id=COALESCE(t.order_id,f.order_id)
+                    WHERE l.merchant_id=? AND l.id=? AND l.status='ACTIVE'
+                      AND (t.status='SHIPPED' OR p.status IN ('SHIPPED','SIGNED'))
                     """,r->r.next()?new Subscription(r.getString(1),r.getString(2),r.getString(3)):null,
                     job.merchantId(),job.waybillId());
             if(subscription==null) {

@@ -122,7 +122,7 @@ public class AdminOrderService {
                 """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),
                 rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null,m,id);
         if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())
-                ||!Set.of("UNFULFILLED","PARTIALLY_SHIPPED").contains(o.fulfillmentStatus())
+                ||!Set.of("UNFULFILLED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(o.fulfillmentStatus())
                 ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)
             blocked("订单、支付或履约状态不允许继续发货");
         if(!"MULTI".equals(o.fulfillmentMode()))blocked("订单履约模式与包裹发货入口不匹配");

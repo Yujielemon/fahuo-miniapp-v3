@@ -310,9 +310,12 @@ public class AdminLogisticsService {
             String canonical=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(payload.carrierCode());
             Long waybillId=jdbc.query("""
                 SELECT l.id FROM logistics_waybill l
-                JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                LEFT JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                LEFT JOIN logistics_package p ON p.merchant_id=l.merchant_id
+                    AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
                 WHERE l.merchant_id=? AND l.carrier_code IN (?,?) AND l.tracking_no=?
-                  AND l.status='ACTIVE' AND t.status='SHIPPED'
+                  AND l.status='ACTIVE'
+                  AND (t.status='SHIPPED' OR p.status IN ('SHIPPED','SIGNED'))
                 LIMIT 1 FOR UPDATE
                 """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
             if(waybillId==null){
