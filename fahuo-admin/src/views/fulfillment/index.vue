@@ -49,6 +49,7 @@ const statusLabels:Record<string,string>={
   PACKAGE_CREATE:'创建包裹',PACKAGE_UPDATE:'修改包裹',PACKAGE_PACK:'完成包裹打包',PACKAGE_CANCEL:'取消包裹'
 }
 const eventLabel=(action:string)=>statusLabels[action]||action
+const packageStatusLabel=(status:string)=>status==='PACKED'?'已打包':formatStatus(status)
 
 async function loadWarehouses(){
   const {data}=await http.get<ApiResponse<Warehouse[]>>('/v1/admin/warehouse')
@@ -276,7 +277,7 @@ onMounted(async()=>{
             </template>
           </el-table-column>
           <el-table-column prop="packageNo" label="包裹编号" min-width="250"/>
-          <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="tagType(row.status)">{{formatStatus(row.status)}}</el-tag></template></el-table-column>
+          <el-table-column label="状态" width="110"><template #default="{row}"><el-tag :type="tagType(row.status)">{{packageStatusLabel(row.status)}}</el-tag></template></el-table-column>
           <el-table-column prop="itemCount" label="商品种类" width="95"/>
           <el-table-column prop="totalQuantity" label="商品总数" width="95"/>
           <el-table-column label="重量(kg)" width="100"><template #default="{row}">{{row.weightKg??'—'}}</template></el-table-column>
