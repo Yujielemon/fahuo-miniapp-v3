@@ -371,16 +371,17 @@ public class AdminFulfillmentService {
 
     private Map<Long,Long> packageQuantityTotals(long merchantId,long fulfillmentId,boolean packedOnly) {
         String packageState=packedOnly?"p.status='PACKED'":"p.status<>'CANCELLED'";
-        return jdbc.query("""
+        String sql="""
                 SELECT pi.order_item_id,SUM(pi.quantity)
                 FROM logistics_package_item pi
                 JOIN logistics_package p
                   ON p.merchant_id=pi.merchant_id AND p.fulfillment_id=pi.fulfillment_id
                  AND p.id=pi.package_id
-                WHERE pi.merchant_id=? AND pi.fulfillment_id=? AND """+packageState+"""
+                WHERE pi.merchant_id=? AND pi.fulfillment_id=? AND %s
                 GROUP BY pi.order_item_id
-                """,rs->{Map<Long,Long> result=new HashMap<>();while(rs.next())
-                    result.put(rs.getLong(1),rs.getLong(2));return result;},merchantId,fulfillmentId);
+                """.formatted(packageState);
+        return jdbc.query(sql,rs->{Map<Long,Long> result=new HashMap<>();while(rs.next())
+            result.put(rs.getLong(1),rs.getLong(2));return result;},merchantId,fulfillmentId);
     }
 
     private void completeTaskIfAllPackagesPacked(long merchantId,LockedTask task,long actor) {
