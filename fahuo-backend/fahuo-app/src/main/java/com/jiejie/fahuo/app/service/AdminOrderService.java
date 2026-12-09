@@ -111,6 +111,38 @@ public class AdminOrderService {
     public void requireMultiWarehouseFulfillable(long m,String no){
         requireFulfillableMode(m,no,"MULTI");
     }
+    public void requireMultiWarehousePackageFulfillable(long m,String no){
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("包裹发货校验必须在业务事务内调用");
+        long id=lock(m,no);
+        GuardOrder o=jdbc.query("""
+                SELECT order_status,payment_status,fulfillment_status,paid_amount,payable_amount,
+                       payment_review_reason,warehouse_id,fulfillment_mode
+                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
+                """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),
+                rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null,m,id);
+        if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())
+                ||!Set.of("UNFULFILLED","PARTIALLY_SHIPPED").contains(o.fulfillmentStatus())
+                ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)
+            blocked("订单、支付或履约状态不允许继续发货");
+        if(!"MULTI".equals(o.fulfillmentMode()))blocked("订单履约模式与包裹发货入口不匹配");
+        if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",
+                (rs,n)->rs.getLong(1),m,id).isEmpty())blocked("存在有效售后申请，禁止继续发货");
+        List<GuardPayment> ps=jdbc.query("""
+                SELECT id,status,amount FROM payment_transaction
+                WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                """,(rs,n)->new GuardPayment(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3)),m,id);
+        if(ps.stream().filter(p->"SUCCESS".equals(p.status())&&p.amount().compareTo(o.payable())==0).count()!=1
+                ||ps.stream().filter(p->!"CLOSED".equals(p.status())&&!"FAILED".equals(p.status())).count()!=1)
+            blocked("支付交易存在不确定或重复收款");
+        for(GuardPayment p:ps){
+            if(!jdbc.query("SELECT id FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",
+                    (rs,n)->rs.getLong(1),m,p.id()).isEmpty())blocked("存在退款记录，需核实售后后才能继续发货");
+        }
+        if(!OrderReservationIntegrity.matches(jdbc,m,id,"DEDUCTED"))
+            blocked("订单商品与仓库库存扣减明细不完整或不一致");
+    }
+
     private void requireFulfillableMode(long m,String no,String expectedMode){
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("履约校验必须在业务事务内调用");

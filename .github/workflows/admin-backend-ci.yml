@@ -12,6 +12,7 @@ on:
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
+      - feature/v41-package-waybill
       - feature/consumer-profile-customer-no
     paths:
       - "fahuo-backend/**"
