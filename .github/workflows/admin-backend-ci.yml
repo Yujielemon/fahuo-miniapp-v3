@@ -11,6 +11,7 @@ on:
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - feature/multi-warehouse-fulfillment
       - feature/consumer-profile-customer-no
     paths:
       - "fahuo-backend/**"
@@ -23,6 +24,7 @@ on:
       - feature/stage1-price-center
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
+      - feature/kuaidi100-electronic-waybill
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
