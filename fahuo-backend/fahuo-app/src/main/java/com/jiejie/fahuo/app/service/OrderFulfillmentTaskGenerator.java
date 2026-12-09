@@ -33,12 +33,32 @@ final class OrderFulfillmentTaskGenerator {
             throw new IllegalStateException("多仓订单扣减库存与订单商品明细不一致，禁止生成履约任务");
 
         List<Allocation> allocations=jdbc.query("""
-                SELECT warehouse_id,order_item_id
+                SELECT warehouse_id,order_item_id,sku_id,quantity
                 FROM sales_order_item_reservation
                 WHERE merchant_id=? AND order_id=? AND status='DEDUCTED'
                 ORDER BY warehouse_id,order_item_id FOR UPDATE
-                """,(r,n)->new Allocation(r.getLong(1),r.getLong(2)),merchantId,orderId);
+                """,(r,n)->new Allocation(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),merchantId,orderId);
         if(allocations.isEmpty())throw new IllegalStateException("多仓订单缺少已扣减库存明细");
+
+        java.util.Map<StockKey,Long> reservedByStock=new java.util.HashMap<>();
+        for(Allocation allocation:allocations)
+            reservedByStock.merge(new StockKey(allocation.warehouseId(),allocation.skuId()),
+                    allocation.quantity(),Math::addExact);
+        List<Deduction> deductions=jdbc.query("""
+                SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta
+                FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT'
+                ORDER BY warehouse_id,sku_id FOR UPDATE
+                """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),merchantId,orderId);
+        java.util.Map<StockKey,Long> deductedByStock=new java.util.HashMap<>();
+        for(Deduction deduction:deductions) {
+            if(deduction.onHandDelta()>=0||deduction.onHandDelta()!=deduction.reservedDelta()
+                    ||deductedByStock.putIfAbsent(new StockKey(deduction.warehouseId(),deduction.skuId()),
+                    -deduction.onHandDelta())!=null)
+                throw new IllegalStateException("订单原库存扣减流水异常，禁止生成履约任务");
+        }
+        if(!reservedByStock.equals(deductedByStock))
+            throw new IllegalStateException("订单预占明细与库存扣减流水不一致，禁止生成履约任务");
 
         List<Long> warehouses=allocations.stream().map(Allocation::warehouseId).distinct().toList();
         if(warehouses.size()<2)throw new IllegalStateException("MULTI订单必须至少包含两个实际发货仓库");
@@ -99,6 +119,8 @@ final class OrderFulfillmentTaskGenerator {
     }
 
     private record Order(String mode,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason) {}
-    private record Allocation(long warehouseId,long orderItemId) {}
+    private record Allocation(long warehouseId,long orderItemId,long skuId,long quantity) {}
+    private record StockKey(long warehouseId,long skuId) {}
+    private record Deduction(long warehouseId,long skuId,long onHandDelta,long reservedDelta) {}
     private record Task(long id,long warehouseId,String status) {}
 }
