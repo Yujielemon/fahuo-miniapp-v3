@@ -4,6 +4,7 @@ import com.jiejie.fahuo.system.service.OperationLogService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -12,7 +13,15 @@ import java.util.*;
 @Service
 public class AdminRefundRestockService {
     private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final AdminWarehouseService warehouse;private final OperationLogService logs;
-    public AdminRefundRestockService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.warehouse=warehouse;this.logs=logs;}
+    public AdminRefundRestockService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
+        this.jdbc=jdbc;
+        this.tx=new TransactionTemplate(manager);
+        // The request-key lookup may precede the order lock. READ_COMMITTED prevents that
+        // lookup from pinning a stale REPEATABLE READ snapshot while waiting for the order.
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.warehouse=warehouse;
+        this.logs=logs;
+    }
     private static final String SELECT="""
         SELECT r.id,r.order_id,o.order_no,r.reason,r.status,r.created_by,r.reviewed_by,r.review_note,r.created_at
         FROM refund_restock r JOIN sales_order o ON o.merchant_id=r.merchant_id AND o.id=r.order_id
@@ -42,6 +51,9 @@ public class AdminRefundRestockService {
         String n=note(note);
         if(approve&&!physicalChecked)bad("RESTOCK_PHYSICAL","复核人须确认全部实物已回到原仓且可售");
         return tx.execute(s->{
+            // Global write-lock order: sales_order -> order_fulfillment -> logistics_package
+            // -> reservation/inventory rows. The preliminary lookup is non-locking; this
+            // transaction's READ_COMMITTED isolation prevents a stale snapshot after waiting.
             Restock before=require(m,id,false);Order o=lockOrder(m,before.orderNo());Restock r=require(m,id,true);
             if(r.createdBy()==actor)bad("RESTOCK_SELF_REVIEW","提交人与复核人不能相同");
             String result=approve?"APPROVED":"REJECTED";
