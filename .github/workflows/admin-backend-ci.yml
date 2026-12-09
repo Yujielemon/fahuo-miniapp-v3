@@ -86,13 +86,18 @@ jobs:
           reports = [
               (
                   "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
-                  None,
+                  24,
                   "Existing MySQL integration suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
                   12,
                   "V40-1B database concurrency/fault suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40MigrationRecoveryTest.xml",
+                  2,
+                  "V40-1A migration recovery suite",
               ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
@@ -116,6 +121,14 @@ jobs:
                   )
               print(f"{label} passed: {tests} executed, 0 skipped.")
           PY
+      - name: Upload backend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports-${{ github.sha }}
+          path: fahuo-backend/**/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
         with:
