@@ -48,6 +48,7 @@ public class AdminRefundRestockService {
             if(!"PENDING".equals(r.status())){if(result.equals(r.status())&&Objects.equals(r.reviewedBy(),actor)&&n.equals(r.reviewNote()))return r;bad("RESTOCK_STATE","恢复单已处理");}
             if(approve){
                 Map<StockKey,Long> quantities=validate(m,o);
+                if("MULTI".equals(o.fulfillmentMode()))cancelMultiFulfillmentTasks(m,o.id(),actor,id);
                 for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,item.getKey().warehouseId(),item.getKey().skuId(),item.getValue(),id);
                 // Preserve historical PAID amount/status; order business status records refund closure.
                 if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED')",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
@@ -59,10 +60,19 @@ public class AdminRefundRestockService {
     private Map<StockKey,Long> validate(long m,Order o){
         boolean shipped="SHIPPED".equals(o.fulfillment());
         boolean multi="MULTI".equals(o.fulfillmentMode());
-        if(multi&&(shipped||!jdbc.query("""
-            SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? FOR UPDATE
-            """,(r,n)->r.getLong(1),m,o.id()).isEmpty()))
-            bad("RESTOCK_MULTI_FULFILLMENT","多仓订单已有履约记录或已发货，须待包裹级售后流程支持后恢复库存");
+        if(multi){
+            if(shipped)bad("RESTOCK_MULTI_FULFILLMENT","多仓订单已发货，须待包裹级退货验收流程支持后恢复库存");
+            List<MultiTask> fulfillmentTasks=jdbc.query("""
+                SELECT id,warehouse_id,status FROM order_fulfillment
+                WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
+                """,(r,n)->new MultiTask(r.getLong(1),r.getLong(2),r.getString(3)),m,o.id());
+            if(fulfillmentTasks.stream().anyMatch(t->!Set.of("WAITING","PICKING","PACKED").contains(t.status())))
+                bad("RESTOCK_MULTI_FULFILLMENT","多仓任务已进入发货阶段，不能按未发货流程恢复库存");
+            if(!jdbc.query("""
+                SELECT id FROM logistics_package WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED' FOR UPDATE
+                """,(r,n)->r.getLong(1),m,o.id()).isEmpty())
+                bad("RESTOCK_MULTI_PACKAGE","订单已有未取消物流包裹，须通过包裹级售后流程处理");
+        }
         if(!OrderReservationIntegrity.matches(jdbc,m,o.id(),"DEDUCTED"))
             bad("RESTOCK_ITEMS","订单商品与原仓扣减明细不一致");
         if(!(shipped?"SHIPPED":"PAID").equals(o.status())||!"PAID".equals(o.payment())||!(shipped?"SHIPPED":"UNFULFILLED").equals(o.fulfillment())||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0)
@@ -107,6 +117,25 @@ public class AdminRefundRestockService {
         if(!deducted.equals(quantities))bad("RESTOCK_DEDUCTION","原库存扣减流水与订单不一致");
         return quantities;
     }
+    private void cancelMultiFulfillmentTasks(long m,long orderId,long actor,long restockId){
+        var tasks=jdbc.query("""
+            SELECT id,warehouse_id,status FROM order_fulfillment
+            WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
+            """,(r,n)->new MultiTask(r.getLong(1),r.getLong(2),r.getString(3)),m,orderId);
+        for(MultiTask task:tasks){
+            if(!Set.of("WAITING","PICKING","PACKED").contains(task.status()))
+                bad("RESTOCK_MULTI_FULFILLMENT","履约任务状态已变化，请重新核实");
+            if(jdbc.update("""
+                UPDATE order_fulfillment SET status='CANCELLED'
+                WHERE merchant_id=? AND id=? AND status=?
+                """,m,task.id(),task.status())!=1)throw new IllegalStateException("多仓履约任务状态发生变化");
+            jdbc.update("""
+                INSERT INTO order_fulfillment_event
+                    (merchant_id,fulfillment_id,order_id,warehouse_id,operator_id,actor_type,action,note)
+                VALUES(?,?,?,?,?,'STAFF','CANCEL_REFUND',?)
+                """,m,task.id(),orderId,task.warehouseId(),actor,"全额退款库存恢复单 #"+restockId+" 审批通过，取消未发货任务");
+        }
+    }
     private Order lockOrder(long m,String no){
         Order o=jdbc.query("SELECT id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9)):null,m,no);
         if(o==null)missing();return o;
@@ -123,6 +152,7 @@ public class AdminRefundRestockService {
     private record Refund(String status,BigDecimal amount){}
     private record Deduction(long warehouse,long sku,long onHand,long reserved){}
     private record Task(long id,String status){}
+    private record MultiTask(long id,long warehouseId,String status){}
     private record Item(long id,long sku,long qty){}
     private record Reservation(long itemId,long sku,long warehouse,long qty,String status){}
     public record Command(String orderNo,String requestKey,String reason,Boolean physicalChecked){}
