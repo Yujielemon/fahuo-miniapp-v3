@@ -106,7 +106,7 @@ jobs:
         shell: bash
         run: |
           echo "========== Maven/Surefire report inventory =========="
-          find fahuo-app/target -maxdepth 3 -type f -print 2>/dev/null | grep -E 'surefire-reports/|\\.dump(stream)?
+          find fahuo-app/target -maxdepth 3 -type f -print 2>/dev/null | grep -E 'surefire-reports/|dump' || true
           echo "========== Surefire test summaries =========="
           python3 - <<'PY'
           from pathlib import Path
