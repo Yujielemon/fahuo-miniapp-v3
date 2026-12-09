@@ -30,7 +30,8 @@ interface PackageRow {
 }
 interface PackageWorkspace {allocations:PackageAllocation[];packages:PackageRow[]}
 interface PackageItemCommand {orderItemId:number;quantity:number}
-interface PackageCommand {items:PackageItemCommand[];weightKg:number|null}\ninterface CreatePackageCommand extends PackageCommand {requestKey:string}
+interface PackageCommand {items:PackageItemCommand[];weightKg:number|null}
+interface CreatePackageCommand extends PackageCommand {requestKey:string}
 
 const rows=ref<TaskRow[]>([]),warehouses=ref<Warehouse[]>([]),total=ref(0),page=ref(1)
 const state=ref('WAITING'),orderNo=ref(''),warehouseId=ref<number>()
