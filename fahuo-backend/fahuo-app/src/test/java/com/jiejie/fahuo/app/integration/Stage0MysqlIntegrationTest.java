@@ -1465,6 +1465,16 @@ class Stage0MysqlIntegrationTest {
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),4L)),null)).packages().get(0);
         assertEquals("DRAFT",firstParcel.status());
+        var duplicateCreate=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),4L)),null));
+        assertEquals(firstParcel.packageId(),duplicateCreate.packages().stream()
+                .filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().packageId());
+        assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                firstTaskItem.orderItemId(),3L)),null)));
         assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-overalloc-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
