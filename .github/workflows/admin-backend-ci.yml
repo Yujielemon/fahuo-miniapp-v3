@@ -55,11 +55,17 @@ jobs:
           git init --object-format=sha256 .
           git remote add origin "https://github.com/${REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$REF"
+          # Fetch the exact event commit, not the moving branch head. A newer
+          # push may advance REF before this runner starts.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
           git checkout --detach FETCH_HEAD
           actual_sha="$(git rev-parse HEAD)"
+          object_format="$(git rev-parse --show-object-format)"
+          echo "Expected SHA: $EXPECTED_SHA"
+          echo "Checked out SHA: $actual_sha"
+          echo "Object format: $object_format"
           test "$actual_sha" = "$EXPECTED_SHA"
-          test "$(git rev-parse --show-object-format)" = "sha256"
+          test "$object_format" = "sha256"
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -143,11 +149,17 @@ jobs:
           git init --object-format=sha256 .
           git remote add origin "https://github.com/${REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$REF"
+          # Fetch the exact event commit, not the moving branch head. A newer
+          # push may advance REF before this runner starts.
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
           git checkout --detach FETCH_HEAD
           actual_sha="$(git rev-parse HEAD)"
+          object_format="$(git rev-parse --show-object-format)"
+          echo "Expected SHA: $EXPECTED_SHA"
+          echo "Checked out SHA: $actual_sha"
+          echo "Object format: $object_format"
           test "$actual_sha" = "$EXPECTED_SHA"
-          test "$(git rev-parse --show-object-format)" = "sha256"
+          test "$object_format" = "sha256"
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
