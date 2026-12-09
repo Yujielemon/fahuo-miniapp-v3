@@ -200,24 +200,41 @@ public class AdminFulfillmentService {
         return new PackageWorkspace(allocations,packages);
     }
 
-    public PackageWorkspace createPackage(long merchantId,long fulfillmentId,long actor,PackageCommand command) {
+    public PackageWorkspace createPackage(long merchantId,long fulfillmentId,long actor,CreatePackageCommand command) {
+        if(command==null||command.requestKey()==null||!command.requestKey().matches("[A-Za-z0-9_-]{16,64}"))
+            bad("FULFILLMENT_PACKAGE_REQUEST_KEY","包裹创建请求编号无效");
         return tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
-            requirePackageEditingTask(merchantId,locked);
             List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
             assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
+            validateWeight(command.weightKg());
+            Map<Long,Long> quantities=normalizePackageItems(expected,command.items());
+            IdempotentPackage existing=jdbc.query("""
+                    SELECT id,package_no,status,weight_kg FROM logistics_package
+                    WHERE merchant_id=? AND fulfillment_id=? AND request_key=? FOR UPDATE
+                    """,r->r.next()?new IdempotentPackage(r.getLong(1),r.getString(2),r.getString(3),r.getBigDecimal(4)):null,
+                    merchantId,fulfillmentId,command.requestKey());
+            if(existing!=null) {
+                Map<Long,Long> stored=new HashMap<>();
+                for(PackageItemCommand line:packageItemCommands(merchantId,fulfillmentId,existing.id()))
+                    stored.put(line.orderItemId(),line.quantity());
+                boolean sameWeight=existing.weightKg()==null?command.weightKg()==null:
+                        command.weightKg()!=null&&existing.weightKg().compareTo(command.weightKg())==0;
+                if(!stored.equals(quantities)||!sameWeight)
+                    bad("FULFILLMENT_PACKAGE_REQUEST_KEY_REUSED","包裹创建请求编号已用于不同内容");
+                return packageWorkspace(merchantId,fulfillmentId);
+            }
+            requirePackageEditingTask(merchantId,locked);
             if(!"PICKING".equals(locked.status()))
                 bad("FULFILLMENT_STATE","只有拣货中的仓库任务可以新增包裹");
-            validateWeight(command==null?null:command.weightKg());
-            List<PackageItemCommand> lines=command==null?List.of():command.items();
-            Map<Long,Long> quantities=validatePackageItems(merchantId,fulfillmentId,expected,0L,lines);
+            quantities=validatePackageQuantities(merchantId,fulfillmentId,expected,0L,quantities);
             String packageNo=nextPackageNo();
             jdbc.update("""
                     INSERT INTO logistics_package
-                        (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,status,selection_mode,weight_kg)
-                    VALUES(?,?,?,?,?,'DRAFT','AUTO',?)
-                    """,merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),packageNo,
-                    command==null?null:command.weightKg());
+                        (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,status,selection_mode,weight_kg)
+                    VALUES(?,?,?,?,?,?,'DRAFT','AUTO',?)
+                    """,merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),packageNo,command.requestKey(),
+                    command.weightKg());
             long id=packageId(merchantId,fulfillmentId,packageNo);
             insertPackageItems(merchantId,fulfillmentId,id,quantities);
             event(merchantId,locked,actor,"PACKAGE_CREATE","新增包裹 "+packageNo);
@@ -285,11 +302,11 @@ public class AdminFulfillmentService {
     public PackageWorkspace cancelPackage(long merchantId,long fulfillmentId,long packageId,long actor) {
         return tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
+            PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            if("CANCELLED".equals(parcel.status()))return packageWorkspace(merchantId,fulfillmentId);
             requirePackageEditingTask(merchantId,locked);
             if(!"PICKING".equals(locked.status()))
                 bad("FULFILLMENT_STATE","当前仓库任务不能取消包裹");
-            PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
-            if("CANCELLED".equals(parcel.status()))return packageWorkspace(merchantId,fulfillmentId);
             if(!"DRAFT".equals(parcel.status()))
                 bad("FULFILLMENT_PACKAGE_STATE","只能取消尚未打包的草稿包裹");
             jdbc.update("""
@@ -318,21 +335,33 @@ public class AdminFulfillmentService {
         return parcel;
     }
 
-    private Map<Long,Long> validatePackageItems(long merchantId,long fulfillmentId,List<TaskItem> expected,
-                                                long excludePackageId,List<PackageItemCommand> lines) {
+    private Map<Long,Long> normalizePackageItems(List<TaskItem> expected,List<PackageItemCommand> lines) {
         if(lines==null||lines.size()>1000)
             bad("FULFILLMENT_PACKAGE_ITEMS_INVALID","包裹商品明细无效");
-        Map<Long,Long> allocated=new HashMap<>();
-        for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
+        Set<Long> allocated=new java.util.HashSet<>();
+        for(TaskItem item:expected)allocated.add(item.orderItemId());
         Map<Long,Long> requested=new HashMap<>();
         for(PackageItemCommand line:lines) {
             if(line==null||line.orderItemId()==null||line.quantity()==null||line.quantity()<=0
                     ||line.quantity()>1_000_000_000L
                     ||requested.putIfAbsent(line.orderItemId(),line.quantity())!=null)
                 bad("FULFILLMENT_PACKAGE_ITEMS_INVALID","包裹商品或数量无效，商品不能重复提交");
-            if(!allocated.containsKey(line.orderItemId()))
+            if(!allocated.contains(line.orderItemId()))
                 bad("FULFILLMENT_PACKAGE_ITEM_SCOPE","包裹商品必须属于当前仓库履约任务");
         }
+        return requested;
+    }
+
+    private Map<Long,Long> validatePackageItems(long merchantId,long fulfillmentId,List<TaskItem> expected,
+                                                long excludePackageId,List<PackageItemCommand> lines) {
+        Map<Long,Long> requested=normalizePackageItems(expected,lines);
+        return validatePackageQuantities(merchantId,fulfillmentId,expected,excludePackageId,requested);
+    }
+
+    private Map<Long,Long> validatePackageQuantities(long merchantId,long fulfillmentId,List<TaskItem> expected,
+                                                      long excludePackageId,Map<Long,Long> requested) {
+        Map<Long,Long> allocated=new HashMap<>();
+        for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
         Map<Long,Long> assignedElsewhere=jdbc.query("""
                 SELECT pi.order_item_id,SUM(pi.quantity)
                 FROM logistics_package_item pi
@@ -537,8 +566,10 @@ public class AdminFulfillmentService {
     public record Event(String actorType,Long operatorId,String action,String note,LocalDateTime createdAt) {}
     public record CheckItem(Long orderItemId,Integer quantity) {}
     public record PackageItemCommand(Long orderItemId,Long quantity) {}
+    public record CreatePackageCommand(String requestKey,List<PackageItemCommand> items,BigDecimal weightKg) {}
     public record PackageCommand(List<PackageItemCommand> items,BigDecimal weightKg) {}
     private record PackageLock(long id,String packageNo,String status) {}
+    private record IdempotentPackage(long id,String packageNo,String status,BigDecimal weightKg) {}
     public record PackageItem(long packageId,long orderItemId,String productName,String styleCode,
             String skuCode,String specification,long quantity) {}
     public record PackageAllocation(long orderItemId,String productName,String styleCode,String skuCode,
