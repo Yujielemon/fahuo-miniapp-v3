@@ -1211,12 +1211,12 @@ class Stage0MysqlIntegrationTest {
                     VALUES(?,?,?,?,?)
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId,itemId);
             jdbc.update("""
-                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
-                    VALUES(?,?,?,?,'TEST-PACKAGE-A','AUTO')
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-A','stage0-package-a','AUTO')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId);
             jdbc.update("""
-                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode,carrier_code)
-                    VALUES(?,?,?,?,'TEST-PACKAGE-B','MANUAL','shunfeng')
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode,carrier_code)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-B','stage0-package-b','MANUAL','shunfeng')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId);
             for(String number:java.util.List.of("TEST-PACKAGE-A","TEST-PACKAGE-B")) {
                 long packageId=jdbc.queryForObject(
@@ -1235,8 +1235,8 @@ class Stage0MysqlIntegrationTest {
                     INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id) VALUES(?,?,?)
                     """,merchantId,order.orderId(),warehouseId));
             assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
-                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
-                    VALUES(?,?,?,?,'TEST-INVALID-MANUAL','MANUAL')
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode)
+                    VALUES(?,?,?,?,'TEST-INVALID-MANUAL','stage0-invalid-manual','MANUAL')
                     """,merchantId,fulfillmentId,order.orderId(),warehouseId));
             long packageA=jdbc.queryForObject(
                     "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no='TEST-PACKAGE-A'",
@@ -2056,7 +2056,7 @@ class Stage0MysqlIntegrationTest {
         var trackGateway=new com.jiejie.fahuo.app.wechat.WechatLogisticsGateway(){
             public boolean enabled(){return true;}
             public java.util.List<Track> path(String no,String openid,String carrier,String tracking){
-                assertEquals("wx-order-test",no);assertEquals("payment-test-openid",openid);assertEquals("SF",carrier);assertEquals("SF987654321",tracking);
+                assertEquals("wx-order-test",no);assertEquals("payment-test-openid",openid);assertEquals("shunfeng",carrier);assertEquals("SF987654321",tracking);
                 return java.util.List.of(new Track(1700000000L,100001,"已揽收"));
             }
         };
