@@ -115,7 +115,9 @@ function tagType(status:string):'success'|'warning'|'info'|'danger'{
   return 'info'
 }
 onMounted(async()=>{
-  try{await loadWarehouses()}catch(e){ElMessage.error(getErrorMessage(e))}
+  if(auth.hasPermission('WAREHOUSE_READ')){
+    try{await loadWarehouses()}catch(e){ElMessage.error(getErrorMessage(e))}
+  }
   await load()
 })
 </script>
@@ -137,7 +139,7 @@ onMounted(async()=>{
           <el-option label="全部" value="ALL"/>
         </el-select>
       </el-form-item>
-      <el-form-item label="仓库">
+      <el-form-item v-if="warehouses.length" label="仓库">
         <el-select v-model="warehouseId" clearable filterable style="width:180px">
           <el-option v-for="w in warehouses" :key="w.id" :label="w.name" :value="w.id"/>
         </el-select>
