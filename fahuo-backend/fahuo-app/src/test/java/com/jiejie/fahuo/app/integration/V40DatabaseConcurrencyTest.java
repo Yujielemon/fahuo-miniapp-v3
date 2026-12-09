@@ -62,6 +62,7 @@ class V40DatabaseConcurrencyTest {
                     warehouse_id BIGINT UNSIGNED NOT NULL,
                     status VARCHAR(24) NOT NULL,
                     PRIMARY KEY(id),
+                    UNIQUE KEY uk_task_merchant_id(merchant_id,id),
                     UNIQUE KEY uk_task_scope(merchant_id,id,order_id,warehouse_id)
                 ) ENGINE=InnoDB
                 """);
