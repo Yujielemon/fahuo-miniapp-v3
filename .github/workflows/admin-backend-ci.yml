@@ -13,6 +13,7 @@ on:
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
       - feature/v41-package-waybill
+      - feature/v41-1c-concurrency-tests
       - feature/consumer-profile-customer-no
     paths:
       - "fahuo-backend/**"
@@ -26,6 +27,8 @@ on:
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - feature/v41-package-waybill
+      - feature/v41-1c-concurrency-tests
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -92,6 +95,28 @@ jobs:
                   f"skipped={skipped}, failures={failures}, errors={errors}"
               )
           print(f"MySQL integration tests passed: {tests} executed, 0 skipped.")
+          PY
+      - name: Require V41 concurrency contract tests to execute
+        working-directory: fahuo-backend
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path("fahuo-app/target/surefire-reports/TEST-com.jiejie.fahuo.app.integration.V41DatabaseConcurrencyContractTest.xml")
+          if not report.is_file():
+              raise SystemExit(f"Missing V41 concurrency test report: {report}")
+          suite = ET.parse(report).getroot()
+          tests = int(suite.attrib.get("tests", "0"))
+          skipped = int(suite.attrib.get("skipped", "0"))
+          failures = int(suite.attrib.get("failures", "0"))
+          errors = int(suite.attrib.get("errors", "0"))
+          if tests != 12 or skipped != 0 or failures != 0 or errors != 0:
+              raise SystemExit(
+                  f"V41 concurrency contracts not accepted: tests={tests}, "
+                  f"skipped={skipped}, failures={failures}, errors={errors}; expected 12/0/0/0"
+              )
+          print("V41 concurrency contract tests passed: 12 executed, 0 skipped.")
           PY
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
