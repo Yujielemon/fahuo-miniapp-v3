@@ -40,10 +40,8 @@ jobs:
     steps:
       - name: Configure SHA-256 Git object format
         run: |
-          git config --global init.defaultObjectFormat sha256
-          echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
-          echo "GIT_CONFIG_KEY_0=init.defaultObjectFormat" >> "$GITHUB_ENV"
-          echo "GIT_CONFIG_VALUE_0=sha256" >> "$GITHUB_ENV"
+          printf '[init]\n\tdefaultObjectFormat = sha256\n' > "$RUNNER_TEMP/sha256.gitconfig"
+          echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/sha256.gitconfig" >> "$GITHUB_ENV"
           probe="$(mktemp -d "$RUNNER_TEMP/sha256-probe.XXXXXX")"
           git init --object-format=sha256 "$probe"
           test "$(git -C "$probe" rev-parse --show-object-format)" = "sha256"
@@ -51,9 +49,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: init.defaultObjectFormat
-          GIT_CONFIG_VALUE_0: sha256
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/sha256.gitconfig
         with:
           ref: ${{ github.ref }}
       - name: Set up Java 21
@@ -102,10 +98,8 @@ jobs:
     steps:
       - name: Configure SHA-256 Git object format
         run: |
-          git config --global init.defaultObjectFormat sha256
-          echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
-          echo "GIT_CONFIG_KEY_0=init.defaultObjectFormat" >> "$GITHUB_ENV"
-          echo "GIT_CONFIG_VALUE_0=sha256" >> "$GITHUB_ENV"
+          printf '[init]\n\tdefaultObjectFormat = sha256\n' > "$RUNNER_TEMP/sha256.gitconfig"
+          echo "GIT_CONFIG_GLOBAL=$RUNNER_TEMP/sha256.gitconfig" >> "$GITHUB_ENV"
           probe="$(mktemp -d "$RUNNER_TEMP/sha256-probe.XXXXXX")"
           git init --object-format=sha256 "$probe"
           test "$(git -C "$probe" rev-parse --show-object-format)" = "sha256"
@@ -113,9 +107,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         env:
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: init.defaultObjectFormat
-          GIT_CONFIG_VALUE_0: sha256
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/sha256.gitconfig
         with:
           ref: ${{ github.ref }}
       - name: Set up Node.js 24
