@@ -586,8 +586,9 @@ public class ConsumerPaymentService {
 
             List<ReservationAggregate> reservations = findReservations(
                     payment.merchantId(), payment.orderId());
-            if (reviewReason == null && reservations.isEmpty()) {
-                reviewReason = "支付成功但未找到有效库存预占，请人工核实";
+            if (reviewReason == null && (reservations.isEmpty()
+                    || !OrderReservationIntegrity.matches(jdbc,payment.merchantId(),payment.orderId(),"RESERVED"))) {
+                reviewReason = "支付成功但库存预占与订单商品数量或仓库不一致，请人工核实";
             }
             if (reviewReason == null && !inventoryCanBeDeducted(payment.merchantId(), reservations)) {
                 reviewReason = "支付成功但预占库存状态异常，请人工核实库存并处理";
