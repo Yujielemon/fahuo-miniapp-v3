@@ -276,6 +276,25 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
         return mapped;
     }
 
+    /** Maps the canonical carrier code stored by this application to WeChat Logistics Assistant delivery_id. */
+    public static String toWechatDeliveryId(String carrierCode) {
+        if (!StringUtils.hasText(carrierCode)) {
+            throw new IllegalArgumentException("微信物流承运商编码不能为空");
+        }
+        String normalized = carrierCode.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "sf", "shunfeng" -> "SF";
+            case "zto", "zhongtong" -> "ZTO";
+            case "yto", "yuantong" -> "YTO";
+            case "sto", "shentong" -> "STO";
+            case "yunda" -> "YUNDA";
+            case "jd" -> "JD";
+            case "ems" -> "EMS";
+            case "jt", "jtexpress" -> "JT";
+            default -> throw new IllegalArgumentException("该快递编码尚未配置微信物流 delivery_id: " + carrierCode);
+        };
+    }
+
     public static String fromKuaidi100Code(String com) {
         if (!StringUtils.hasText(com)) {
             throw new IllegalArgumentException("快递100公司编码不能为空");
