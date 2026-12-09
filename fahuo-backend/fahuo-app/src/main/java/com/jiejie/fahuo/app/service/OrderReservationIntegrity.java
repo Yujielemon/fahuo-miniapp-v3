@@ -52,6 +52,25 @@ final class OrderReservationIntegrity {
         return items.stream().allMatch(i -> quantities.getOrDefault(i.id(),0L) == i.quantity());
     }
 
+    /** Current locking read, not a repeatable-read snapshot of reservation rows. */
+    static List<Aggregate> reservedAggregates(JdbcTemplate jdbc,long merchantId,long orderId) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("库存预占汇总必须在业务事务内执行");
+        List<Aggregate> rows=jdbc.query("""
+                SELECT warehouse_id,sku_id,quantity FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                ORDER BY warehouse_id,sku_id,id FOR UPDATE
+                """,(r,n)->new Aggregate(r.getLong(1),r.getLong(2),r.getLong(3)),merchantId,orderId);
+        Map<StockKey,Long> totals=new java.util.TreeMap<>(java.util.Comparator
+                .comparingLong(StockKey::warehouseId).thenComparingLong(StockKey::skuId));
+        for(Aggregate row:rows)totals.merge(new StockKey(row.warehouseId(),row.skuId()),row.quantity(),Math::addExact);
+        return totals.entrySet().stream().map(e->new Aggregate(e.getKey().warehouseId(),
+                e.getKey().skuId(),e.getValue())).toList();
+    }
+
+    record Aggregate(long warehouseId,long skuId,long quantity) {}
+    private record StockKey(long warehouseId,long skuId) {}
+
     private record OrderScope(long primaryWarehouseId,String mode) {}
     private record Item(long id,long skuId,long quantity) {}
     private record Reservation(long itemId,long skuId,long warehouseId,long quantity,String status) {}
