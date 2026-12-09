@@ -17,16 +17,16 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 7
       matrix:
-        slot: [1, 2, 3, 4, 5]
+        slot: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - name: Identify runner and verify Docker daemon access
         shell: bash
         run: |
           set -euo pipefail
           echo "========== TASK ${{ matrix.slot }} =========="
-          echo "Docker smoke revision: rerun-2026-12-09"
+          echo "Docker smoke revision: seven-runner-verification"
           echo "Runner name: ${RUNNER_NAME:-unknown}"
           echo "Runner user: $(id)"
           echo "Docker socket:"
