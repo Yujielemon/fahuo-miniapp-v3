@@ -59,11 +59,12 @@ class V40MigrationRecoveryTest {
     @Test
     void legacyPackageBackfillCanResumeAfterPackageCommitAndReplaySafely() throws IOException {
         JdbcTemplate jdbc = jdbc();
-        jdbc.execute("DROP TABLE IF EXISTS logistics_package_item");
-        jdbc.execute("DROP TABLE IF EXISTS sales_order_item_reservation");
-        jdbc.execute("DROP TABLE IF EXISTS order_fulfillment_item");
-        jdbc.execute("DROP TABLE IF EXISTS logistics_package");
-        jdbc.execute("DROP TABLE IF EXISTS order_fulfillment");
+        // Reset the entire disposable Testcontainers schema before creating
+        // minimal replay fixtures. Never depend on JUnit method execution order.
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration")
+                .cleanDisabled(false)
+                .load().clean();
 
         jdbc.execute("""
                 CREATE TABLE order_fulfillment (

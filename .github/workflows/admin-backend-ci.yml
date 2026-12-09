@@ -13,6 +13,7 @@ on:
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
       - feature/consumer-profile-customer-no
+      - test/v40-1b-db-concurrency-faults
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -25,6 +26,7 @@ on:
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - fix/v40-1a-idempotent-package-backfill
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -63,9 +65,27 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
+      - name: Set up Maven 3.9.9
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.9.9
+      - name: Verify Maven installation
+        run: |
+          command -v mvn
+          mvn -version
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          check-latest: false
+      - name: Verify Python installation
+        run: |
+          command -v python
+          python --version
+          python -c "import pathlib, xml.etree.ElementTree"
       - name: Require MySQL integration tests to execute
         working-directory: fahuo-backend
         run: |
@@ -73,21 +93,52 @@ jobs:
           from pathlib import Path
           import xml.etree.ElementTree as ET
 
-          report = Path("fahuo-app/target/surefire-reports/TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml")
-          if not report.is_file():
-              raise SystemExit(f"Missing MySQL integration test report: {report}")
-          suite = ET.parse(report).getroot()
-          tests = int(suite.attrib.get("tests", "0"))
-          skipped = int(suite.attrib.get("skipped", "0"))
-          failures = int(suite.attrib.get("failures", "0"))
-          errors = int(suite.attrib.get("errors", "0"))
-          if tests == 0 or skipped > 0 or failures > 0 or errors > 0:
-              raise SystemExit(
-                  f"MySQL integration tests not accepted: tests={tests}, "
-                  f"skipped={skipped}, failures={failures}, errors={errors}"
-              )
-          print(f"MySQL integration tests passed: {tests} executed, 0 skipped.")
+          reports = [
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
+                  24,
+                  "Existing MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
+                  12,
+                  "V40-1B database concurrency/fault suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40MigrationRecoveryTest.xml",
+                  2,
+                  "V40-1A migration recovery suite",
+              ),
+          ]
+          report_dir = Path("fahuo-app/target/surefire-reports")
+          for filename, expected_tests, label in reports:
+              report = report_dir / filename
+              if not report.is_file():
+                  raise SystemExit(f"Missing {label} report: {report}")
+              suite = ET.parse(report).getroot()
+              tests = int(suite.attrib.get("tests", "0"))
+              skipped = int(suite.attrib.get("skipped", "0"))
+              failures = int(suite.attrib.get("failures", "0"))
+              errors = int(suite.attrib.get("errors", "0"))
+              if tests == 0 or skipped > 0 or failures > 0 or errors > 0:
+                  raise SystemExit(
+                      f"{label} not accepted: tests={tests}, skipped={skipped}, "
+                      f"failures={failures}, errors={errors}"
+                  )
+              if expected_tests is not None and tests != expected_tests:
+                  raise SystemExit(
+                      f"{label} expected {expected_tests} tests but executed {tests}"
+                  )
+              print(f"{label} passed: {tests} executed, 0 skipped.")
           PY
+      - name: Upload backend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports-${{ github.sha }}
+          path: fahuo-backend/**/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
         with:
