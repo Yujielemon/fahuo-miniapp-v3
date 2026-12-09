@@ -665,15 +665,8 @@ public class ConsumerPaymentService {
     }
 
     private List<ReservationAggregate> findReservations(long merchantId, long orderId) {
-        return jdbc.query("""
-                SELECT warehouse_id, sku_id, SUM(quantity) AS quantity
-                FROM sales_order_item_reservation
-                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                GROUP BY warehouse_id, sku_id
-                ORDER BY warehouse_id, sku_id
-                """, (rs, rowNum) -> new ReservationAggregate(
-                rs.getLong("warehouse_id"), rs.getLong("sku_id"), rs.getLong("quantity")),
-                merchantId, orderId);
+        return OrderReservationIntegrity.reservedAggregates(jdbc,merchantId,orderId).stream()
+                .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
     }
 
     private boolean inventoryCanBeDeducted(long merchantId, List<ReservationAggregate> reservations) {
