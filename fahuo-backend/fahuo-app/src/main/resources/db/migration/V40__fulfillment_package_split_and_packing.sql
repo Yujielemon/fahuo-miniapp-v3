@@ -1,6 +1,8 @@
 -- V40: split one warehouse fulfillment task into independently packed parcels.
 -- Existing V39 tasks already marked PACKED are preserved as one legacy parcel.
 ALTER TABLE logistics_package
+    ADD COLUMN request_key VARCHAR(64) NULL AFTER package_no,
+    ADD UNIQUE KEY uk_logistics_package_request(merchant_id,fulfillment_id,request_key),
     ADD COLUMN packed_by BIGINT UNSIGNED NULL AFTER weight_kg,
     ADD COLUMN packed_at DATETIME(3) NULL AFTER packed_by,
     ADD COLUMN cancelled_by BIGINT UNSIGNED NULL AFTER packed_at,
@@ -15,12 +17,17 @@ ALTER TABLE order_fulfillment_event
             'PACKAGE_CREATE','PACKAGE_UPDATE','PACKAGE_PACK','PACKAGE_CANCEL'
         ));
 
+-- Give pre-existing V37/V39 packages deterministic request keys before
+-- enforcing the V40 idempotency key constraint.
+UPDATE logistics_package SET request_key=CONCAT('legacy-',id) WHERE request_key IS NULL;
+ALTER TABLE logistics_package MODIFY COLUMN request_key VARCHAR(64) NOT NULL;
+
 -- Preserve already completed V39 warehouse tasks. They become one historical
 -- packed parcel containing the complete warehouse allocation.
 INSERT INTO logistics_package
-    (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,status,selection_mode,
+    (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,status,selection_mode,
      weight_kg,packed_by,packed_at,created_at,updated_at)
-SELECT f.merchant_id,f.id,f.order_id,f.warehouse_id,CONCAT('LEGACY-',f.id),'PACKED','AUTO',
+SELECT f.merchant_id,f.id,f.order_id,f.warehouse_id,CONCAT('LEGACY-',f.id),CONCAT('legacy-task-',f.id),'PACKED','AUTO',
        NULL,f.packed_by,COALESCE(f.packed_at,f.updated_at),f.created_at,f.updated_at
 FROM order_fulfillment f
 WHERE f.status='PACKED'
