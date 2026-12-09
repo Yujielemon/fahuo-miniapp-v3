@@ -39,7 +39,15 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     steps:
       - name: Configure SHA-256 Git object format
-        run: git config --global init.defaultObjectFormat sha256
+        run: |
+          git config --global init.defaultObjectFormat sha256
+          echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_KEY_0=init.defaultObjectFormat" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_VALUE_0=sha256" >> "$GITHUB_ENV"
+          probe="$(mktemp -d "$RUNNER_TEMP/sha256-probe.XXXXXX")"
+          git init --object-format=sha256 "$probe"
+          test "$(git -C "$probe" rev-parse --show-object-format)" = "sha256"
+          rm -rf "$probe"
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -89,7 +97,15 @@ jobs:
     runs-on: [self-hosted, linux, x64]
     steps:
       - name: Configure SHA-256 Git object format
-        run: git config --global init.defaultObjectFormat sha256
+        run: |
+          git config --global init.defaultObjectFormat sha256
+          echo "GIT_CONFIG_COUNT=1" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_KEY_0=init.defaultObjectFormat" >> "$GITHUB_ENV"
+          echo "GIT_CONFIG_VALUE_0=sha256" >> "$GITHUB_ENV"
+          probe="$(mktemp -d "$RUNNER_TEMP/sha256-probe.XXXXXX")"
+          git init --object-format=sha256 "$probe"
+          test "$(git -C "$probe" rev-parse --show-object-format)" = "sha256"
+          rm -rf "$probe"
       - name: Checkout
         uses: actions/checkout@v4
         with:
