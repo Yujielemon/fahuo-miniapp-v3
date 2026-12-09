@@ -5,6 +5,7 @@ import com.jiejie.fahuo.system.service.OperationLogService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -27,6 +28,9 @@ public class AdminFulfillmentService {
                                    AdminOrderService orders,OperationLogService logs) {
         this.jdbc=jdbc;
         this.tx=new TransactionTemplate(manager);
+        // Each statement must see the latest committed state after waiting for the order lock.
+        // READ_COMMITTED avoids retaining a snapshot created by the initial task-to-order lookup.
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.orders=orders;
         this.logs=logs;
     }
@@ -378,11 +382,9 @@ public class AdminFulfillmentService {
                                                       long excludePackageId,Map<Long,Long> requested) {
         Map<Long,Long> allocated=new HashMap<>();
         for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
-        // Use a locking/current read here. lockTask() has already performed a
-        // consistent read to discover order_id; under MySQL REPEATABLE READ that
-        // snapshot can predate waiting for the order lock. A plain aggregate SELECT
-        // would then miss package rows committed by the transaction we waited for,
-        // allowing concurrent requests to over-allocate the same order item.
+        // Use a locking/current read and deterministic row order. The task lock
+        // serializes package writes for this fulfillment; READ_COMMITTED ensures any
+        // non-locking reads made after waiting for the order lock also see committed state.
         List<PackageItemCommand> assignedLines=jdbc.query("""
                 SELECT pi.order_item_id,pi.quantity
                 FROM logistics_package_item pi
@@ -510,20 +512,32 @@ public class AdminFulfillmentService {
     }
 
     private LockedTask lockTask(long merchantId,long fulfillmentId) {
-        // Start with a locking read. A plain read here would establish a REPEATABLE READ
-        // snapshot before waiting for the order lock; later allocation SUM queries could
-        // then miss a package committed by the transaction that held that lock.
+        // Lock order rows before fulfillment rows. The initial lookup is intentionally
+        // non-locking and this TransactionTemplate uses READ_COMMITTED, so it cannot pin
+        // a repeatable-read snapshot while waiting for the order lock.
+        Long orderId=jdbc.query("""
+                SELECT order_id FROM order_fulfillment
+                WHERE merchant_id=? AND id=?
+                """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId);
+        if(orderId==null)
+            throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
+
+        String orderNo=jdbc.query("""
+                SELECT order_no FROM sales_order
+                WHERE merchant_id=? AND id=? FOR UPDATE
+                """,r->r.next()?r.getString(1):null,merchantId,orderId);
+        if(orderNo==null)
+            throw new IllegalStateException("仓库履约任务关联的订单不存在");
+
         LockedTask task=jdbc.query("""
-                SELECT f.id,f.order_id,f.warehouse_id,f.status,o.order_no
-                FROM order_fulfillment f
-                JOIN sales_order o
-                  ON o.merchant_id=f.merchant_id AND o.id=f.order_id
-                WHERE f.merchant_id=? AND f.id=?
-                FOR UPDATE
+                SELECT id,order_id,warehouse_id,status
+                FROM order_fulfillment
+                WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
                 """,r->r.next()?new LockedTask(r.getLong("id"),r.getLong("order_id"),
-                        r.getLong("warehouse_id"),r.getString("status"),r.getString("order_no")):null,
-                merchantId,fulfillmentId);
-        if(task==null)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
+                        r.getLong("warehouse_id"),r.getString("status"),orderNo):null,
+                merchantId,fulfillmentId,orderId);
+        if(task==null)
+            throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
         return task;
     }
 
