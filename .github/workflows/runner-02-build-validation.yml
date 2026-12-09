@@ -21,7 +21,7 @@ concurrency:
 jobs:
   full-build:
     name: Backend + Admin + Mini Program checks (Runner 02)
-    runs-on: [self-hosted, Linux, X64, runner-02]
+    runs-on: [self-hosted, Linux, X64, apollo-vm-runner-02-local]
     timeout-minutes: 60
     env:
       MAVEN_OPTS: "-Xms128m -Xmx1024m -XX:MaxMetaspaceSize=384m"
