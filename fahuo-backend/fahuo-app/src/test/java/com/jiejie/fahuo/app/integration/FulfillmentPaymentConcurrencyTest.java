@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 @Testcontainers(disabledWithoutDocker = true)
 class FulfillmentPaymentConcurrencyTest {
+    private static final String TEST_MERCHANT_CODE = "concurrency-test";
     @Container
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("fahuo_payment_concurrency")
@@ -54,14 +55,14 @@ class FulfillmentPaymentConcurrencyTest {
         ConsumerPrincipal principal = new ConsumerPrincipal(customerId, merchantId, "并发支付测试客户");
         TransactionTemplate tx = new TransactionTemplate(
                 new DataSourceTransactionManager(jdbc.getDataSource()));
-        ConsumerAddressService addresses = new ConsumerAddressService(jdbc, "concurrency-test");
+        ConsumerAddressService addresses = new ConsumerAddressService(jdbc, TEST_MERCHANT_CODE);
         var address = tx.execute(status -> addresses.create(principal,
                 new ConsumerAddressService.AddressCommand(
                         "测试收件人", "13800138000", "浙江省", "杭州市", "西湖区",
                         "并发测试路 1 号", null, true)));
         ConsumerPriceQuoteService quotes = new ConsumerPriceQuoteService(
                 jdbc, new SchemeEPricingService(jdbc), "concurrency-test");
-        ConsumerOrderService orders = new ConsumerOrderService(jdbc, quotes, addresses, "concurrency-test");
+        ConsumerOrderService orders = new ConsumerOrderService(jdbc, quotes, addresses, TEST_MERCHANT_CODE);
         // Cross-warehouse checkout is deliberately enabled only in this test fixture.
         ReflectionTestUtils.setField(orders, "multiWarehouseCheckoutEnabled", true);
         var order = tx.execute(status ->
@@ -118,7 +119,7 @@ class FulfillmentPaymentConcurrencyTest {
         };
         ConsumerPaymentService payments = new ConsumerPaymentService(
                 jdbc, gateway, orders, new ObjectMapper(),
-                new DataSourceTransactionManager(jdbc.getDataSource()), "concurrency-test");
+                new DataSourceTransactionManager(jdbc.getDataSource()), TEST_MERCHANT_CODE);
 
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
@@ -192,9 +193,10 @@ class FulfillmentPaymentConcurrencyTest {
     }
 
     private static long insertMerchant(JdbcTemplate jdbc) {
-        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('pay-concurrency','支付并发测试商家')");
+        jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES(?,?)",
+                TEST_MERCHANT_CODE, "并发支付测试商家");
         return jdbc.queryForObject(
-                "SELECT id FROM sys_merchant WHERE merchant_code='pay-concurrency'", Long.class);
+                "SELECT id FROM sys_merchant WHERE merchant_code=?", Long.class, TEST_MERCHANT_CODE);
     }
 
     private static long insertCustomer(JdbcTemplate jdbc, long merchantId) {
