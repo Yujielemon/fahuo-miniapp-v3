@@ -165,7 +165,8 @@ public class ConsumerOrderService {
                 stock.warehouseName(),
                 List.copyOf(blockingReasons),
                 blockingReasons.isEmpty()?fingerprint(principal,lines,quoteByScope,selectedAddress,shippingFee):null,
-                principal.merchantId()+":"+principal.customerId()
+                principal.merchantId()+":"+principal.customerId(),
+                stock.multiWarehouseStockAvailable()
         );
     }
 
@@ -586,7 +587,7 @@ public class ConsumerOrderService {
             long merchantId, List<CartLine> lines, boolean lock) {
         Map<Long, Long> required = aggregateQuantity(lines);
         if (required.isEmpty()) {
-            return new StockSnapshot(null, null, false, Map.of());
+            return new StockSnapshot(null, null, false, Map.of(), false);
         }
         List<Long> skuIds = required.keySet().stream().sorted().toList();
         String placeholders = String.join(",", java.util.Collections.nCopies(skuIds.size(), "?"));
@@ -620,18 +621,16 @@ public class ConsumerOrderService {
             warehouseNames.put(row.warehouseId(), row.warehouseName());
         }
 
-        Long selectedWarehouseId = null;
-        String selectedWarehouseName = null;
-        for (Long warehouseId : byWarehouse.keySet()) {
-            Map<Long, Long> available = byWarehouse.get(warehouseId);
-            boolean fulfillsAll = required.entrySet().stream().allMatch(entry ->
-                    available.getOrDefault(entry.getKey(), 0L) >= entry.getValue());
-            if (fulfillsAll) {
-                selectedWarehouseId = warehouseId;
-                selectedWarehouseName = warehouseNames.get(warehouseId);
-                break;
-            }
-        }
+        WarehouseAllocationPlanner.Plan allocationPlan = WarehouseAllocationPlanner.plan(
+                required, rows.stream().map(row -> new WarehouseAllocationPlanner.Stock(
+                        row.warehouseId(), row.skuId(), row.available())).toList());
+
+        // Keep the existing single-warehouse write path gated until payment,
+        // fulfillment, cancellation and refund all support split reservations.
+        Long selectedWarehouseId = allocationPlan.singleWarehouse()
+                ? allocationPlan.allocations().getFirst().warehouseId() : null;
+        String selectedWarehouseName = selectedWarehouseId == null
+                ? null : warehouseNames.get(selectedWarehouseId);
 
         Map<Long, StockItem> stockItems = new HashMap<>();
         for (Long skuId : skuIds) {
@@ -650,7 +649,7 @@ public class ConsumerOrderService {
 
         return new StockSnapshot(
                 selectedWarehouseId, selectedWarehouseName,
-                selectedWarehouseId != null, Map.copyOf(stockItems));
+                selectedWarehouseId != null, Map.copyOf(stockItems), allocationPlan.fulfillable());
     }
 
     private Map<Long, Long> aggregateQuantity(List<CartLine> lines) {
@@ -909,7 +908,7 @@ public class ConsumerOrderService {
 
     private record StockSnapshot(
             Long warehouseId, String warehouseName, boolean singleWarehouseFulfillable,
-            Map<Long, StockItem> items) {}
+            Map<Long, StockItem> items, boolean multiWarehouseStockAvailable) {}
 
     private record ExpiredOrder(long orderId, long merchantId) {}
 
@@ -949,7 +948,8 @@ public class ConsumerOrderService {
             boolean canCreateOrder,
             Long warehouseId,
             String warehouseName,
-            List<String> blockingReasons,String confirmationFingerprint,String checkoutOwner) {
+            List<String> blockingReasons,String confirmationFingerprint,String checkoutOwner,
+            boolean multiWarehouseStockAvailable) {
         public ConfirmationView {
             items = List.copyOf(items);
             addresses = List.copyOf(addresses);
