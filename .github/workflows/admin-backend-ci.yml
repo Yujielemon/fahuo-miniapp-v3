@@ -12,6 +12,7 @@ on:
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
+      - feature/v39-concurrency-tests
       - feature/consumer-profile-customer-no
     paths:
       - "fahuo-backend/**"
@@ -87,6 +88,28 @@ jobs:
                   f"skipped={skipped}, failures={failures}, errors={errors}"
               )
           print(f"MySQL integration tests passed: {tests} executed, 0 skipped.")
+          PY
+      - name: Require V39 concurrency tests to execute
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          report = Path("fahuo-app/target/surefire-reports/TEST-com.jiejie.fahuo.app.integration.FulfillmentPaymentConcurrencyTest.xml")
+          if not report.is_file():
+              raise SystemExit(f"Missing V39 concurrency test report: {report}")
+          suite = ET.parse(report).getroot()
+          tests = int(suite.attrib.get("tests", "0"))
+          skipped = int(suite.attrib.get("skipped", "0"))
+          failures = int(suite.attrib.get("failures", "0"))
+          errors = int(suite.attrib.get("errors", "0"))
+          if tests < 1 or skipped > 0 or failures > 0 or errors > 0:
+              raise SystemExit(
+                  f"V39 concurrency tests not accepted: tests={tests}, "
+                  f"skipped={skipped}, failures={failures}, errors={errors}"
+              )
+          print(f"V39 concurrency tests passed: {tests} executed, 0 skipped.")
           PY
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
