@@ -671,7 +671,7 @@ public class AdminPackageLogisticsService {
             if("SHIPPED".equals(scope.packageStatus())||"SIGNED".equals(scope.packageStatus()))return;
             requirePackedPackage(scope);
             orders.requireMultiWarehousePackageFulfillable(merchantId,scope.orderNo());
-            Integer unresolved=jdbc.query("""
+            Integer unresolved=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM logistics_label_order
                     WHERE merchant_id=? AND package_id=? AND status IN ('PENDING','UNKNOWN')
                     """,Integer.class,merchantId,packageId);
@@ -697,7 +697,7 @@ public class AdminPackageLogisticsService {
                 bad("PACKAGE_LABEL_LINK_PENDING","电子面单链接仍在生成，请刷新面单后再确认发货");
             if(!"SUCCESS".equals(waybill.printStatus()))
                 bad("PACKAGE_PRINT_PENDING","包裹面单尚未确认打印成功，请完成本地/网点打印或等待云打印回调成功");
-            Integer pendingPrint=jdbc.query("""
+            Integer pendingPrint=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM logistics_print_job
                     WHERE merchant_id=? AND waybill_id=? AND status IN ('QUEUED','CLAIMED')
                     """,Integer.class,merchantId,waybill.id());
