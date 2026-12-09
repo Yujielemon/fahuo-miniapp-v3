@@ -325,7 +325,7 @@ onMounted(async()=>{
         <el-table-column prop="skuCode" label="SKU编号" min-width="150"/>
         <el-table-column prop="specification" label="规格" min-width="130"/>
         <el-table-column prop="allocatedQuantity" label="本仓分配" width="90"/>
-        <el-table-column prop="remainingQuantity" label="其他包裹待分配" width="125"/>
+        <el-table-column prop="remainingQuantity" label="剩余未分配" width="125"/>
         <el-table-column label="本包裹数量" width="155">
           <template #default="{row}">
             <el-input-number v-model="packageQuantities[row.orderItemId]" :min="0" :max="maxPackageQuantity(row.orderItemId)" :precision="0" controls-position="right" @change="refreshCreateRequestKey"/>
