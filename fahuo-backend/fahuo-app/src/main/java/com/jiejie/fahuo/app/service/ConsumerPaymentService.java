@@ -559,6 +559,9 @@ public class ConsumerPaymentService {
                 if (!transaction.getTransactionId().equals(payment.transactionId())) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "已成功支付单的微信交易号不一致");
                 }
+                if ("PAID".equals(order.orderStatus()) && "PAID".equals(order.paymentStatus())) {
+                    OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
+                }
                 return null;
             }
 
@@ -604,6 +607,7 @@ public class ConsumerPaymentService {
                         WHERE merchant_id=? AND id=?
                         """, payment.amount(), Timestamp.valueOf(successTime),
                         payment.merchantId(), payment.orderId());
+                OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
             } else {
                 jdbc.update("""
                         UPDATE sales_order
