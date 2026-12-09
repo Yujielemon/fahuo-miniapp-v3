@@ -179,10 +179,12 @@ public class AdminPackageLogisticsService {
                     WHERE merchant_id=? AND fulfillment_id=? AND package_id=? AND status='ACTIVE' FOR UPDATE
                     """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId,packageId);
             if(active!=null) {
-                String[] existing=jdbc.query("SELECT provider,carrier_code FROM logistics_waybill WHERE merchant_id=? AND id=?",
-                        r->r.next()?new String[]{r.getString(1),r.getString(2)}:null,merchantId,active);
+                String[] existing=jdbc.query("SELECT provider,carrier_code,account_id FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                        r->r.next()?new String[]{r.getString(1),r.getString(2),String.valueOf(r.getLong(3))}:null,
+                        merchantId,active);
                 if(existing!=null&&"KUAIDI100".equals(existing[0])
-                        &&candidate.carrierCode().equals(existing[1]))return Prepared.existing(active);
+                        &&candidate.carrierCode().equals(existing[1])
+                        &&String.valueOf(candidate.accountId()).equals(existing[2]))return Prepared.existing(active);
                 bad("PACKAGE_ACTIVE_WAYBILL","包裹已有有效运单，请先核实并取消原运单");
             }
             Long pending=jdbc.query("""
@@ -203,6 +205,10 @@ public class AdminPackageLogisticsService {
                     """,r->r.next()?r.getLong(1):null,merchantId,candidate.policyId(),scope.warehouseId(),
                     candidate.carrierCode(),candidate.accountId(),scope.selectionMode());
             if(policy==null)bad("KUAIDI100_POLICY_CHANGED","快递策略已变化，请刷新后重新申请");
+            jdbc.update("""
+                    UPDATE logistics_package SET carrier_code=?,account_id=?,carrier_selected_by=?,carrier_selected_at=NOW(3)
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='PACKED'
+                    """,candidate.carrierCode(),candidate.accountId(),actor,merchantId,fulfillmentId,packageId);
             Map<String,String> credentials=accounts.credentialsForAccount(merchantId,candidate.accountId());
             accounts.validateCredentials(candidate.carrierCode(),credentials);
             Kuaidi100AccountService.SenderProfile sender=accounts.sender(merchantId,scope.warehouseId());
