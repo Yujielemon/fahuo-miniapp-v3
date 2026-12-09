@@ -36,6 +36,42 @@ public class AdminFulfillmentController {
         return ApiResponse.success(service.detail(principal.merchantId(),id));
     }
 
+    @GetMapping("/{id}/packages")
+    public ApiResponse<AdminFulfillmentService.PackageWorkspace> packages(
+            @AuthenticationPrincipal StaffPrincipal principal,@PathVariable long id) {
+        return ApiResponse.success(service.packageWorkspace(principal.merchantId(),id));
+    }
+
+    @PostMapping("/{id}/packages")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminFulfillmentService.PackageWorkspace> createPackage(
+            @AuthenticationPrincipal StaffPrincipal principal,@PathVariable long id,
+            @RequestBody(required=false) AdminFulfillmentService.PackageCommand command) {
+        return ApiResponse.success(service.createPackage(principal.merchantId(),id,principal.staffId(),command));
+    }
+
+    @PutMapping("/{id}/packages/{packageId}")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminFulfillmentService.PackageWorkspace> updatePackage(
+            @AuthenticationPrincipal StaffPrincipal principal,@PathVariable long id,@PathVariable long packageId,
+            @RequestBody AdminFulfillmentService.PackageCommand command) {
+        return ApiResponse.success(service.updatePackage(principal.merchantId(),id,packageId,principal.staffId(),command));
+    }
+
+    @PostMapping("/{id}/packages/{packageId}/pack")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminFulfillmentService.PackageWorkspace> packPackage(
+            @AuthenticationPrincipal StaffPrincipal principal,@PathVariable long id,@PathVariable long packageId) {
+        return ApiResponse.success(service.packPackage(principal.merchantId(),id,packageId,principal.staffId()));
+    }
+
+    @PostMapping("/{id}/packages/{packageId}/cancel")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
+    public ApiResponse<AdminFulfillmentService.PackageWorkspace> cancelPackage(
+            @AuthenticationPrincipal StaffPrincipal principal,@PathVariable long id,@PathVariable long packageId) {
+        return ApiResponse.success(service.cancelPackage(principal.merchantId(),id,packageId,principal.staffId()));
+    }
+
     @PostMapping("/{id}/start")
     @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('SHIPPING_PREPARE')")
     public ApiResponse<AdminFulfillmentService.TaskRow> start(
