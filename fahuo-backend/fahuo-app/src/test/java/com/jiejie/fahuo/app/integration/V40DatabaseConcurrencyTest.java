@@ -42,13 +42,11 @@ class V40DatabaseConcurrencyTest {
                 MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
         jdbc = new JdbcTemplate(ds);
         tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
-        jdbc.execute("SET FOREIGN_KEY_CHECKS=0");
         jdbc.execute("DROP TABLE IF EXISTS package_event");
         jdbc.execute("DROP TABLE IF EXISTS package_item");
         jdbc.execute("DROP TABLE IF EXISTS parcel");
         jdbc.execute("DROP TABLE IF EXISTS fulfillment_item");
         jdbc.execute("DROP TABLE IF EXISTS fulfillment_task");
-        jdbc.execute("SET FOREIGN_KEY_CHECKS=1");
         createSchema();
         seed();
     }
@@ -281,7 +279,7 @@ class V40DatabaseConcurrencyTest {
     }
 
     @Test
-    void packageHeaderItemsEventAndStateRollbackTogetherOnInjectedFailures() {
+    void packageHeaderAndItemsRollbackTogetherOnInjectedFailure() {
         assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> {
             long parcel = createParcel(1, 100, "ROLLBACK-1", "ROLLBACK-REQ-1");
             jdbc.update("INSERT INTO package_item VALUES(1,100,?,1001,2)", parcel);
@@ -290,6 +288,10 @@ class V40DatabaseConcurrencyTest {
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM parcel WHERE package_no='ROLLBACK-1'", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM package_item WHERE merchant_id=1 AND fulfillment_id=100", Integer.class));
 
+    }
+
+    @Test
+    void packageEventAndStateRollbackTogetherOnInjectedFailure() {
         long parcel = createParcel(1, 100, "EVENT-ROLLBACK", "EVENT-ROLLBACK-REQ");
         assertThrows(RuntimeException.class, () -> tx.executeWithoutResult(status -> {
             jdbc.update("UPDATE parcel SET status='PACKED' WHERE id=?", parcel);
