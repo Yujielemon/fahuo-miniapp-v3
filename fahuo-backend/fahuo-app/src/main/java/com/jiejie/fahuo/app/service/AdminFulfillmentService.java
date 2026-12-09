@@ -144,10 +144,12 @@ public class AdminFulfillmentService {
                         """,merchantId,fulfillmentId,packageId,item.orderItemId(),item.quantity());
             }
             event(merchantId,locked,actor,"PACKAGE_CREATE","兼容整仓打包接口自动创建单包裹");
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET status='PACKED',packed_by=?,packed_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
                     """,actor,merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，打包未生效");
             event(merchantId,locked,actor,"PACKAGE_PACK","单包裹已完成数量核对及打包");
             completeTaskIfAllPackagesPacked(merchantId,locked,actor);
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACK",
@@ -251,6 +253,8 @@ public class AdminFulfillmentService {
 
     public PackageWorkspace updatePackage(long merchantId,long fulfillmentId,long packageId,long actor,
                                           PackageCommand command) {
+        if(command==null)
+            bad("FULFILLMENT_PACKAGE_COMMAND_INVALID","包裹修改请求不能为空");
         return tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             requirePackageEditingTask(merchantId,locked);
@@ -259,18 +263,20 @@ public class AdminFulfillmentService {
             PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
             if(!"DRAFT".equals(parcel.status()))
                 bad("FULFILLMENT_PACKAGE_STATE","只有草稿包裹可以修改");
-            validateWeight(command==null?null:command.weightKg());
+            validateWeight(command.weightKg());
             List<TaskItem> expected=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
             assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),expected);
-            List<PackageItemCommand> lines=command==null?List.of():command.items();
+            List<PackageItemCommand> lines=command.items();
             Map<Long,Long> quantities=validatePackageItems(merchantId,fulfillmentId,expected,packageId,lines);
             jdbc.update("DELETE FROM logistics_package_item WHERE merchant_id=? AND fulfillment_id=? AND package_id=?",
                     merchantId,fulfillmentId,packageId);
             insertPackageItems(merchantId,fulfillmentId,packageId,quantities);
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET weight_kg=?
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
-                    """,command==null?null:command.weightKg(),merchantId,fulfillmentId,packageId);
+                    """,command.weightKg(),merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，修改未生效");
             event(merchantId,locked,actor,"PACKAGE_UPDATE","修改包裹 "+parcel.packageNo()+" 商品及数量");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_UPDATE",
                     "LOGISTICS_PACKAGE",packageId,"修改仓库履约包裹 "+parcel.packageNo(),null,null);
@@ -292,10 +298,12 @@ public class AdminFulfillmentService {
             List<PackageItemCommand> lines=packageItemCommands(merchantId,fulfillmentId,packageId);
             if(lines.isEmpty())bad("FULFILLMENT_PACKAGE_EMPTY","空包裹不能完成打包");
             validatePackageItems(merchantId,fulfillmentId,expected,packageId,lines);
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET status='PACKED',packed_by=?,packed_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
                     """,actor,merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，打包未生效");
             event(merchantId,locked,actor,"PACKAGE_PACK","包裹 "+parcel.packageNo()+" 已完成打包");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_PACK",
                     "LOGISTICS_PACKAGE",packageId,"包裹完成打包 "+parcel.packageNo(),null,null);
@@ -314,10 +322,12 @@ public class AdminFulfillmentService {
                 bad("FULFILLMENT_STATE","当前仓库任务不能取消包裹");
             if(!"DRAFT".equals(parcel.status()))
                 bad("FULFILLMENT_PACKAGE_STATE","只能取消尚未打包的草稿包裹");
-            jdbc.update("""
+            int updated=jdbc.update("""
                     UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='DRAFT'
                     """,actor,merchantId,fulfillmentId,packageId);
+            if(updated!=1)
+                bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，取消未生效");
             event(merchantId,locked,actor,"PACKAGE_CANCEL","取消草稿包裹 "+parcel.packageNo()+"，释放商品数量分配");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_CANCEL",
                     "LOGISTICS_PACKAGE",packageId,"取消草稿包裹 "+parcel.packageNo(),null,null);
@@ -368,18 +378,26 @@ public class AdminFulfillmentService {
                                                       long excludePackageId,Map<Long,Long> requested) {
         Map<Long,Long> allocated=new HashMap<>();
         for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
-        Map<Long,Long> assignedElsewhere=jdbc.query("""
-                SELECT pi.order_item_id,SUM(pi.quantity)
+        // Use a locking/current read here. lockTask() has already performed a
+        // consistent read to discover order_id; under MySQL REPEATABLE READ that
+        // snapshot can predate waiting for the order lock. A plain aggregate SELECT
+        // would then miss package rows committed by the transaction we waited for,
+        // allowing concurrent requests to over-allocate the same order item.
+        List<PackageItemCommand> assignedLines=jdbc.query("""
+                SELECT pi.order_item_id,pi.quantity
                 FROM logistics_package_item pi
                 JOIN logistics_package p
                   ON p.merchant_id=pi.merchant_id AND p.fulfillment_id=pi.fulfillment_id
                  AND p.id=pi.package_id
                 WHERE pi.merchant_id=? AND pi.fulfillment_id=?
                   AND p.status<>'CANCELLED' AND p.id<>?
-                GROUP BY pi.order_item_id
-                """,rs->{Map<Long,Long> result=new HashMap<>();while(rs.next())
-                    result.put(rs.getLong(1),rs.getLong(2));return result;},
+                ORDER BY pi.order_item_id,p.id
+                FOR UPDATE
+                """,(rs,n)->new PackageItemCommand(rs.getLong(1),rs.getLong(2)),
                 merchantId,fulfillmentId,excludePackageId);
+        Map<Long,Long> assignedElsewhere=new HashMap<>();
+        for(PackageItemCommand line:assignedLines)
+            assignedElsewhere.merge(line.orderItemId(),line.quantity(),Math::addExact);
         for(var entry:requested.entrySet()) {
             long other=assignedElsewhere.getOrDefault(entry.getKey(),0L);
             if(Math.addExact(other,entry.getValue())>allocated.get(entry.getKey()))
@@ -492,21 +510,20 @@ public class AdminFulfillmentService {
     }
 
     private LockedTask lockTask(long merchantId,long fulfillmentId) {
-        Long orderId=jdbc.query("""
-                SELECT order_id FROM order_fulfillment
-                WHERE merchant_id=? AND id=?
-                """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId);
-        if(orderId==null)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
-        String orderNo=jdbc.query("""
-                SELECT order_no FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?r.getString(1):null,merchantId,orderId);
-        if(orderNo==null)throw BusinessException.notFound("ORDER_NOT_FOUND","关联订单不存在");
+        // Start with a locking read. A plain read here would establish a REPEATABLE READ
+        // snapshot before waiting for the order lock; later allocation SUM queries could
+        // then miss a package committed by the transaction that held that lock.
         LockedTask task=jdbc.query("""
-                SELECT id,order_id,warehouse_id,status FROM order_fulfillment
-                WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?new LockedTask(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),orderNo):null,
+                SELECT f.id,f.order_id,f.warehouse_id,f.status,o.order_no
+                FROM order_fulfillment f
+                JOIN sales_order o
+                  ON o.merchant_id=f.merchant_id AND o.id=f.order_id
+                WHERE f.merchant_id=? AND f.id=?
+                FOR UPDATE
+                """,r->r.next()?new LockedTask(r.getLong("id"),r.getLong("order_id"),
+                        r.getLong("warehouse_id"),r.getString("status"),r.getString("order_no")):null,
                 merchantId,fulfillmentId);
-        if(task==null||task.orderId()!=orderId)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
+        if(task==null)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
         return task;
     }
 

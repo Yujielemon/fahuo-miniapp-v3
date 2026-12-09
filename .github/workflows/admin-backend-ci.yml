@@ -14,6 +14,7 @@ on:
       - feature/multi-warehouse-fulfillment
       - feature/consumer-profile-customer-no
       - test/v40-1b-db-concurrency-faults
+      - fix/v40-1c-package-write-service
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -27,6 +28,7 @@ on:
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
       - fix/v40-1a-idempotent-package-backfill
+      - test/v40-1b-db-concurrency-faults
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -44,7 +46,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          REF: ${{ github.ref }}
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           rm -rf "$GITHUB_WORKSPACE"
@@ -53,7 +54,7 @@ jobs:
           git init --object-format=sha256 .
           git remote add origin "https://github.com/${REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$REF"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
           git checkout --detach FETCH_HEAD
           actual_sha="$(git rev-parse HEAD)"
           test "$actual_sha" = "$EXPECTED_SHA"
@@ -155,7 +156,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          REF: ${{ github.ref }}
           EXPECTED_SHA: ${{ github.sha }}
         run: |
           rm -rf "$GITHUB_WORKSPACE"
@@ -164,7 +164,7 @@ jobs:
           git init --object-format=sha256 .
           git remote add origin "https://github.com/${REPOSITORY}.git"
           auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$REF"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
           git checkout --detach FETCH_HEAD
           actual_sha="$(git rev-parse HEAD)"
           test "$actual_sha" = "$EXPECTED_SHA"

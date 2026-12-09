@@ -1035,7 +1035,7 @@ class Stage0MysqlIntegrationTest {
     }
 
     @Test
-    void consumerCheckoutCreatesIdempotentOrderReservesStockAndExpiresAfterFifteenMinutes() {
+    void consumerCheckoutCreatesIdempotentOrderReservesStockAndExpiresAfterFifteenMinutes() throws Exception {
         JdbcTemplate jdbc = freshDatabase();
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
@@ -1472,6 +1472,91 @@ class Stage0MysqlIntegrationTest {
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-parcel-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),4L)),null));
+
+        // Exercise the real service with simultaneous retries of an existing idempotency key.
+        var retryPool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        var retryReady=new java.util.concurrent.CountDownLatch(2);
+        var retryStart=new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<Long> retryCall=()->{
+                retryReady.countDown();
+                if(!retryStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IllegalStateException("concurrent retry start timed out");
+                var result=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                        new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand(
+                                "fulfillment-parcel-001",
+                                java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                        firstTaskItem.orderItemId(),4L)),null));
+                return result.packages().stream().filter(p->p.packageNo().equals(firstParcel.packageNo()))
+                        .findFirst().orElseThrow().packageId();
+            };
+            var retryA=retryPool.submit(retryCall);
+            var retryB=retryPool.submit(retryCall);
+            assertTrue(retryReady.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            retryStart.countDown();
+            assertEquals(firstParcel.packageId(),retryA.get(15,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(firstParcel.packageId(),retryB.get(15,java.util.concurrent.TimeUnit.SECONDS));
+        } finally {
+            retryPool.shutdownNow();
+            assertTrue(retryPool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));
+        }
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND request_key='fulfillment-parcel-001'
+                """,Integer.class,merchantId,fulfillmentA));
+
+        // Competing requests with different keys must not over-allocate the remaining six units.
+        var racePool=java.util.concurrent.Executors.newFixedThreadPool(2);
+        var raceReady=new java.util.concurrent.CountDownLatch(2);
+        var raceStart=new java.util.concurrent.CountDownLatch(1);
+        try {
+            java.util.concurrent.Callable<Boolean> raceCallA=()->{
+                raceReady.countDown();
+                if(!raceStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IllegalStateException("package race start timed out");
+                try {
+                    fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                            new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand(
+                                    "fulfillment-race-a",
+                                    java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                            firstTaskItem.orderItemId(),4L)),null));
+                    return true;
+                } catch(BusinessException expectedConflict) {
+                    return false;
+                }
+            };
+            java.util.concurrent.Callable<Boolean> raceCallB=()->{
+                raceReady.countDown();
+                if(!raceStart.await(5,java.util.concurrent.TimeUnit.SECONDS))
+                    throw new IllegalStateException("package race start timed out");
+                try {
+                    fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+                            new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand(
+                                    "fulfillment-race-b",
+                                    java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
+                                            firstTaskItem.orderItemId(),4L)),null));
+                    return true;
+                } catch(BusinessException expectedConflict) {
+                    return false;
+                }
+            };
+            var raceA=racePool.submit(raceCallA);
+            var raceB=racePool.submit(raceCallB);
+            assertTrue(raceReady.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            raceStart.countDown();
+            int accepted=(raceA.get(15,java.util.concurrent.TimeUnit.SECONDS)?1:0)
+                    +(raceB.get(15,java.util.concurrent.TimeUnit.SECONDS)?1:0);
+            assertEquals(1,accepted);
+        } finally {
+            racePool.shutdownNow();
+            assertTrue(racePool.awaitTermination(5,java.util.concurrent.TimeUnit.SECONDS));
+        }
+        Long racePackageId=jdbc.queryForObject("""
+                SELECT id FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=?
+                  AND request_key IN ('fulfillment-race-a','fulfillment-race-b')
+                """,Long.class,merchantId,fulfillmentA);
+        fulfillmentService.cancelPackage(merchantId,fulfillmentA,racePackageId,fulfillmentActor);
         assertEquals(firstParcel.packageId(),duplicateCreate.packages().stream()
                 .filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().packageId());
         assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
@@ -1485,7 +1570,8 @@ class Stage0MysqlIntegrationTest {
         var cancelledDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-cancel-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
-                                firstTaskItem.orderItemId(),6L)),null)).packages().get(1);
+                                firstTaskItem.orderItemId(),6L)),null)).packages().stream()
+                            .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
         assertEquals(0L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
         fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor);
         assertEquals(6L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
@@ -1494,6 +1580,12 @@ class Stage0MysqlIntegrationTest {
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
                                 firstTaskItem.orderItemId(),5L)),null)).packages().stream()
                 .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+        assertThrows(BusinessException.class,()->fulfillmentService.updatePackage(
+                merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,null));
+        var unchangedDraft=fulfillmentService.packageWorkspace(merchantId,fulfillmentA).packages().stream()
+                .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
+        assertEquals(5L,unchangedDraft.items().get(0).quantity(),
+                "空请求体不得隐式清空草稿包裹商品");
         var updatedPackages=fulfillmentService.updatePackage(merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
@@ -1583,11 +1675,11 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM order_fulfillment_event
                 WHERE merchant_id=? AND order_id=? AND action='CANCEL_REFUND'
                 """,Integer.class,merchantId,toPay.orderId()));
-        assertEquals(5,jdbc.queryForObject("""
+        assertEquals(6,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM logistics_package
                 WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
                 """,Integer.class,merchantId,toPay.orderId()));
-        assertEquals(5,jdbc.queryForObject("""
+        assertEquals(6,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM order_fulfillment_event
                 WHERE merchant_id=? AND order_id=? AND action='PACKAGE_CANCEL'
                 """,Integer.class,merchantId,toPay.orderId()));
