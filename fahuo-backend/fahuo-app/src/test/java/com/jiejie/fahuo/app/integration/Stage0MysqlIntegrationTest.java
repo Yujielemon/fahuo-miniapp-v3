@@ -1570,7 +1570,8 @@ class Stage0MysqlIntegrationTest {
         var cancelledDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand("fulfillment-cancel-001",
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
-                                firstTaskItem.orderItemId(),6L)),null)).packages().get(1);
+                                firstTaskItem.orderItemId(),6L)),null)).packages().stream()
+                            .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
         assertEquals(0L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
         fulfillmentService.cancelPackage(merchantId,fulfillmentA,cancelledDraft.packageId(),fulfillmentActor);
         assertEquals(6L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).remainingQuantity());
