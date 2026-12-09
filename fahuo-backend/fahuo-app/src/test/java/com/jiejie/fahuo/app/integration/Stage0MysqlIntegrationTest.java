@@ -109,8 +109,13 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(36, jdbc.queryForObject(
+        assertEquals(37, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
+        assertEquals(4,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name IN
+                    ('order_fulfillment','order_fulfillment_item','logistics_package','logistics_package_item')
+                """,Integer.class));
 
         assertEquals(1, jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -1187,6 +1192,61 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=?",
                 Integer.class, merchantId, cartId));
+
+        // V37 schema-only verification. Roll back the fixtures; fulfillment is
+        // not yet activated in the existing order/payment/shipping workflow.
+        transaction.executeWithoutResult(status -> {
+            long itemId=jdbc.queryForObject(
+                    "SELECT id FROM sales_order_item WHERE merchant_id=? AND order_id=?",
+                    Long.class,merchantId,order.orderId());
+            jdbc.update("""
+                    INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id)
+                    VALUES(?,?,?)
+                    """,merchantId,order.orderId(),warehouseId);
+            long fulfillmentId=jdbc.queryForObject(
+                    "SELECT id FROM order_fulfillment WHERE merchant_id=? AND order_id=? AND warehouse_id=?",
+                    Long.class,merchantId,order.orderId(),warehouseId);
+            jdbc.update("""
+                    INSERT INTO order_fulfillment_item(merchant_id,fulfillment_id,order_id,warehouse_id,order_item_id)
+                    VALUES(?,?,?,?,?)
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId,itemId);
+            jdbc.update("""
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-A','AUTO')
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId);
+            jdbc.update("""
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode,carrier_code)
+                    VALUES(?,?,?,?,'TEST-PACKAGE-B','MANUAL','shunfeng')
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId);
+            for(String number:java.util.List.of("TEST-PACKAGE-A","TEST-PACKAGE-B")) {
+                long packageId=jdbc.queryForObject(
+                        "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no=?",
+                        Long.class,merchantId,number);
+                jdbc.update("""
+                        INSERT INTO logistics_package_item(merchant_id,fulfillment_id,package_id,order_item_id,quantity)
+                        VALUES(?,?,?,?,1)
+                        """,merchantId,fulfillmentId,packageId,itemId);
+            }
+            assertEquals(2L,jdbc.queryForObject("""
+                    SELECT SUM(quantity) FROM logistics_package_item
+                    WHERE merchant_id=? AND fulfillment_id=? AND order_item_id=?
+                    """,Long.class,merchantId,fulfillmentId,itemId));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+                    INSERT INTO order_fulfillment(merchant_id,order_id,warehouse_id) VALUES(?,?,?)
+                    """,merchantId,order.orderId(),warehouseId));
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+                    INSERT INTO logistics_package(merchant_id,fulfillment_id,order_id,warehouse_id,package_no,selection_mode)
+                    VALUES(?,?,?,?,'TEST-INVALID-MANUAL','MANUAL')
+                    """,merchantId,fulfillmentId,order.orderId(),warehouseId));
+            long packageA=jdbc.queryForObject(
+                    "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no='TEST-PACKAGE-A'",
+                    Long.class,merchantId);
+            assertThrows(org.springframework.dao.DataIntegrityViolationException.class,()->jdbc.update("""
+                    INSERT INTO logistics_package_item(merchant_id,fulfillment_id,package_id,order_item_id,quantity)
+                    VALUES(?,?,?,?,1)
+                    """,merchantId,fulfillmentId+9999,packageA,itemId));
+            status.setRollbackOnly();
+        });
 
         // Same customer + same idempotency key returns the original order without a second reservation.
         var retry = transaction.execute(status ->
