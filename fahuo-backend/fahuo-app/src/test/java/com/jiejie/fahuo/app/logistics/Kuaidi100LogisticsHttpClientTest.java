@@ -210,6 +210,15 @@ class Kuaidi100LogisticsHttpClientTest {
         assertFalse(insecureQuery.subscriptionEnabled());
     }
 
+    @Test void mapsCanonicalCarrierCodesToWechatDeliveryIds() {
+        assertEquals("SF", Kuaidi100LogisticsHttpClient.toWechatDeliveryId("SF"));
+        assertEquals("SF", Kuaidi100LogisticsHttpClient.toWechatDeliveryId("shunfeng"));
+        assertEquals("ZTO", Kuaidi100LogisticsHttpClient.toWechatDeliveryId("zhongtong"));
+        assertEquals("JD", Kuaidi100LogisticsHttpClient.toWechatDeliveryId("jd"));
+        assertThrows(IllegalArgumentException.class,
+                () -> Kuaidi100LogisticsHttpClient.toWechatDeliveryId("unknown-carrier"));
+    }
+
     private static String md5(String value) throws Exception {
         byte[] digest = MessageDigest.getInstance("MD5").digest(value.getBytes(StandardCharsets.UTF_8));
         StringBuilder sb = new StringBuilder(digest.length * 2);
