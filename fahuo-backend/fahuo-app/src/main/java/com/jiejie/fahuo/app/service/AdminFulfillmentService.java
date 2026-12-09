@@ -545,9 +545,7 @@ public class AdminFulfillmentService {
     }
 
     private void requireWarehouseExists(long merchantId,long warehouseId) {
-        Long existing=jdbc.query("""
-                SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?r.getLong(1):null,merchantId,warehouseId);
+        var existing=WarehouseStockLocks.warehouse(jdbc,merchantId,warehouseId);
         // Disabling a warehouse prevents new allocations; it must not strand
         // already-paid orders whose inventory was deducted from this warehouse.
         if(existing==null)bad("FULFILLMENT_WAREHOUSE_MISSING","原分配仓库不存在，需管理员核实履约数据");

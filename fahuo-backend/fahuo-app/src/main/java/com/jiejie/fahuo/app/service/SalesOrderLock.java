@@ -5,7 +5,8 @@ import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Canonical first write lock for an existing sales order.
+ * Canonical first business write lock for an existing sales order.
+ * A shared merchant parent fence precedes it to avoid FK/configuration lock inversion.
  * The merchant/order-number unique index must be acquired before fulfillment,
  * payment, refund, or inventory locks. Order number and ID are immutable.
  * Projections are internal SQL constants, never request parameters.
@@ -23,12 +24,14 @@ final class SalesOrderLock {
     static <T> T byNumber(JdbcTemplate jdbc,long merchantId,String orderNo,String columns,
                           ResultSetExtractor<T> reader) {
         requireTransaction();
+        WarehouseStockLocks.merchantShared(jdbc,merchantId);
         return jdbc.query("SELECT "+columns+FROM+" FOR UPDATE",reader,merchantId,orderNo);
     }
 
     static <T> T byCustomerNumber(JdbcTemplate jdbc,long merchantId,long customerId,String orderNo,
                                   String columns,ResultSetExtractor<T> reader) {
         requireTransaction();
+        WarehouseStockLocks.merchantShared(jdbc,merchantId);
         return jdbc.query("SELECT "+columns+FROM+" AND customer_id=? FOR UPDATE",
                 reader,merchantId,orderNo,customerId);
     }
@@ -36,6 +39,7 @@ final class SalesOrderLock {
     static <T> T byId(JdbcTemplate jdbc,long merchantId,long orderId,String columns,
                       ResultSetExtractor<T> reader) {
         requireTransaction();
+        WarehouseStockLocks.merchantShared(jdbc,merchantId);
         // Only resolve immutable identity without locking an alternate index.
         String orderNo=jdbc.query("SELECT order_no FROM sales_order WHERE merchant_id=? AND id=?",
                 r->r.next()?r.getString(1):null,merchantId,orderId);
@@ -47,6 +51,7 @@ final class SalesOrderLock {
     static <T> T byNumberSkipLocked(JdbcTemplate jdbc,long merchantId,String orderNo,String columns,
                                     ResultSetExtractor<T> reader) {
         requireTransaction();
+        WarehouseStockLocks.merchantShared(jdbc,merchantId);
         return jdbc.query("SELECT "+columns+FROM+" FOR UPDATE SKIP LOCKED",reader,merchantId,orderNo);
     }
 

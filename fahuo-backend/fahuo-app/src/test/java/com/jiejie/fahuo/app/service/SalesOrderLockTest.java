@@ -23,15 +23,16 @@ class SalesOrderLockTest {
             SalesOrderLock.byId(jdbc,7,11,"id",r->null);
             SalesOrderLock.byCustomerNumber(jdbc,7,19,"ORDER-1","id",r->null);
             SalesOrderLock.byNumberSkipLocked(jdbc,7,"ORDER-1","id",r->null);
-            assertEquals(List.of(
-                    PREFIX+" FOR UPDATE",
+            String fence="SELECT id FROM sys_merchant WHERE id=? FOR SHARE";
+            assertEquals(List.of(fence,
+                    PREFIX+" FOR UPDATE",fence,
                     "SELECT order_no FROM sales_order WHERE merchant_id=? AND id=?",
-                    PREFIX+" AND id=? FOR UPDATE",
-                    PREFIX+" AND customer_id=? FOR UPDATE",
+                    PREFIX+" AND id=? FOR UPDATE",fence,
+                    PREFIX+" AND customer_id=? FOR UPDATE",fence,
                     PREFIX+" FOR UPDATE SKIP LOCKED"),jdbc.sql);
-            assertEquals(List.of(List.of(7L,"ORDER-1"),List.of(7L,11L),
-                    List.of(7L,"ORDER-1",11L),List.of(7L,"ORDER-1",19L),
-                    List.of(7L,"ORDER-1")),jdbc.args);
+            assertEquals(List.of(List.of(7L),List.of(7L,"ORDER-1"),List.of(7L),List.of(7L,11L),
+                    List.of(7L,"ORDER-1",11L),List.of(7L),List.of(7L,"ORDER-1",19L),
+                    List.of(7L),List.of(7L,"ORDER-1")),jdbc.args);
         } finally {
             TransactionSynchronizationManager.setActualTransactionActive(false);
         }

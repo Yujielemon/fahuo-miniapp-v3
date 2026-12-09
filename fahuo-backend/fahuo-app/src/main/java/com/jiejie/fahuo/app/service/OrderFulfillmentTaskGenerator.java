@@ -46,7 +46,7 @@ final class OrderFulfillmentTaskGenerator {
                 SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta
                 FROM inventory_txn
                 WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT'
-                ORDER BY warehouse_id,sku_id FOR UPDATE
+                ORDER BY warehouse_id,sku_id
                 """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),merchantId,orderId);
         java.util.Map<StockKey,Long> deductedByStock=new java.util.HashMap<>();
         for(Deduction deduction:deductions) {

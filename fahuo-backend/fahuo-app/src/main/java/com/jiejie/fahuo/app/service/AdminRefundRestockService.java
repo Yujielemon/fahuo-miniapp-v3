@@ -61,6 +61,13 @@ public class AdminRefundRestockService {
             if(approve){
                 Map<StockKey,Long> quantities=validate(m,o);
                 if("MULTI".equals(o.fulfillmentMode()))cancelMultiFulfillmentTasks(m,o.id(),actor,id);
+                // All warehouses before any stock; original allocations are ordered by warehouse/SKU.
+                var warehouseIds=WarehouseStockLocks.orderedIds(quantities.keySet().stream().map(StockKey::warehouseId).toList());
+                var locked=WarehouseStockLocks.warehouses(jdbc,m,warehouseIds);
+                if(locked.size()!=warehouseIds.size())bad("WAREHOUSE_NOT_FOUND","原仓库不存在");
+                if(locked.stream().anyMatch(w->w.status()!=1))bad("WAREHOUSE_DISABLED","原仓库已停用");
+                WarehouseStockLocks.stockRows(jdbc,m,quantities.keySet().stream()
+                        .map(k->new WarehouseStockLocks.StockKey(k.warehouseId(),k.skuId())).toList());
                 for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,item.getKey().warehouseId(),item.getKey().skuId(),item.getValue(),id);
                 // Preserve historical PAID amount/status; order business status records refund closure.
                 if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED')",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
@@ -122,7 +129,8 @@ public class AdminRefundRestockService {
         for(Item i:items){if(counts.getOrDefault(i.id(),0L)!=i.qty())bad("RESTOCK_ITEMS","库存扣减数量不匹配");}
         var deductions=jdbc.query("""
             SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta FROM inventory_txn
-            WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT' FOR UPDATE
+            WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT'
+            ORDER BY warehouse_id,sku_id
             """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),m,o.id());
         Map<StockKey,Long> deducted=new HashMap<>();
         for(Deduction d:deductions){

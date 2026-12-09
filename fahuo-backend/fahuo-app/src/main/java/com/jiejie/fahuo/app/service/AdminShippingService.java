@@ -266,7 +266,8 @@ public class AdminShippingService {
         if(o==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return o;
     }
     private void activeWarehouse(long m,long wh){
-        Integer status=jdbc.query("SELECT status FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getInt(1):null,m,wh);
+        var row=WarehouseStockLocks.warehouse(jdbc,m,wh);
+        Integer status=row==null?null:row.status();
         if(!Objects.equals(status,1))bad("SHIPPING_WAREHOUSE_DISABLED","原订单仓库不可用");
     }
     private Task task(long m,long id){
