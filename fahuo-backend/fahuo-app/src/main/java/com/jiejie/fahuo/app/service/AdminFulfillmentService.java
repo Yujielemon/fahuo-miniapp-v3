@@ -84,6 +84,8 @@ public class AdminFulfillmentService {
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
             activeWarehouse(merchantId,locked.warehouseId());
+            List<TaskItem> allocatedItems=items(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId());
+            assertTaskAllocation(merchantId,fulfillmentId,locked.orderId(),locked.warehouseId(),allocatedItems);
             if("PICKING".equals(locked.status())||"PACKED".equals(locked.status()))
                 return require(merchantId,fulfillmentId);
             if(!"WAITING".equals(locked.status()))
