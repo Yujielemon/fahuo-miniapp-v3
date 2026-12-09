@@ -59,10 +59,12 @@ class V40MigrationRecoveryTest {
     @Test
     void legacyPackageBackfillCanResumeAfterPackageCommitAndReplaySafely() throws IOException {
         JdbcTemplate jdbc = jdbc();
+        // Drop referencing tables before their parent tables. The migrated
+        // schema has a real FK from order_fulfillment_item to the reservation.
         jdbc.execute("DROP TABLE IF EXISTS logistics_package_item");
-        jdbc.execute("DROP TABLE IF EXISTS sales_order_item_reservation");
-        jdbc.execute("DROP TABLE IF EXISTS order_fulfillment_item");
         jdbc.execute("DROP TABLE IF EXISTS logistics_package");
+        jdbc.execute("DROP TABLE IF EXISTS order_fulfillment_item");
+        jdbc.execute("DROP TABLE IF EXISTS sales_order_item_reservation");
         jdbc.execute("DROP TABLE IF EXISTS order_fulfillment");
 
         jdbc.execute("""
