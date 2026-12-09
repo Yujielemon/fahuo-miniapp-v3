@@ -321,6 +321,7 @@ public class AdminFulfillmentService {
             event(merchantId,locked,actor,"PACKAGE_CANCEL","取消草稿包裹 "+parcel.packageNo()+"，释放商品数量分配");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_CANCEL",
                     "LOGISTICS_PACKAGE",packageId,"取消草稿包裹 "+parcel.packageNo(),null,null);
+            completeTaskIfAllPackagesPacked(merchantId,locked,actor);
             return packageWorkspace(merchantId,fulfillmentId);
         });
     }
