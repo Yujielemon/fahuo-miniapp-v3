@@ -68,10 +68,12 @@ public class AdminRefundRestockService {
                 """,(r,n)->new MultiTask(r.getLong(1),r.getLong(2),r.getString(3)),m,o.id());
             if(fulfillmentTasks.stream().anyMatch(t->!Set.of("WAITING","PICKING","PACKED").contains(t.status())))
                 bad("RESTOCK_MULTI_FULFILLMENT","多仓任务已进入发货阶段，不能按未发货流程恢复库存");
-            if(!jdbc.query("""
-                SELECT id FROM logistics_package WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED' FOR UPDATE
-                """,(r,n)->r.getLong(1),m,o.id()).isEmpty())
-                bad("RESTOCK_MULTI_PACKAGE","订单已有未取消物流包裹，须通过包裹级售后流程处理");
+            List<PackageState> packages=jdbc.query("""
+                SELECT id,status FROM logistics_package
+                WHERE merchant_id=? AND order_id=? ORDER BY fulfillment_id,id FOR UPDATE
+                """,(r,n)->new PackageState(r.getLong(1),r.getString(2)),m,o.id());
+            if(packages.stream().anyMatch(p->!Set.of("DRAFT","PACKED","CANCELLED").contains(p.status())))
+                bad("RESTOCK_MULTI_PACKAGE","订单包裹已进入发货或签收阶段，不能按未发货流程恢复库存");
         }
         if(!OrderReservationIntegrity.matches(jdbc,m,o.id(),"DEDUCTED"))
             bad("RESTOCK_ITEMS","订单商品与原仓扣减明细不一致");
@@ -118,6 +120,24 @@ public class AdminRefundRestockService {
         return quantities;
     }
     private void cancelMultiFulfillmentTasks(long m,long orderId,long actor,long restockId){
+        var packages=jdbc.query("""
+            SELECT id,fulfillment_id,warehouse_id,status,package_no FROM logistics_package
+            WHERE merchant_id=? AND order_id=? AND status IN ('DRAFT','PACKED')
+            ORDER BY fulfillment_id,id FOR UPDATE
+            """,(r,n)->new RefundPackage(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5)),m,orderId);
+        for(RefundPackage parcel:packages){
+            if(jdbc.update("""
+                UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3)
+                WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status=?
+                """,actor,m,parcel.fulfillmentId(),parcel.id(),parcel.status())!=1)
+                throw new IllegalStateException("退款审批时包裹状态发生变化");
+            jdbc.update("""
+                INSERT INTO order_fulfillment_event
+                    (merchant_id,fulfillment_id,order_id,warehouse_id,operator_id,actor_type,action,note)
+                VALUES(?,?,?,?,?,'STAFF','PACKAGE_CANCEL',?)
+                """,m,parcel.fulfillmentId(),orderId,parcel.warehouseId(),actor,
+                    "全额退款库存恢复单 #"+restockId+" 审批通过，取消未发货包裹 "+parcel.packageNo());
+        }
         var tasks=jdbc.query("""
             SELECT id,warehouse_id,status FROM order_fulfillment
             WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
@@ -153,6 +173,8 @@ public class AdminRefundRestockService {
     private record Deduction(long warehouse,long sku,long onHand,long reserved){}
     private record Task(long id,String status){}
     private record MultiTask(long id,long warehouseId,String status){}
+    private record PackageState(long id,String status){}
+    private record RefundPackage(long id,long fulfillmentId,long warehouseId,String status,String packageNo){}
     private record Item(long id,long sku,long qty){}
     private record Reservation(long itemId,long sku,long warehouse,long qty,String status){}
     public record Command(String orderNo,String requestKey,String reason,Boolean physicalChecked){}
