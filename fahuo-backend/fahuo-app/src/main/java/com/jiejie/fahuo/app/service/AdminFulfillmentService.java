@@ -52,7 +52,7 @@ public class AdminFulfillmentService {
                 ||(orderNo!=null&&orderNo.length()>32)||(warehouseId!=null&&warehouseId<=0))
             bad("FULFILLMENT_QUERY_INVALID","筛选参数无效");
         if(state==null||state.isBlank())state="WAITING";
-        if(!Set.of("WAITING","PICKING","PACKED","ALL").contains(state))
+        if(!Set.of("WAITING","PICKING","PACKED","CANCELLED","ALL").contains(state))
             bad("FULFILLMENT_QUERY_INVALID","履约任务状态无效");
         StringBuilder where=new StringBuilder(" WHERE f.merchant_id=? AND o.fulfillment_mode='MULTI'");
         List<Object> args=new ArrayList<>();args.add(merchantId);
