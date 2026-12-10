@@ -307,8 +307,9 @@ async function shipPackage(parcel?:PackageRow){
       base+'/'+task.fulfillmentId+'/packages/'+target.packageId+'/ship')
     if(data.code!=='SUCCESS')throw new Error(data.message)
     ElMessage.success('包裹已确认发货')
-    await refreshWaybillData()
     await refreshCurrent(task.fulfillmentId)
+    activeParcel.value=workspace.value?.packages.find(x=>x.packageId===target.packageId)??target
+    await refreshWaybillData()
   }catch(e){ElMessage.error(getErrorMessage(e))}
   finally{waybillBusy.value=false}
 }
