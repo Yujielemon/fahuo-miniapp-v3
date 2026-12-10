@@ -337,6 +337,19 @@ async function reprintPackageWaybill(row:Waybill){
   }catch(e){ElMessage.error(getErrorMessage(e))}
   finally{waybillBusy.value=false}
 }
+async function syncPackageTracking(row:Waybill){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||waybillBusy.value)return
+  waybillBusy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/track/sync')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success(data.data.syncStatus==='SUCCESS'?'物流轨迹已更新':'物流轨迹查询未成功，请查看异常信息')
+    await refreshWaybillData()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
 async function retryPackageTracking(row:Waybill){
   const task=detail.value?.task,parcel=activeParcel.value
   if(!task||!parcel||waybillBusy.value)return
@@ -551,6 +564,7 @@ onMounted(async()=>{
           <el-table-column prop="printStatus" label="打印状态" width="90"/>
           <el-table-column prop="subscriptionStatus" label="订阅任务" width="105"/>
           <el-table-column prop="syncStatus" label="轨迹同步" width="95"/>
+          <el-table-column prop="providerErrorMessage" label="异常信息" min-width="180" show-overflow-tooltip/>
           <el-table-column label="面单" width="80">
             <template #default="{row}"><a v-if="row.labelUrl" :href="row.labelUrl" target="_blank" rel="noopener">打开面单</a><span v-else>—</span></template>
           </el-table-column>
@@ -563,6 +577,7 @@ onMounted(async()=>{
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus==='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="warning" @click="openWaybillResolution(row,'CANCEL')">核对取消结果</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&row.printStatus!=='UNKNOWN'&&!(['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus==='PENDING')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&['SHIPPED','SIGNED'].includes(activeParcel.status)&&auth.hasPermission('LOGISTICS_SYNC')" link type="primary" @click="syncPackageTracking(row)">查询物流轨迹</el-button>
               <el-button v-if="row.status==='ACTIVE'&&['SHIPPED','SIGNED'].includes(activeParcel.status)&&row.subscriptionStatus==='DEAD'&&row.syncStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
             </template>
           </el-table-column>
