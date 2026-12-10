@@ -143,7 +143,7 @@ public class PackageWaybillService {
                 if(command.carrierCode()!=null&&!command.carrierCode().isBlank()&&!command.carrierCode().equals(carrier))
                     bad("PACKAGE_ACTIVE_CARRIER_MISMATCH","包裹已有其他快递公司的有效面单，请先取消原面单");
                 return new Prepared(0,fulfillmentId,packageId,order.id(),order.orderNo(),task.warehouseId(),
-                        order.recipientName(),order.recipientPhone(),order.addressSnapshot(),sender,policy,Map.of(),"",active);
+                        order.recipientName(),order.recipientPhone(),order.addressSnapshot(),sender,policy,Map.of(),"","AUTO",active);
             }
             Long pending=jdbc.query("""
                     SELECT id FROM logistics_package_label_order
@@ -164,11 +164,13 @@ public class PackageWaybillService {
             Kuaidi100AccountService.SenderProfile sender=accounts.sender(merchantId,task.warehouseId());
             if(sender==null)bad("KUAIDI100_SENDER_NOT_CONFIGURED","请先配置该仓库寄件人资料");
 
+            String attemptKey=command.requestKey()+"-"+policy.carrierCode();
             String providerOrderNo=providerOrderNo(merchantId,packageId,policy.carrierCode(),command.requestKey());
             Long duplicate=jdbc.query("""
                     SELECT id FROM logistics_package_label_order
-                    WHERE merchant_id=? AND (request_key=? OR provider_order_no=?)
-                    """,r->r.next()?r.getLong(1):null,merchantId,command.requestKey(),providerOrderNo);
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                      AND (request_key=? OR provider_order_no=?)
+                    """,r->r.next()?r.getLong(1):null,merchantId,fulfillmentId,packageId,attemptKey,providerOrderNo);
             if(duplicate!=null) {
                 String[] old=jdbc.query("""
                         SELECT status,package_id FROM logistics_package_label_order WHERE merchant_id=? AND id=?
@@ -183,6 +185,7 @@ public class PackageWaybillService {
             snapshot.put("fulfillmentId",fulfillmentId);
             snapshot.put("packageId",packageId);
             snapshot.put("carrierCode",policy.carrierCode());
+            snapshot.put("selectionMode",command.carrierCode()==null||command.carrierCode().isBlank()?"AUTO":"MANUAL");
             snapshot.put("payType",policy.payType());
             snapshot.put("expType",policy.expType());
             snapshot.put("printType",policy.printType());
@@ -193,14 +196,15 @@ public class PackageWaybillService {
                     (merchant_id,fulfillment_id,package_id,request_key,provider_order_no,carrier_code,account_id,
                      status,request_snapshot,created_by)
                     VALUES(?,?,?,?,?,?,?,'PENDING',CAST(? AS JSON),?)
-                    """,merchantId,fulfillmentId,packageId,command.requestKey(),providerOrderNo,
+                    """,merchantId,fulfillmentId,packageId,attemptKey,providerOrderNo,
                     policy.carrierCode(),policy.accountId(),writeJson(snapshot),actor);
             long labelOrderId=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_SUBMIT","LOGISTICS_PACKAGE",packageId,
                     "提交包裹级快递100电子面单："+policy.carrierCode(),null,null);
             return new Prepared(labelOrderId,fulfillmentId,packageId,order.id(),order.orderNo(),
                     task.warehouseId(),order.recipientName(),order.recipientPhone(),order.addressSnapshot(),
-                    sender,policy,credentials,providerOrderNo,null);
+                    sender,policy,credentials,providerOrderNo,
+                    command.carrierCode()==null||command.carrierCode().isBlank()?"AUTO":"MANUAL",null);
         });
     }
 
@@ -313,9 +317,9 @@ public class PackageWaybillService {
                     response.providerCode(),response.providerMessage(),responseJson,merchantId,p.labelOrderId());
             if(changed!=1)throw new IllegalStateException("包裹电子面单申请状态已变化，拒绝覆盖");
             jdbc.update("""
-                    UPDATE logistics_package SET carrier_code=?,account_id=?,selection_mode='MANUAL'
+                    UPDATE logistics_package SET carrier_code=?,account_id=?,selection_mode=?
                     WHERE merchant_id=? AND fulfillment_id=? AND id=?
-                    """,p.policy().carrierCode(),p.policy().accountId(),merchantId,p.fulfillmentId(),p.packageId());
+                    """,p.policy().carrierCode(),p.policy().accountId(),p.selectionMode(),merchantId,p.fulfillmentId(),p.packageId());
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_SUCCESS","LOGISTICS_PACKAGE_WAYBILL",id,
                     "包裹级快递100面单申请成功："+p.policy().carrierCode(),null,null);
             return id;
@@ -526,7 +530,7 @@ public class PackageWaybillService {
         Prepared prepared=new Prepared(labelOrderId,fulfillmentId,packageId,locator.orderId(),locator.orderNo(),locator.warehouseId(),"","",null,
                 new Kuaidi100AccountService.SenderProfile(locator.warehouseId(),"","","","","","","",null),
                 new Kuaidi100AccountService.ResolvedPolicy(0,c.carrierCode(),c.accountId(),1,null,null,"NON",null,null,null,null,"服装",null,Map.of(),"reconcile"),
-                Map.of(),c.providerOrderNo(),null);
+                Map.of(),c.providerOrderNo(),"MANUAL",null);
         return persistReconciled(merchantId,actor,prepared,response);
     }
 
@@ -829,8 +833,9 @@ public class PackageWaybillService {
             String recipientName,String recipientPhone,String addressSnapshot) {}
     private record Prepared(long labelOrderId,long fulfillmentId,long packageId,long orderId,String orderNo,long warehouseId,
             String recipientName,String recipientPhone,String addressSnapshot,Kuaidi100AccountService.SenderProfile sender,
-            Kuaidi100AccountService.ResolvedPolicy policy,Map<String,String> credentials,String providerOrderNo,Long existingWaybillId) {
-        static Prepared existing(long id){return new Prepared(0,0,0,0,"",0,"","",null,null,null,Map.of(),"",id);}
+            Kuaidi100AccountService.ResolvedPolicy policy,Map<String,String> credentials,String providerOrderNo,
+            String selectionMode,Long existingWaybillId) {
+        static Prepared existing(long id){return new Prepared(0,0,0,0,"",0,"","",null,null,null,Map.of(),"","AUTO",id);}
     }
     private record CancelContext(long id,String providerOrderNo,long accountId,String taskId,String carrierOrderNo,
             String carrierCode,String trackingNo,String status,String cancelStatus,String printStatus,String labelStatus,String expType) {}
