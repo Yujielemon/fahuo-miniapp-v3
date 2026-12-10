@@ -50,12 +50,25 @@ class V40ParentRowLockScopeTest {
 
         jdbc.execute("DROP TABLE IF EXISTS inventory");
         jdbc.execute("DROP TABLE IF EXISTS warehouse");
+        jdbc.execute("DROP TABLE IF EXISTS merchant_shipping_config");
         jdbc.execute("DROP TABLE IF EXISTS sys_merchant");
         jdbc.execute("""
                 CREATE TABLE sys_merchant (
                     id BIGINT UNSIGNED NOT NULL,
                     status TINYINT NOT NULL DEFAULT 1,
                     PRIMARY KEY(id)
+                ) ENGINE=InnoDB
+                """);
+        jdbc.execute("""
+                CREATE TABLE merchant_shipping_config (
+                    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                    merchant_id BIGINT UNSIGNED NOT NULL,
+                    flat_shipping_fee DECIMAL(12,2) NOT NULL DEFAULT 0,
+                    status TINYINT NOT NULL DEFAULT 1,
+                    PRIMARY KEY(id),
+                    UNIQUE KEY uk_parent_scope_shipping_merchant(merchant_id),
+                    CONSTRAINT fk_parent_scope_shipping_merchant
+                        FOREIGN KEY(merchant_id) REFERENCES sys_merchant(id)
                 ) ENGINE=InnoDB
                 """);
         jdbc.execute("""
@@ -87,6 +100,7 @@ class V40ParentRowLockScopeTest {
                 ) ENGINE=InnoDB
                 """);
         jdbc.update("INSERT INTO sys_merchant(id,status) VALUES(1,1)");
+        jdbc.update("INSERT INTO merchant_shipping_config(merchant_id,flat_shipping_fee,status) VALUES(1,8.00,1)");
         jdbc.update("""
                 INSERT INTO warehouse(id,merchant_id,status,is_default)
                 VALUES(10,1,1,1),(11,1,1,0),(12,1,1,0)
@@ -110,6 +124,7 @@ class V40ParentRowLockScopeTest {
         try {
             Future<Integer> first = pool.submit(() -> tx.execute(status -> {
                 lockMerchantShared();
+                lockShippingConfigShared();
                 lockWarehouseShared(10);
                 lockInventory(10, 100);
                 firstLocked.countDown();
@@ -125,6 +140,7 @@ class V40ParentRowLockScopeTest {
             Future<Integer> second = pool.submit(() -> tx.execute(status -> {
                 lockMerchantShared();
                 secondAtWarehouse.countDown();
+                lockShippingConfigShared();
                 lockWarehouseShared(10);
                 lockInventory(10, 101);
                 return jdbc.update("""
@@ -282,6 +298,12 @@ class V40ParentRowLockScopeTest {
 
     private void lockMerchantShared() {
         jdbc.queryForObject("SELECT id FROM sys_merchant WHERE id=1 FOR SHARE", Long.class);
+    }
+
+    private void lockShippingConfigShared() {
+        jdbc.queryForObject("""
+                SELECT id FROM merchant_shipping_config WHERE merchant_id=1 FOR SHARE
+                """, Long.class);
     }
 
     private void lockWarehouseShared(long warehouseId) {
