@@ -89,7 +89,8 @@ public class PackageWaybillController {
     @PostMapping("/waybills/{waybillId}/subscription-retry")
     @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_SYNC')")
     public ApiResponse<PackageKuaidi100SubscriptionWorker.JobView> retrySubscription(
-            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long waybillId) {
+            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long fulfillmentId,
+            @PathVariable long packageId,@PathVariable long waybillId) {
         service.get(p.merchantId(),fulfillmentId,packageId,waybillId);
         return ApiResponse.success(subscriptions.retry(p.merchantId(),p.staffId(),waybillId));
     }
