@@ -282,7 +282,7 @@ public class AdminShippingService {
         if(o==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return o;
     }
     private void activeWarehouse(long m,long wh){
-        var row=WarehouseStockLocks.warehouse(jdbc,m,wh);
+        var row=WarehouseStockLocks.warehouseShared(jdbc,m,wh);
         Integer status=row==null?null:row.status();
         if(!Objects.equals(status,1))bad("SHIPPING_WAREHOUSE_DISABLED","原订单仓库不可用");
     }
