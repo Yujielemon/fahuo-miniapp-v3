@@ -316,9 +316,29 @@ public class AdminLogisticsService {
                 LIMIT 1 FOR UPDATE
                 """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
             if(waybillId==null){
-                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                Long packageWaybillId=jdbc.query("""
+                    SELECT w.id FROM logistics_package_waybill w
+                    JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                      AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                    WHERE w.merchant_id=? AND w.carrier_code IN (?,?) AND w.tracking_no=?
+                      AND w.status='ACTIVE' AND p.status='SHIPPED'
+                    LIMIT 1 FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+                if(packageWaybillId==null){
+                    jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                        merchantId,eventHash);
+                    return false;
+                }
+                // Package tracking callback wins over any in-flight manual query.
+                String callbackKey=UUID.randomUUID().toString();
+                jdbc.update("""
+                    UPDATE logistics_package_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',
+                    track_json=?,track_at=NOW(3),provider_error_code=NULL,provider_error_message=NULL
+                    WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                    """,callbackKey,trackJson,merchantId,packageWaybillId);
+                jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                     merchantId,eventHash);
-                return false;
+                return true;
             }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
             String callbackKey=UUID.randomUUID().toString();
