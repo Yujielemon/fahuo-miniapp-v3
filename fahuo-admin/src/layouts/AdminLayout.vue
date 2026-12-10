@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -22,7 +22,7 @@ const roleLabel = computed(
   () => auth.user?.roles?.join('、') || '暂未分配角色'
 )
 
-const menuGroups = computed(() => [
+type MenuItem = { label: string; path?: string; icon?: Component; disabled?: boolean; hint?: string }\ntype MenuGroup = { key: string; label: string; icon: Component; items: MenuItem[] }\n\nconst menuGroups = computed<MenuGroup[]>(() => [
   {
     key: 'workspace',
     label: '工作台',
@@ -96,7 +96,7 @@ function scheduleClose(): void {
 function toggleMenu(key: string): void {
   openGroup.value = openGroup.value === key ? null : key
 }
-function groupIsActive(group: (typeof menuGroups.value)[number]): boolean {
+function groupIsActive(group: MenuGroup): boolean {
   return group.items.some((item: { path?: string }) => item.path === route.path)
 }
 async function navigate(path?: string): Promise<void> {
