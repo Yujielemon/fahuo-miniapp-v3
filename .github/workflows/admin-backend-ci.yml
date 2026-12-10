@@ -292,7 +292,11 @@ jobs:
         run: npm ci
       - name: Build admin
         working-directory: fahuo-admin
-        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=1024
+        run: |
+          node -e "const limit=require('node:v8').getHeapStatistics().heap_size_limit; console.log('Node V8 heap limit:', Math.round(limit/1024/1024), 'MiB'); if (limit < 900*1024*1024) process.exit(1)"
+          npm run build
       - name: Upload admin distribution
         uses: actions/upload-artifact@v4
         with:
