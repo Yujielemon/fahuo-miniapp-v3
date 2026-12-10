@@ -2,9 +2,12 @@ package com.jiejie.fahuo.app.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
+import com.jiejie.fahuo.app.logistics.Kuaidi100ValueAddedClient;
+import com.jiejie.fahuo.app.service.Kuaidi100ValueAddedService;
 import com.jiejie.fahuo.app.wechat.WechatLogisticsGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -17,11 +20,19 @@ import java.util.UUID;
 public class ConsumerLogisticsService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final Kuaidi100ValueAddedService valueAdded;
     private final ObjectMapper json = new ObjectMapper();
 
     public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager) {
+        this(jdbc, manager, null);
+    }
+
+    @Autowired
+    public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            Kuaidi100ValueAddedService valueAdded) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
+        this.valueAdded = valueAdded;
     }
 
     public SyncResult refresh(ConsumerPrincipal principal, String orderNo,
@@ -137,8 +148,25 @@ public class ConsumerLogisticsService {
                 UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3)
                 WHERE merchant_id=? AND id=? AND sync_key=?
                 """, trackJson, principal.merchantId(), input.waybillId(), key));
+            // V49: best-effort ETA + map nodes on the refresh response. Both
+            // are billed per provider call (map track is 30-minute cached), so
+            // a failure here never fails the refresh itself.
+            Kuaidi100ValueAddedService.EtaView eta = null;
+            List<Kuaidi100ValueAddedClient.MapNode> mapNodes = null;
+            if (valueAdded != null && saved != null && saved == 1) {
+                try {
+                    eta = valueAdded.estimateArrival(principal.merchantId(), input.waybillId());
+                } catch (Exception ignored) {
+                    // ETA is a display hint only; the refreshed tracks stand.
+                }
+                try {
+                    mapNodes = valueAdded.mapTrack(principal.merchantId(), input.waybillId()).nodes();
+                } catch (Exception ignored) {
+                    // Map nodes are a display hint only.
+                }
+            }
             return new SyncResult(saved != null && saved == 1 ? "SUCCESS" : "SUPERSEDED",
-                saved != null && saved == 1 ? tracks.size() : 0);
+                saved != null && saved == 1 ? tracks.size() : 0, eta, mapNodes);
         } catch (Exception exception) {
             tx.execute(status -> jdbc.update("""
                 UPDATE logistics_waybill SET sync_status='FAILED'
@@ -155,5 +183,11 @@ public class ConsumerLogisticsService {
     private record SyncInput(long waybillId, String providerOrderNo, String openid,
                              String carrierCode, String trackingNo, String recipientPhone, boolean useWechat) {}
 
-    public record SyncResult(String syncStatus, int trackCount) {}
+    public record SyncResult(String syncStatus, int trackCount,
+                             Kuaidi100ValueAddedService.EtaView eta,
+                             List<Kuaidi100ValueAddedClient.MapNode> mapNodes) {
+        public SyncResult(String syncStatus, int trackCount) {
+            this(syncStatus, trackCount, null, null);
+        }
+    }
 }

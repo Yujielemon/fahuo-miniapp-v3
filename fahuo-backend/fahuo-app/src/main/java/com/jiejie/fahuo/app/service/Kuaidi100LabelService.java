@@ -7,6 +7,9 @@ import com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient;
 import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -30,6 +33,7 @@ import java.util.Set;
 
 @Service
 public class Kuaidi100LabelService {
+    private static final Logger log = LoggerFactory.getLogger(Kuaidi100LabelService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
@@ -41,6 +45,9 @@ public class Kuaidi100LabelService {
     private final String merchantCode;
     private final String labelCallbackUrl;
     private final String callbackSalt;
+    private final Kuaidi100ValueAddedService valueAdded;
+    private final String autoSelectMode;
+    private final boolean autoApplyEnabled;
 
     public Kuaidi100LabelService(JdbcTemplate jdbc, PlatformTransactionManager manager, AdminOrderService orders,
             Kuaidi100AccountService accounts, Kuaidi100ElectronicWaybillClient client, Kuaidi100CredentialCipher cipher,
@@ -48,9 +55,47 @@ public class Kuaidi100LabelService {
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
             @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String labelCallbackUrl,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt) {
+        this(jdbc, manager, orders, accounts, client, cipher, logs, json, merchantCode,
+                labelCallbackUrl, callbackSalt, null, "PRIORITY", true);
+    }
+
+    @Autowired
+    public Kuaidi100LabelService(JdbcTemplate jdbc, PlatformTransactionManager manager, AdminOrderService orders,
+            Kuaidi100AccountService accounts, Kuaidi100ElectronicWaybillClient client, Kuaidi100CredentialCipher cipher,
+            OperationLogService logs, ObjectMapper json,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
+            @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String labelCallbackUrl,
+            @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt,
+            Kuaidi100ValueAddedService valueAdded,
+            @Value("${fahuo.logistics.kuaidi100.label-auto-select-mode:PRIORITY}") String autoSelectMode,
+            @Value("${fahuo.logistics.kuaidi100.label-auto-apply-enabled:true}") boolean autoApplyEnabled) {
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.accounts=accounts;
         this.client=client;this.cipher=cipher;this.logs=logs;this.json=json==null?new ObjectMapper():json;
         this.merchantCode=merchantCode;this.labelCallbackUrl=trim(labelCallbackUrl);this.callbackSalt=trim(callbackSalt);
+        this.valueAdded=valueAdded;
+        this.autoSelectMode=autoSelectMode==null||autoSelectMode.isBlank()?"PRIORITY":autoSelectMode.trim().toUpperCase(Locale.ROOT);
+        this.autoApplyEnabled=autoApplyEnabled;
+    }
+
+    /**
+     * V49: applies a label automatically after packing. The request key is
+     * "AUTO-" + orderNo, so createLabel's idempotency returns the existing
+     * waybill on a re-pack instead of ordering twice. Any failure (rejection,
+     * UNKNOWN, disabled client) is logged and swallowed: packing must never
+     * fail because of the label, and the FAILED/UNKNOWN label_order row is
+     * already visible on the shipping page for a manual retry / reconcile.
+     * Returns null when nothing was applied.
+     */
+    public LabelView autoApplyLabel(long merchantId, long actor, String orderNo) {
+        if (!autoApplyEnabled) return null;
+        if (orderNo == null || orderNo.isBlank()) return null;
+        try {
+            return createLabel(merchantId, actor, new CreateLabelCommand(
+                    orderNo.trim(), null, "AUTO-" + orderNo.trim(), null, null, null));
+        } catch (RuntimeException ex) {
+            log.warn("Kuaidi100 auto label application failed for order {}: {}", orderNo, ex.getMessage());
+            return null;
+        }
     }
 
     public LabelView createLabel(long merchantId,long actor,CreateLabelCommand command) {
@@ -75,6 +120,13 @@ public class Kuaidi100LabelService {
                 command.carrierCode()==null||command.carrierCode().isBlank()
                         ?"该仓库没有启用可自动选择的快递账号策略"
                         :"该仓库没有配置此快递公司的可用电子面单账号");
+        if("CHEAPEST_REACHABLE".equals(autoSelectMode) && valueAdded!=null
+                && (command.carrierCode()==null||command.carrierCode().isBlank())) {
+            // V49: re-rank auto-select candidates by reachability + price.
+            // Unreachable carriers are dropped; on any ranking failure the
+            // original PRIORITY order is used (rankCheapestReachable logs it).
+            candidates=valueAdded.rankCheapestReachable(merchantId,command.orderNo(),candidates);
+        }
 
         Kuaidi100ElectronicWaybillClient.ProviderRejectedException lastRejected=null;
         for(Kuaidi100AccountService.ResolvedPolicy candidate:candidates) {

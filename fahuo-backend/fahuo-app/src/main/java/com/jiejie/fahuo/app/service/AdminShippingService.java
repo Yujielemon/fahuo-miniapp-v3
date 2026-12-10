@@ -19,12 +19,16 @@ public class AdminShippingService {
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
     private final Kuaidi100LogisticsGateway kuaidi100;
+    private final Kuaidi100SmsService smsService;
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders){
         this(jdbc,manager,orders,null);
     }
-    @Autowired
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;
+        this(jdbc,manager,orders,kuaidi100,null);
+    }
+    @Autowired
+    public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100,Kuaidi100SmsService smsService){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;this.smsService=smsService;
     }
     public Map<String,String> carriers(){
         return jdbc.query("""
@@ -258,6 +262,9 @@ public class AdminShippingService {
                         """,m,activeWaybillId);
                 }
                 event(m,t.id(),actor,"SHIP","商家确认发货");
+                // V49: enqueue the shipped SMS as an outbox job (INSERT IGNORE,
+                // deduped per waybill). Never blocks shipping; the worker sends it.
+                if(smsService!=null)smsService.enqueueShippedSms(m,activeWaybillId);
                 // Stock was deducted at verified payment, never deduct again.
                 return new ShipOutcome(row(m,no),true);
             });

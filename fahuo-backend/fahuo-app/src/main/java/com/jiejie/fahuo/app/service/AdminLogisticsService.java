@@ -17,9 +17,14 @@ public class AdminLogisticsService {
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
     private final OperationLogService logs;
+    private final Kuaidi100SmsService smsService;
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;
+        this(jdbc,manager,orders,logs,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;this.smsService=smsService;
     }
     private static final String WAY="""
         SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
@@ -326,6 +331,12 @@ public class AdminLogisticsService {
                 UPDATE logistics_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',track_json=?,track_at=NOW(3)
                 WHERE merchant_id=? AND id=? AND status='ACTIVE'
                 """,callbackKey,trackJson,merchantId,waybillId);
+            // V49: a signed track (actionType 300003) in the callback is the
+            // clean trigger for the signed SMS. The outbox insert is deduped
+            // per waybill, and manual refreshes do not trigger it.
+            if(smsService!=null&&payload.tracks().stream().anyMatch(t->t.type()==300003)){
+                smsService.enqueueSignedSms(merchantId,waybillId);
+            }
             jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                 merchantId,eventHash);
             return true;

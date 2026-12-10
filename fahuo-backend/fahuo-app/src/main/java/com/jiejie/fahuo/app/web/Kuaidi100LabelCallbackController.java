@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.app.web;
 
+import com.jiejie.fahuo.app.service.Kuaidi100CustomPrintService;
 import com.jiejie.fahuo.app.service.Kuaidi100LabelService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -22,11 +23,13 @@ import java.util.Map;
 public class Kuaidi100LabelCallbackController {
     private static final Logger log=LoggerFactory.getLogger(Kuaidi100LabelCallbackController.class);
     private final Kuaidi100LabelService labels;
+    private final Kuaidi100CustomPrintService customPrint;
     private final String salt;
 
     public Kuaidi100LabelCallbackController(Kuaidi100LabelService labels,
+            Kuaidi100CustomPrintService customPrint,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String salt) {
-        this.labels=labels;this.salt=salt==null?"":salt.trim();
+        this.labels=labels;this.customPrint=customPrint;this.salt=salt==null?"":salt.trim();
     }
 
     @PostMapping(value="/api/v1/logistics/kuaidi100/label/callback",
@@ -47,9 +50,15 @@ public class Kuaidi100LabelCallbackController {
                     .body(Map.of("result",false,"returnCode","401","message","签名验证失败"));
         }
         try {
-            if(!labels.applyLabelCallback(taskId,param,pushType,type))
+            if(!labels.applyLabelCallback(taskId,param,pushType,type)) {
+                // V49: a print callback whose taskId is not a waybill task may
+                // belong to a custom print (packing list) job. Answer it here
+                // instead of 503, or the provider retries it up to 8 times.
+                if(customPrint!=null&&customPrint.applyPrintCallback(taskId,param))
+                    return ResponseEntity.ok(Map.of("result",true,"returnCode","200","message","成功"));
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                         .body(Map.of("result",false,"returnCode","503","message","运单尚未登记，请稍后重试"));
+            }
             return ResponseEntity.ok(Map.of("result",true,"returnCode","200","message","成功"));
         } catch(RuntimeException ex) {
             log.warn("Failed to process Kuaidi100 electronic-label callback",ex);

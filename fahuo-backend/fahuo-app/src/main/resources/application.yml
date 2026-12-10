@@ -100,6 +100,22 @@ fahuo:
       salt: ${KUAIDI100_SALT:}
       query-url: ${KUAIDI100_QUERY_URL:https://poll.kuaidi100.com/poll/query.do}
       poll-url: ${KUAIDI100_POLL_URL:https://poll.kuaidi100.com/poll}
+      label-auto-apply-enabled: ${KUAIDI100_LABEL_AUTO_APPLY_ENABLED:true}
+      label-auto-select-mode: ${KUAIDI100_LABEL_AUTO_SELECT_MODE:PRIORITY}
+      auto-number-url: ${KUAIDI100_AUTO_NUMBER_URL:https://api.kuaidi100.com/stdio/autoNumber}
+      estimate-price-url: ${KUAIDI100_ESTIMATE_PRICE_URL:https://api.kuaidi100.com/stdio/estimatePrice}
+      reachable-url: ${KUAIDI100_REACHABLE_URL:https://api.kuaidi100.com/reachable.do}
+      map-track-url: ${KUAIDI100_MAP_TRACK_URL:https://poll.kuaidi100.com/poll/maptrack.do}
+      intercept-callback-url: ${KUAIDI100_INTERCEPT_CALLBACK_URL:}
+      custom-print-tempid: ${KUAIDI100_CUSTOM_PRINT_TEMPID:}
+      custom-print-type: ${KUAIDI100_CUSTOM_PRINT_TYPE:IMAGE}
+      custom-print-siid: ${KUAIDI100_CUSTOM_PRINT_SIID:}
+      sms-enabled: ${KUAIDI100_SMS_ENABLED:false}
+      sms-userid: ${KUAIDI100_SMS_USERID:}
+      sms-seller: ${KUAIDI100_SMS_SELLER:}
+      sms-template-shipped: ${KUAIDI100_SMS_TEMPLATE_SHIPPED:}
+      sms-template-signed: ${KUAIDI100_SMS_TEMPLATE_SIGNED:}
+      sms-url: ${KUAIDI100_SMS_URL:https://apisms.kuaidi100.com/sms/send.do}
   payment:
     wechat:
       enabled: ${WECHAT_PAY_ENABLED:false}

@@ -10,6 +10,21 @@
    <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}</view>
    <view wx:if="{{shipment}}" class="sync-state">{{syncText}}</view>
   </view>
+  <view wx:if="{{eta}}" class="summary-card">
+   <view class="summary-title">预计送达</view>
+   <view class="meta">预计 {{eta.arrivalTime}} 送达（约 {{eta.deliveryExpendTimeDays}} 天，{{eta.mode==='IN_TRANSIT'?'在途预估':'全程预估'}}）</view>
+  </view>
+  <view wx:if="{{mapNodes.length}}" class="timeline-card">
+   <view class="section-title">地图轨迹节点</view>
+   <view wx:for="{{mapNodes}}" wx:key="key" class="track-row">
+    <view class="track-rail"><view class="dot"></view><view wx:if="{{index!==mapNodes.length-1}}" class="line"></view></view>
+    <view class="track-body">
+     <view class="track-desc">{{item.description}}</view>
+     <view wx:if="{{item.location}}" class="track-time">{{item.location}}</view>
+     <view class="track-time">{{item.displayTime}}</view>
+    </view>
+   </view>
+  </view>
   <view wx:if="{{shipment && shipment.refreshSupported}}" class="refresh-card">
    <view class="hint">物流轨迹查询受服务器限频保护，最短间隔60秒。查询失败时会保留上一次有效轨迹。</view>
    <button class="refresh" loading="{{refreshing}}" disabled="{{refreshing||cooldown>0}}" bindtap="refresh">{{cooldown>0?'请 '+cooldown+' 秒后再查询':'刷新物流轨迹'}}</button>
