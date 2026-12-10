@@ -3,7 +3,8 @@ const {
   logoutWechatSession,
   getConsumerProfile,
   updateConsumerProfile,
-  uploadConsumerAvatar
+  uploadConsumerAvatar,
+  bindConsumerWechatPhone
 }=require('../../api/auth')
 const {getOrderSummary}=require('../../api/order')
 const {storeAuthSession,clearAuthSession,getAccessToken,getRefreshToken}=require('../../utils/request')
@@ -19,13 +20,14 @@ function profileView(value){return {
  customerNo:value.customerNo||'待生成',
  avatarUrl:value.avatarUrl||'',
  phoneMasked:mask(value.phone),
+ phoneBound:!!value.phone,
  createdAtLabel:formatDate(value.createdAt)
 }}
 
 Page({
  data:{
   loading:false,busy:false,loggedIn:false,profile:null,error:'',summaryError:'',
-  profileSaving:false,avatarUploading:false,nicknameDraft:'',
+  profileSaving:false,avatarUploading:false,phoneBinding:false,profileSetupVisible:false,nicknameDraft:'',
   counts:summary(null),versionInfo
  },
  onShow(){this._hidden=false;return this.loadProfile()},
@@ -34,7 +36,7 @@ Page({
  onPullDownRefresh(){this.loadProfile().finally(()=>wx.stopPullDownRefresh())},
  applyProfile(value){
   const view=profileView(value||{})
-  this.setData({loggedIn:true,profile:view,nicknameDraft:view.displayName})
+  const dismissed=!!wx.getStorageSync('consumerProfileSetupDismissed:'+view.customerNo)\n  const incomplete=!view.avatarUrl||view.displayName==='微信用户'||!view.phoneBound\n  this.setData({loggedIn:true,profile:view,nicknameDraft:view.displayName,profileSetupVisible:incomplete&&!dismissed})
  },
  async loadProfile(){
   if(this.data.busy)return
@@ -99,7 +101,7 @@ Page({
  async doLogout(){
   if(this.data.busy)return
   this._seq=(this._seq||0)+1;const refresh=getRefreshToken(),access=getAccessToken();clearAuthSession()
-  this.setData({busy:true,loggedIn:false,profile:null,nicknameDraft:'',counts:summary(null),error:'',summaryError:''})
+  this.setData({busy:true,loggedIn:false,profile:null,profileSetupVisible:false,nicknameDraft:'',counts:summary(null),error:'',summaryError:''})
   try{if(refresh&&access)await logoutWechatSession(refresh,access)}catch(_){}
   finally{this.setData({busy:false});wx.showToast({title:'已退出本机登录',icon:'success'})}
  },
