@@ -2761,6 +2761,11 @@ class Stage0MysqlIntegrationTest {
                 WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
                   AND index_name='uk_package_waybill_active' AND non_unique=0
                 """,Integer.class));
+        assertEquals(3,jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT seq_in_index) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
+                  AND index_name='uk_package_waybill_active' AND non_unique=0
+                """,Integer.class));
         assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(DISTINCT seq_in_index) FROM information_schema.statistics
                 WHERE table_schema=DATABASE() AND table_name='logistics_package_label_order'
