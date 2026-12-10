@@ -268,7 +268,10 @@ async function cancelPackageWaybill(row:Waybill){
     if(data.code!=='SUCCESS')throw new Error(data.message)
     ElMessage.success('取消请求已处理')
     await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
+  }catch(e){
+    await refreshWaybillData()
+    ElMessage.error(getErrorMessage(e))
+  }
   finally{waybillBusy.value=false}
 }
 async function confirmPackagePrint(row:Waybill,provider:boolean){
@@ -449,8 +452,8 @@ onMounted(async()=>{
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="primary" @click="openPackageEditor(row)">编辑</el-button>
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="success" :loading="busy" @click="packPackage(row)">完成打包</el-button>
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="danger" :loading="busy" @click="cancelPackage(row)">取消草稿</el-button>
-              <el-button v-if="['PACKED','SHIPPED'].includes(row.status)&&auth.hasPermission('LOGISTICS_READ')" link type="primary" @click="openWaybillManager(row)">面单 / 物流</el-button>
-              <el-button v-if="row.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="success" @click="shipPackage(row)">确认发货</el-button>
+              <el-button v-if="['PACKED','SHIPPED'].includes(row.status)&&auth.hasPermission('SHIPPING_READ')" link type="primary" @click="openWaybillManager(row)">面单 / 物流</el-button>
+              <el-button v-if="row.status==='PACKED'&&auth.hasPermission('SHIPPING_READ')&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="success" @click="shipPackage(row)">确认发货</el-button>
             </template>
           </el-table-column>
         </el-table>
