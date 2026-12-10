@@ -64,6 +64,8 @@ public class PackageKuaidi100SubscriptionWorker {
             } else {
                 throw BusinessException.conflict("PACKAGE_SUBSCRIPTION_STATE","当前订阅任务状态不允许重试");
             }
+            jdbc.update("UPDATE logistics_package_waybill SET sync_status='PENDING' WHERE merchant_id=? AND id=? AND status='ACTIVE'",
+                    merchantId,waybillId);
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_TRACK_SUBSCRIPTION_RETRY",
                     "LOGISTICS_PACKAGE_WAYBILL",waybillId,"人工重新排队包裹物流轨迹订阅",null,null);
             return jdbc.query("""
@@ -132,10 +134,21 @@ public class PackageKuaidi100SubscriptionWorker {
     }
 
     private void finish(long id,String state,String error) {
-        tx.executeWithoutResult(status->jdbc.update("""
-                UPDATE logistics_package_provider_job SET status=?,last_error=?,updated_at=NOW(3)
-                WHERE id=? AND status='PROCESSING'
-                """,state,error,id));
+        tx.executeWithoutResult(status->{
+            jdbc.update("""
+                    UPDATE logistics_package_provider_job SET status=?,last_error=?,updated_at=NOW(3)
+                    WHERE id=? AND status='PROCESSING'
+                    """,state,error,id);
+            if("DEAD".equals(state)||"SUCCEEDED".equals(state)) {
+                jdbc.update("""
+                        UPDATE logistics_package_waybill w
+                        JOIN logistics_package_provider_job j ON j.merchant_id=w.merchant_id
+                          AND j.package_waybill_id=w.id
+                        SET w.sync_status=CASE WHEN ?='DEAD' THEN 'FAILED' ELSE 'PENDING' END
+                        WHERE j.id=? AND w.status='ACTIVE'
+                        """,state,id);
+            }
+        });
     }
 
     private static String sanitize(String value) {
