@@ -45,7 +45,15 @@ function updateConsumerProfile(displayName) {
   })
 }
 
-function bindConsumerWechatPhone(code) {\n  return request({\n    url: '/consumer/me/phone',\n    method: 'POST',\n    data: { code }\n  })\n}\n\nfunction uploadConsumerAvatar(filePath) {
+function bindConsumerWechatPhone(code) {
+  return request({
+    url: '/consumer/me/phone',
+    method: 'POST',
+    data: { code }
+  })
+}
+
+function uploadConsumerAvatar(filePath) {
   return uploadFile({
     url: '/consumer/me/avatar',
     filePath,
@@ -59,5 +67,6 @@ module.exports = {
   logoutWechatSession,
   getConsumerProfile,
   updateConsumerProfile,
-  uploadConsumerAvatar
+  uploadConsumerAvatar,
+  bindConsumerWechatPhone
 }
