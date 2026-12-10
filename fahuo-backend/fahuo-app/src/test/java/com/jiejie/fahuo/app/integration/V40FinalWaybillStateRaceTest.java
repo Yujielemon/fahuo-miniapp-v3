@@ -552,7 +552,7 @@ class V40FinalWaybillStateRaceTest {
     }
 
     @Test
-    void successfulButUnlinkedLabelBlocksCancelledTaskReopenAndCancellationRetry() {
+    void successfulButUnlinkedLabelBlocksCancelledTaskReopenAndCancellationRetry() throws Exception {
         Fixture f = fixture("orphan-label-reopen");
         OrderData order = paidPackedOrder(f);
         Kuaidi100LabelService.LabelView waybill = createLabel(f, order);
@@ -579,7 +579,7 @@ class V40FinalWaybillStateRaceTest {
     }
 
     @Test
-    void successfulButUnlinkedLabelBlocksRefundRestockForCancelledTask() {
+    void successfulButUnlinkedLabelBlocksRefundRestockForCancelledTask() throws Exception {
         Fixture f = fixture("orphan-label-restock");
         OrderData order = paidPackedOrder(f);
         Kuaidi100LabelService.LabelView waybill = createLabel(f, order);
