@@ -748,7 +748,8 @@ public class PackageWaybillService {
             if(!"PACKED".equals(parcel.status())||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
                 bad("PACKAGE_SHIP_STATE","只有尚未发货的已打包包裹可以确认发货");
             if(shipment==null||!"ACTIVE".equals(shipment.status())||!"SUCCESS".equals(shipment.labelStatus())
-                    ||!"SUCCESS".equals(shipment.labelOrderStatus())||"PENDING".equals(shipment.cancelStatus())||"UNKNOWN".equals(shipment.cancelStatus()))
+                    ||!"SUCCESS".equals(shipment.labelOrderStatus())||"SUCCESS".equals(shipment.cancelStatus())
+                    ||"PENDING".equals(shipment.cancelStatus())||"UNKNOWN".equals(shipment.cancelStatus()))
                 bad("PACKAGE_SHIP_WAYBILL_NOT_READY","包裹没有可用的有效面单，或面单取消结果未知");
             if(!"SUCCESS".equals(shipment.printStatus()))
                 bad("PACKAGE_SHIP_PRINT_NOT_READY","面单尚未确认打印成功，禁止确认发货");
