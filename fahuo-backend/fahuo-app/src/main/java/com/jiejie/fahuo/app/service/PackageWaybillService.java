@@ -964,7 +964,7 @@ public class PackageWaybillService {
                     "核对结论无效；必须填写至少6位外部凭证编号和8至255字核实说明");
     }
     private static String resolutionDescription(String subject,String decision,String evidenceReference,String note) {
-        String value="人工核实"+subject+"："+decision+"；外部凭证："+evidenceReference.trim()+"；说明："+sanitize(note);
+        String value="人工核实"+subject+"："+decision+"；外部凭证："+sanitize(evidenceReference)+"；说明："+sanitize(note);
         return value.length()>255?value.substring(0,255):value;
     }
     static boolean printStateBlocksCancellation(String printType,String printStatus) {
