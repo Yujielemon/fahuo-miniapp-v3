@@ -2512,6 +2512,11 @@ class Stage0MysqlIntegrationTest {
                                 labelRaceOrder.orderNo(),"shunfeng","label-race-request-0001",null,null,null))));
                 assertTrue(labelOrderEntered.await(5,java.util.concurrent.TimeUnit.SECONDS));
             }
+            assertEquals("PENDING",jdbc.queryForObject("""
+                    SELECT lo.status FROM logistics_label_order lo
+                    JOIN shipping_task t ON t.merchant_id=lo.merchant_id AND t.id=lo.task_id
+                    WHERE lo.merchant_id=? AND t.order_id=? ORDER BY lo.id DESC LIMIT 1
+                    """,String.class,merchantId,labelRaceOrder.orderId()));
 
             assertThrows(BusinessException.class,()->shipping.cancel(
                     merchantId,labelRaceOrder.orderNo(),actor,"电子面单申请处理中"));
@@ -2525,6 +2530,9 @@ class Stage0MysqlIntegrationTest {
             var cancelFuture=labelPool.submit(()->labelService.cancel(
                     merchantId,actor,createdLabel.id(),"并发取消验收"));
             assertTrue(labelCancelEntered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("PENDING",jdbc.queryForObject(
+                    "SELECT cancel_status FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                    String.class,merchantId,createdLabel.id()));
             assertThrows(BusinessException.class,()->shipping.ship(merchantId,labelRaceOrder.orderNo(),actor,
                     new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SFTEST00000001")));
             assertThrows(BusinessException.class,()->shipping.cancel(
