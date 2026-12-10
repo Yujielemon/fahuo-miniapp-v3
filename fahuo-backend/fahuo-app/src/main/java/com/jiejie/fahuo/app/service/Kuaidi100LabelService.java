@@ -255,7 +255,7 @@ public class Kuaidi100LabelService {
         try {
             LabelView persisted=tx.execute(status -> {
                 // The provider call ran outside the database transaction. Re-enter the
-                // canonical order -> task -> label-order lock chain before persisting it.
+                // canonical order -> task -> waybill -> label-order lock chain before persisting it.
                 OrderContext order=SalesOrderLock.byNumber(jdbc,merchantId,prepared.orderNo(),
                         "id,order_no,warehouse_id,order_status,payment_status,fulfillment_status,recipient_name_snapshot,recipient_phone_snapshot,CAST(address_snapshot AS CHAR)",
                         r->r.next()?new OrderContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
