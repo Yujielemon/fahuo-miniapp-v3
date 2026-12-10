@@ -216,8 +216,8 @@ public class ConsumerOrderService {
             return loadOrder(principal,prior.id());
         }
 
-        // Acquire every candidate warehouse in numeric order before any product/inventory lock.
-        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId());
+        // Read the stable candidate warehouse set under the merchant shared fence; inventory rows are locked later in deterministic order.
+        var candidateWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId());
         lockCart(principal);
         List<CartLine> lines = findSelectedCartLines(principal, true);
         if (lines.isEmpty()) {
@@ -251,7 +251,7 @@ public class ConsumerOrderService {
         String actualFingerprint=fingerprint(principal,lines,quoteByScope,address,shippingFee);
         if(expectedFingerprint!=null&&!actualFingerprint.equals(expectedFingerprint))
             throw BusinessException.conflict("ORDER_CONFIRMATION_CHANGED","商品、价格、运费或收货地址已变化，请重新确认");
-        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, lockedWarehouses);
+        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, candidateWarehouses);
         if (!canAllocate(stock) || stock.allocations().isEmpty()) {
             throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
                     stock.multiWarehouseStockAvailable()
@@ -637,7 +637,7 @@ public class ConsumerOrderService {
     }
 
     private StockSnapshot stockSnapshot(
-            long merchantId, List<CartLine> lines, List<WarehouseStockLocks.Warehouse> lockedWarehouses) {
+            long merchantId, List<CartLine> lines, List<WarehouseStockLocks.Warehouse> candidateWarehouses) {
         Map<Long, Long> required = aggregateQuantity(lines);
         if (required.isEmpty()) {
             return new StockSnapshot(null, null, false, Map.of(), false, List.of());
@@ -659,11 +659,11 @@ public class ConsumerOrderService {
                 """;
 
         List<WarehouseStockRow> rows;
-        if(lockedWarehouses!=null){
+        if(candidateWarehouses!=null){
             // Current point reads in warehouse/SKU order; restore configured priority only
             // after acquiring the locks, so fulfillment policy is unchanged.
             Map<Long,List<WarehouseStockRow>> lockedRows=new HashMap<>();
-            for(var w:lockedWarehouses){
+            for(var w:candidateWarehouses){
                 List<WarehouseStockRow> current=new ArrayList<>();
                 for(long sku:skuIds){
                     WarehouseStockRow row=WarehouseStockLocks.stock(jdbc,merchantId,w.id(),sku,
@@ -673,7 +673,7 @@ public class ConsumerOrderService {
                 }
                 lockedRows.put(w.id(),current);
             }
-            rows=lockedWarehouses.stream().sorted(java.util.Comparator
+            rows=candidateWarehouses.stream().sorted(java.util.Comparator
                     .comparing(WarehouseStockLocks.Warehouse::preferred).reversed()
                     .thenComparingInt(WarehouseStockLocks.Warehouse::sortOrder)
                     .thenComparingLong(WarehouseStockLocks.Warehouse::id))
