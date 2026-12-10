@@ -38,7 +38,8 @@ public class PackageKuaidi100SubscriptionWorker {
                     WHERE w.merchant_id=? AND w.id=?
                     """,r->r.next()?new PackageWaybill(r.getString(1),r.getString(2)):null,merchantId,waybillId);
             if(state==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
-            if(!"ACTIVE".equals(state.waybillStatus())||!"SHIPPED".equals(state.packageStatus()))
+            if(!"ACTIVE".equals(state.waybillStatus())
+                    ||!Set.of("SHIPPED","SIGNED").contains(state.packageStatus()))
                 throw BusinessException.badRequest("PACKAGE_SUBSCRIPTION_SCOPE","仅已发货的有效包裹运单支持重试订阅");
             JobView job=jdbc.query("""
                     SELECT id,status,attempt_count,max_attempts FROM logistics_package_provider_job
@@ -85,7 +86,7 @@ public class PackageKuaidi100SubscriptionWorker {
                     FROM logistics_package_provider_job
                     WHERE (status IN ('PENDING','RETRY') AND next_attempt_at<=NOW(3))
                        OR (status='PROCESSING' AND updated_at<=DATE_SUB(NOW(3),INTERVAL 5 MINUTE))
-                    ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED
+                    ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED
                     """,(r,n)->new Job(r.getLong(1),r.getLong(2),r.getLong(3),r.getInt(4)+1,r.getInt(5)));
             // PROCESSING is a five-minute lease. Reclaim stale rows left behind by a crashed runner.
             for(Job job:due)jdbc.update("""
@@ -107,7 +108,7 @@ public class PackageKuaidi100SubscriptionWorker {
                     JOIN logistics_package p ON p.merchant_id=w.merchant_id AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
                     JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
                     JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
-                    WHERE w.merchant_id=? AND w.id=? AND w.status='ACTIVE' AND p.status='SHIPPED'
+                    WHERE w.merchant_id=? AND w.id=? AND w.status='ACTIVE' AND p.status IN ('SHIPPED','SIGNED')
                     """,r->r.next()?new Subscription(r.getString(1),r.getString(2),r.getString(3)):null,
                     job.merchantId(),job.waybillId());
             if(subscription==null) {
