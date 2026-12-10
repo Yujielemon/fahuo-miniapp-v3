@@ -748,6 +748,10 @@ public class PackageWaybillService {
                 merchantId,fulfillmentId,packageId);
     }
 
+    private Kuaidi100AccountService.SenderProfile senderForExisting() {
+        return new Kuaidi100AccountService.SenderProfile(0,"","","","","","","",null);
+    }
+
     private PackageLocator locate(long merchantId,long fulfillmentId,long packageId) {
         PackageLocator locator=jdbc.query("""
                 SELECT f.order_id,o.order_no,f.warehouse_id
