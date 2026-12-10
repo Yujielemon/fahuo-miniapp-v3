@@ -46,6 +46,12 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Set up Maven 3.9.9
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.9.9
+      - name: Verify Maven installation
+        run: mvn -version
       - name: Build and verify backend
         run: mvn -B -f fahuo-backend/pom.xml clean verify
 
