@@ -45,7 +45,7 @@ function updateConsumerProfile(displayName) {
   })
 }
 
-function uploadConsumerAvatar(filePath) {
+function bindConsumerWechatPhone(code) {\n  return request({\n    url: '/consumer/me/phone',\n    method: 'POST',\n    data: { code }\n  })\n}\n\nfunction uploadConsumerAvatar(filePath) {
   return uploadFile({
     url: '/consumer/me/avatar',
     filePath,
