@@ -41,7 +41,7 @@ public class PackageKuaidi100SubscriptionWorker {
             if(state==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
             if(!"ACTIVE".equals(state.waybillStatus())
                     ||!Set.of("SHIPPED","SIGNED").contains(state.packageStatus()))
-                throw BusinessException.badRequest("PACKAGE_SUBSCRIPTION_SCOPE","仅已发货的有效包裹运单支持重试订阅");
+                throw BusinessException.badRequest("PACKAGE_SUBSCRIPTION_SCOPE","仅已发货或已签收的有效包裹运单支持重试订阅");
             JobView job=jdbc.query("""
                     SELECT id,status,attempt_count,max_attempts FROM logistics_package_provider_job
                     WHERE merchant_id=? AND package_waybill_id=? AND job_type='TRACK_SUBSCRIBE' FOR UPDATE
