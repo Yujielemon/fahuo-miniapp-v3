@@ -103,6 +103,115 @@ public class AdminOrderService {
             return require(m,no);
         });
     }
+    /**
+     * V47: assign an unpaid order to one specific warehouse.
+     * Only PENDING_PAYMENT + UNPAID orders with intact RESERVED reservations may be
+     * reassigned, and only to a warehouse that can fulfil the whole order on its own
+     * (single-warehouse check via WarehouseAllocationPlanner; no cross-warehouse fallback).
+     * Runs in one transaction under the canonical order lock (order -> reservation rows
+     * -> warehouse shared rows -> inventory rows), the same order closeExpiredOrderInternal
+     * uses. Quantities never change, so the existing RESERVED rows are moved in place
+     * (warehouse_id update only); deleting them would risk fulfilment-detail references
+     * and is unnecessary here.
+     */
+    public Summary assignWarehouse(long m,String no,long actor,Long targetWarehouseId){
+        if(targetWarehouseId==null||targetWarehouseId<=0)
+            throw BusinessException.badRequest("ORDER_WAREHOUSE_INVALID","请选择目标仓库");
+        return tx.execute(s->{
+            AssignOrder order=SalesOrderLock.byNumber(jdbc,m,no,
+                    "id,warehouse_id,order_status,payment_status,fulfillment_status",
+                    rs->rs.next()?new AssignOrder(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getString(4),rs.getString(5)):null);
+            if(order==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");
+            if(!"PENDING_PAYMENT".equals(order.orderStatus())||!"UNPAID".equals(order.paymentStatus())
+                    ||!"UNFULFILLED".equals(order.fulfillmentStatus()))
+                throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED","仅未付款订单可以指定发货仓库");
+            if(targetWarehouseId==order.warehouseId())return require(m,no);
+            if(!OrderReservationIntegrity.matches(jdbc,m,order.id(),"RESERVED"))
+                throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED","订单库存预占不完整，无法指定仓库，请先核对预占");
+            List<OrderReservationIntegrity.Aggregate> oldReservations=
+                    OrderReservationIntegrity.reservedAggregates(jdbc,m,order.id());
+            if(oldReservations.isEmpty())
+                throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED","订单没有库存预占，无法指定仓库");
+            Map<Long,Long> demand=new LinkedHashMap<>();
+            for(var item:jdbc.query("""
+                    SELECT sku_id,quantity FROM sales_order_item
+                    WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                    """,(rs,n)->new long[]{rs.getLong(1),rs.getLong(2)},m,order.id()))
+                demand.merge(item[0],item[1],Long::sum);
+            // Shared-lock every warehouse and inventory row this move touches, in
+            // warehouse/SKU order, before reading available stock.
+            Set<Long> warehouseIds=new TreeSet<>();
+            oldReservations.forEach(r->warehouseIds.add(r.warehouseId()));
+            warehouseIds.add(targetWarehouseId);
+            List<WarehouseStockLocks.Warehouse> warehouses=
+                    WarehouseStockLocks.warehousesShared(jdbc,m,warehouseIds);
+            WarehouseStockLocks.Warehouse target=warehouses.stream()
+                    .filter(w->w.id()==targetWarehouseId).findFirst().orElse(null);
+            if(target==null||target.status()!=1)
+                throw BusinessException.badRequest("ORDER_WAREHOUSE_INVALID","目标仓库不存在或未启用");
+            Set<WarehouseStockLocks.StockKey> stockKeys=new HashSet<>();
+            oldReservations.forEach(r->stockKeys.add(new WarehouseStockLocks.StockKey(r.warehouseId(),r.skuId())));
+            demand.keySet().forEach(sku->stockKeys.add(new WarehouseStockLocks.StockKey(targetWarehouseId,sku)));
+            WarehouseStockLocks.stockRows(jdbc,m,stockKeys);
+            // Available at the target warehouse, counting this order's own reservations
+            // already held there (a MULTI order may already reserve part of a SKU there).
+            Map<Long,Long> ownAtTarget=new HashMap<>();
+            oldReservations.stream().filter(r->r.warehouseId()==targetWarehouseId)
+                    .forEach(r->ownAtTarget.merge(r.skuId(),r.quantity(),Long::sum));
+            List<WarehouseAllocationPlanner.Stock> targetStock=new ArrayList<>();
+            for(Long sku:demand.keySet()){
+                long[] row=WarehouseStockLocks.stock(jdbc,m,targetWarehouseId,sku,"on_hand_qty,reserved_qty",
+                        rs->rs.next()?new long[]{rs.getLong(1),rs.getLong(2)}:null);
+                long available=row==null?0L:Math.max(0L,row[0]-row[1]+ownAtTarget.getOrDefault(sku,0L));
+                targetStock.add(new WarehouseAllocationPlanner.Stock(targetWarehouseId,sku,available));
+            }
+            WarehouseAllocationPlanner.Plan plan=WarehouseAllocationPlanner.plan(demand,targetStock);
+            if(!plan.fulfillable()||!plan.singleWarehouse())
+                throw BusinessException.conflict("ORDER_WAREHOUSE_STOCK","目标仓库无法满足整单全部商品，不能指定该仓库发货");
+            // Release the old reservations, then reserve the same quantities at the target.
+            // inventory_txn has one row per (order, warehouse, SKU, type), so repeated
+            // assigns accumulate with ON DUPLICATE KEY UPDATE instead of plain INSERT.
+            for(var reservation:oldReservations){
+                int released=jdbc.update("""
+                        UPDATE inventory SET reserved_qty=reserved_qty-?, updated_at=NOW(3)
+                        WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND reserved_qty>=?
+                        """,reservation.quantity(),m,reservation.warehouseId(),reservation.skuId(),reservation.quantity());
+                if(released!=1)throw new IllegalStateException("指定仓库释放旧预占失败，订单ID="+order.id()+"，SKU="+reservation.skuId());
+                insertInventoryTxn(m,reservation.warehouseId(),reservation.skuId(),"RELEASE",0,-reservation.quantity(),order.id(),"后台指定仓库释放旧预占");
+            }
+            jdbc.update("""
+                    UPDATE sales_order_item_reservation SET warehouse_id=?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                    """,targetWarehouseId,m,order.id());
+            for(var allocation:plan.allocations()){
+                int reserved=jdbc.update("""
+                        UPDATE inventory SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
+                        WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND on_hand_qty-reserved_qty>=?
+                        """,allocation.quantity(),m,allocation.warehouseId(),allocation.skuId(),allocation.quantity());
+                if(reserved!=1)throw new IllegalStateException("指定仓库重做预占失败，订单ID="+order.id()+"，SKU="+allocation.skuId());
+                insertInventoryTxn(m,allocation.warehouseId(),allocation.skuId(),"RESERVE",0,allocation.quantity(),order.id(),"后台指定仓库重新预占");
+            }
+            jdbc.update("UPDATE sales_order SET warehouse_id=?, fulfillment_mode='SINGLE' WHERE merchant_id=? AND id=?",
+                    targetWarehouseId,m,order.id());
+            if(!OrderReservationIntegrity.matches(jdbc,m,order.id(),"RESERVED"))
+                throw new IllegalStateException("指定仓库后预占校验失败，订单ID="+order.id());
+            logs.record(m,actor,"ORDER","ASSIGN_WAREHOUSE","SALES_ORDER",order.id(),
+                    "指定发货仓库："+order.warehouseId()+" → "+targetWarehouseId,null,null);
+            return require(m,no);
+        });
+    }
+    private void insertInventoryTxn(long m,long warehouseId,long skuId,String txnType,
+            long onHandDelta,long reservedDelta,long orderId,String remark){
+        jdbc.update("""
+                INSERT INTO inventory_txn (merchant_id, warehouse_id, sku_id, txn_type,
+                     on_hand_delta, reserved_delta, reference_type, reference_id, remark)
+                VALUES (?, ?, ?, ?, ?, ?, 'SALES_ORDER', ?, ?) AS new_txn
+                ON DUPLICATE KEY UPDATE
+                    inventory_txn.on_hand_delta=inventory_txn.on_hand_delta+new_txn.on_hand_delta,
+                    inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta
+                """,m,warehouseId,skuId,txnType,onHandDelta,reservedDelta,orderId,remark);
+    }
+    private record AssignOrder(long id,long warehouseId,String orderStatus,String paymentStatus,String fulfillmentStatus){}
     // This is a reusable guard, not a shipment reservation. Future shipment mutations
     // must invoke it inside the same order-locking transaction as their state change.
     public void requireFulfillable(long m,String no){
