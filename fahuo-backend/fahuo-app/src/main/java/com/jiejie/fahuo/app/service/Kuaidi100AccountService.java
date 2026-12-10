@@ -242,8 +242,11 @@ public class Kuaidi100AccountService {
                 bad("KUAIDI100_SIID_REQUIRED","云打印或先下单后打印模式必须配置打印设备SIID");
         }
         return tx.execute(status -> {
-            requireWarehouse(merchantId,warehouseId);
-            jdbc.query("SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,merchantId,warehouseId);
+            // Replacing one warehouse's courier policy set is a warehouse-scoped config write.
+            // Keep it exclusive for that warehouse only; ordinary order flows use FOR SHARE.
+            var lockedWarehouse=WarehouseStockLocks.warehouseExclusive(jdbc,merchantId,warehouseId);
+            if(lockedWarehouse==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","仓库不存在");
+            if(lockedWarehouse.status()!=1)bad("WAREHOUSE_DISABLED","仓库已停用，不能配置快递账号");
             for(PolicyCommand c:commands) {
                 Long valid=jdbc.query("""
                         SELECT id FROM logistics_carrier_account
