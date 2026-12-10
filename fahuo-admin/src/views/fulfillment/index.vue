@@ -500,9 +500,9 @@ onMounted(async()=>{
           </el-table-column>
           <el-table-column label="操作" min-width="310">
             <template #default="{row}">
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['IMAGE','HTML'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType==='NON'&&!carriers.find(x=>x.carrierCode===row.carrierCode)?.supportsLabelTemplate&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
             </template>
