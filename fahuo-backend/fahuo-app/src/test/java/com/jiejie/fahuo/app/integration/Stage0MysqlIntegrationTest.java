@@ -113,7 +113,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(40, jdbc.queryForObject(
+        assertEquals(41, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -2768,7 +2768,7 @@ class Stage0MysqlIntegrationTest {
                 """,Integer.class));
         assertEquals(1,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.referential_constraints
-                WHERE constraint_schema=DATABASE() AND constraint_name='fk_package_provider_job_waybill'
+                WHERE constraint_schema=DATABASE() AND table_name='logistics_package_provider_job'\n                  AND constraint_name='fk_package_provider_job_waybill'
                 """,Integer.class));
     }
 
