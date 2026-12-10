@@ -16,6 +16,7 @@ on:
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
+      - fix/v40-2a-final-label-shipping-races
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -31,6 +32,7 @@ on:
       - fix/v40-1a-idempotent-package-backfill
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
+      - fix/v40-2a-transaction-lock-order
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
