@@ -2767,8 +2767,16 @@ class Stage0MysqlIntegrationTest {
                   AND index_name='uk_package_label_request' AND non_unique=0
                 """,Integer.class));
         assertEquals(1,jdbc.queryForObject("""
-                SELECT COUNT(*) FROM information_schema.referential_constraints
-                WHERE constraint_schema=DATABASE() AND table_name='logistics_package_provider_job'\n                  AND constraint_name='fk_package_provider_job_waybill'
+                SELECT COUNT(*) FROM information_schema.table_constraints
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_provider_job'
+                  AND constraint_name='fk_package_provider_job_waybill'
+                  AND constraint_type='FOREIGN KEY'
+                """,Integer.class));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.key_column_usage
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_provider_job'
+                  AND constraint_name='fk_package_provider_job_waybill'
+                  AND referenced_table_name='logistics_package_waybill'
                 """,Integer.class));
     }
 
