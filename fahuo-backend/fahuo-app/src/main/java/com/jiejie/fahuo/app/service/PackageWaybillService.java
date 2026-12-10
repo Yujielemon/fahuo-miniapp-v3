@@ -354,6 +354,8 @@ public class PackageWaybillService {
             if(!"ACTIVE".equals(row.status())||!"PACKED".equals(parcel.status())
                     ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
                 bad("PACKAGE_WAYBILL_CANCEL_SCOPE","仅未发货的有效包裹运单允许取消");
+            if(!"SUCCESS".equals(row.labelStatus()))
+                bad("PACKAGE_CANCEL_LABEL_STATE","面单申请状态不是成功，请先核对原申请记录");
             Integer supports=jdbc.query("SELECT supports_cancel FROM logistics_carrier WHERE carrier_code=?",
                     r->r.next()?r.getInt(1):null,row.carrierCode());
             if(!Integer.valueOf(1).equals(supports))
@@ -374,7 +376,7 @@ public class PackageWaybillService {
         put(values,"partnerSecret",credentials.get("partnerSecret"));put(values,"partnerName",credentials.get("partnerName"));
         put(values,"net",credentials.get("net"));put(values,"code",credentials.get("code"));
         put(values,"checkMan",credentials.get("checkMan"));values.put("kuaidicom",c.carrierCode());
-        values.put("kuaidinum",c.trackingNo());put(values,"orderId",c.providerOrderNo());
+        values.put("kuaidinum",c.trackingNo());put(values,"orderId",c.carrierOrderNo());
         put(values,"expType",c.expType());values.put("reason",reason.trim());
         try {
             client.cancel(values);
@@ -488,6 +490,10 @@ public class PackageWaybillService {
             orders.requireMultiWarehouseFulfillable(merchantId,locator.orderNo());
             lockFulfillment(merchantId,fulfillmentId,locator.orderId());
             PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            // Keep the shared lock order: order -> fulfillment -> package -> active waybill -> label order.
+            Long active=jdbc.query("""
+                    SELECT id FROM logistics_package_waybill WHERE merchant_id=? AND package_id=? AND status='ACTIVE' FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,packageId);
             Reconcile row=jdbc.query("""
                     SELECT l.id,l.provider_order_no,l.status,l.request_payload_ciphertext,l.tracking_no,
                            l.created_at,l.carrier_code,l.account_id
@@ -503,9 +509,6 @@ public class PackageWaybillService {
                 bad("PACKAGE_RECONCILE_EXPIRED","已超过快递10048小时幂等核对窗口，请人工核实");
             if(!"PACKED".equals(parcel.status())||!StringUtils.hasText(row.payload()))
                 bad("PACKAGE_RECONCILE_NOT_READY","包裹状态不允许核对或缺少加密原始请求");
-            Long active=jdbc.query("""
-                    SELECT id FROM logistics_package_waybill WHERE merchant_id=? AND package_id=? AND status='ACTIVE' FOR UPDATE
-                    """,r->r.next()?r.getLong(1):null,merchantId,packageId);
             if(active!=null) {
                 if("SUCCESS".equals(row.status()))return row.withWaybillId(active);
                 bad("PACKAGE_RECONCILE_ACTIVE_WAYBILL","包裹已有有效运单，请先刷新，不得再次申请");
