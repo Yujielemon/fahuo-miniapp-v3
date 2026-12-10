@@ -75,6 +75,16 @@ const statusLabels:Record<string,string>={
 }
 const eventLabel=(action:string)=>statusLabels[action]||action
 const packageStatusLabel=(status:string)=>status==='PACKED'?'已打包':formatStatus(status)
+function formatTrackSummary(raw:string|null){
+  if(!raw)return '暂无轨迹'
+  try{
+    const items=JSON.parse(raw) as Array<{time?:number;description?:string}>
+    const last=items?.[items.length-1]
+    if(!last)return '暂无轨迹'
+    const time=typeof last.time==='number'?new Date(last.time*1000).toLocaleString():''
+    return [time,last.description??''].filter(Boolean).join(' ')
+  }catch{return '轨迹数据格式异常'}
+}
 
 async function loadWarehouses(){
   const {data}=await http.get<ApiResponse<Warehouse[]>>('/v1/admin/warehouse')
@@ -564,6 +574,9 @@ onMounted(async()=>{
           <el-table-column prop="printStatus" label="打印状态" width="90"/>
           <el-table-column prop="subscriptionStatus" label="订阅任务" width="105"/>
           <el-table-column prop="syncStatus" label="轨迹同步" width="95"/>
+          <el-table-column label="最近物流轨迹" min-width="220" show-overflow-tooltip>
+            <template #default="{row}">{{formatTrackSummary(row.trackJson)}}</template>
+          </el-table-column>
           <el-table-column prop="providerErrorMessage" label="异常信息" min-width="180" show-overflow-tooltip/>
           <el-table-column label="面单" width="80">
             <template #default="{row}"><a v-if="row.labelUrl" :href="row.labelUrl" target="_blank" rel="noopener">打开面单</a><span v-else>—</span></template>
