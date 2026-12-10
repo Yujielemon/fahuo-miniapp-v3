@@ -90,7 +90,7 @@ public class AdminPurchaseService {
         BigDecimal amount=total;
         return tx.execute(s->{
             merchant(m);
-            Long existing=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,c.requestKey());
+            Long existing=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=?",r->r.next()?r.getLong(1):null,m,c.requestKey());
             if(existing!=null)return existingPurchaseRequest(m,actor,c,lines,existing);
             Supplier supplier=requireSupplier(m,c.supplierId());if(supplier.status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");
             activeWarehouse(m,c.warehouseId());
@@ -162,13 +162,13 @@ public class AdminPurchaseService {
         String reason=note(c.reason());
         return tx.execute(s->{
             merchant(m);lockOrder(m,id);Order o=requireOrder(m,id);
-            Movement existing=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=? FOR UPDATE",r->r.next()?movement(r):null,m,c.requestKey());
+            Movement existing=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=?",r->r.next()?movement(r):null,m,c.requestKey());
             if(existing!=null){if(existing.orderId()==id&&existing.itemId()==c.itemId()&&existing.createdBy()==actor&&existing.type().equals(c.type())&&existing.quantity()==c.quantity()&&existing.reason().equals(reason))return existing;bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");}
             allowed(o,c.type());activeWarehouse(m,o.warehouseId());Item i=lockItem(m,id,c.itemId());capacity(i,c.type(),c.quantity());
             try{
                 jdbc.update("INSERT INTO purchase_movement(merchant_id,order_id,item_id,request_key,movement_type,quantity,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,id,c.itemId(),c.requestKey(),c.type(),c.quantity(),reason,actor);
             }catch(DuplicateKeyException duplicateKey){
-                Movement raced=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=? FOR UPDATE",
+                Movement raced=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=? FOR SHARE",
                         r->r.next()?movement(r):null,m,c.requestKey());
                 if(raced==null)throw duplicateKey;
                 if(raced.orderId()==id&&raced.itemId()==c.itemId()&&raced.createdBy()==actor
