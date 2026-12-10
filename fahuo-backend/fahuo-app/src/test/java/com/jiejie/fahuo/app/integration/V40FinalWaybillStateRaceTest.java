@@ -551,6 +551,64 @@ class V40FinalWaybillStateRaceTest {
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
     }
 
+    @Test
+    void successfulButUnlinkedLabelBlocksCancelledTaskReopenAndCancellationRetry() {
+        Fixture f = fixture("orphan-label-reopen");
+        OrderData order = paidPackedOrder(f);
+        Kuaidi100LabelService.LabelView waybill = createLabel(f, order);
+
+        jdbc.update("DELETE FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                f.merchantId(), waybill.id());
+        jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",
+                f.merchantId(), order.taskId());
+
+        BusinessException reopen = assertThrows(BusinessException.class,
+                () -> f.shipping().create(f.merchantId(), order.orderNo(), f.actor()));
+        assertEquals("SHIPPING_LABEL_RESULT_UNKNOWN", reopen.getCode());
+
+        BusinessException cancelAgain = assertThrows(BusinessException.class,
+                () -> f.shipping().cancel(f.merchantId(), order.orderNo(), f.actor(), "重试取消已取消任务"));
+        assertEquals("SHIPPING_LABEL_RESULT_UNKNOWN", cancelAgain.getCode());
+        assertEquals("CANCELLED", state(
+                "SELECT status FROM shipping_task WHERE merchant_id=? AND id=?",
+                f.merchantId(), order.taskId()));
+        assertEquals("SUCCESS", state(
+                "SELECT status FROM logistics_label_order WHERE merchant_id=? AND task_id=?",
+                f.merchantId(), order.taskId()));
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
+    @Test
+    void successfulButUnlinkedLabelBlocksRefundRestockForCancelledTask() {
+        Fixture f = fixture("orphan-label-restock");
+        OrderData order = paidPackedOrder(f);
+        Kuaidi100LabelService.LabelView waybill = createLabel(f, order);
+        long onHandBefore = id("""
+                SELECT on_hand_qty FROM inventory
+                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                """, f.merchantId(), f.warehouseId(), f.skuId());
+
+        jdbc.update("DELETE FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                f.merchantId(), waybill.id());
+        jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",
+                f.merchantId(), order.taskId());
+        long restockId = createRefundAndRestock(f, order);
+
+        AdminRefundRestockService restock = new AdminRefundRestockService(
+                jdbc, tm, f.warehouses(), f.logs());
+        BusinessException blocked = assertThrows(BusinessException.class,
+                () -> restock.review(f.merchantId(), restockId, f.reviewer(), true, true, "核对遗留面单"));
+        assertEquals("RESTOCK_LABEL_UNRESOLVED", blocked.getCode());
+        assertEquals("PENDING", state(
+                "SELECT status FROM refund_restock WHERE merchant_id=? AND id=?",
+                f.merchantId(), restockId));
+        assertEquals(onHandBefore, id("""
+                SELECT on_hand_qty FROM inventory
+                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                """, f.merchantId(), f.warehouseId(), f.skuId()));
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
     private static <T> List<T> runTogether(List<Callable<T>> tasks) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
         CountDownLatch ready = new CountDownLatch(tasks.size());
