@@ -45,7 +45,8 @@ public class ConsumerPhoneBindingService {
 
     private String mask(String phone) {
         String digits = phone.replaceAll("\\D", "");
-        if (digits.startsWith("86") && digits.length() == 13) digits = digits.substring(2);\n        if (digits.length() < 7) return "已绑定";
+        if (digits.startsWith("86") && digits.length() == 13) digits = digits.substring(2);
+        if (digits.length() < 7) return "已绑定";
         return digits.substring(0, 3) + "****" + digits.substring(digits.length() - 4);
     }
 
