@@ -341,13 +341,14 @@ public class PackageWaybillService {
             CancelContext row=jdbc.query("""
                     SELECT w.id,w.provider_order_no,w.account_id,w.kuaidi100_task_id,w.kd_com_order_num,
                            w.carrier_code,w.tracking_no,w.status,w.cancel_status,w.print_status,
-                           l.status,JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.expType'))
+                           l.status,JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.expType')),
+                           JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType'))
                     FROM logistics_package_waybill w
                     JOIN logistics_package_label_order l ON l.merchant_id=w.merchant_id AND l.id=w.label_order_id
                     WHERE w.merchant_id=? AND w.fulfillment_id=? AND w.package_id=? AND w.id=? FOR UPDATE
                     """,r->r.next()?new CancelContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
                     r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),
-                    r.getString(11),r.getString(12)):null,merchantId,fulfillmentId,packageId,waybillId);
+                    r.getString(11),r.getString(12),r.getString(13)):null,merchantId,fulfillmentId,packageId,waybillId);
             if(row==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
             if("VOID".equals(row.status())&&"SUCCESS".equals(row.cancelStatus()))return row;
             if(!"ACTIVE".equals(row.status())||!"PACKED".equals(parcel.status())
@@ -357,9 +358,9 @@ public class PackageWaybillService {
                     r->r.next()?r.getInt(1):null,row.carrierCode());
             if(!Integer.valueOf(1).equals(supports))
                 bad("KUAIDI100_CARRIER_CANCEL_UNSUPPORTED","该承运商未标记支持在线取消，请联系网点核实");
-            if(("PENDING".equals(row.cancelStatus())||"UNKNOWN".equals(row.cancelStatus()))
-                    ||("PENDING".equals(row.printStatus())||"UNKNOWN".equals(row.printStatus())))
-                bad("PACKAGE_WAYBILL_STATE_UNKNOWN","打印或取消结果正在处理/未知，请先核对，不得重复操作");
+            if("PENDING".equals(row.cancelStatus())||"UNKNOWN".equals(row.cancelStatus())
+                    ||printStateBlocksCancellation(row.printType(),row.printStatus()))
+                bad("PACKAGE_WAYBILL_STATE_UNKNOWN","取消结果未知，或云打印仍在处理中；请先核对，不得重复操作");
             jdbc.update("""
                     UPDATE logistics_package_waybill SET cancel_status='PENDING'
                     WHERE merchant_id=? AND id=? AND status='ACTIVE'
@@ -572,11 +573,12 @@ public class PackageWaybillService {
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='PACKED'
                     """,merchantId,fulfillmentId,packageId);
             if(changed!=1)bad("PACKAGE_SHIP_STATE_CHANGED","包裹状态已变化，发货未生效");
-            boolean trackingEnabled=logisticsGateway!=null&&logisticsGateway.subscriptionEnabled();
+            // Always persist the subscription intent. If the provider is temporarily disabled,
+            // the outbox remains PENDING and can be processed when the integration is enabled.
             jdbc.update("""
-                    UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3),sync_status=?
+                    UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3),sync_status='PENDING'
                     WHERE merchant_id=? AND id=? AND status='ACTIVE'
-                    """,actor,trackingEnabled?"PENDING":null,merchantId,shipment.id());
+                    """,actor,merchantId,shipment.id());
             Integer remaining=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM logistics_package
                     WHERE merchant_id=? AND fulfillment_id=? AND status NOT IN ('SHIPPED','SIGNED','CANCELLED')
@@ -586,13 +588,11 @@ public class PackageWaybillService {
                     UPDATE order_fulfillment SET status=?
                     WHERE merchant_id=? AND id=? AND status IN ('PACKED','PARTIALLY_SHIPPED')
                     """,taskStatus,merchantId,fulfillmentId);
-            if(trackingEnabled) {
-                jdbc.update("""
-                        INSERT IGNORE INTO logistics_package_provider_job
-                        (merchant_id,package_waybill_id,job_type,status,next_attempt_at)
-                        VALUES(?,?,'TRACK_SUBSCRIBE','PENDING',NOW(3))
-                        """,merchantId,shipment.id());
-            }
+            jdbc.update("""
+                    INSERT IGNORE INTO logistics_package_provider_job
+                    (merchant_id,package_waybill_id,job_type,status,next_attempt_at)
+                    VALUES(?,?,'TRACK_SUBSCRIBE','PENDING',NOW(3))
+                    """,merchantId,shipment.id());
             // Aggregate at the warehouse-task level, not only over packages that already exist.
             // Another warehouse may still be WAITING/PICKING and have no package yet.
             Integer orderRemaining=jdbc.queryForObject("""
@@ -848,6 +848,13 @@ public class PackageWaybillService {
     private static String sanitize(String value){if(value==null)return null;String s=value.replaceAll("[\\r\\n\\t]+"," ").trim();return s.length()>200?s.substring(0,200):s;}
     private static boolean isHttps(String value){try{return "https".equalsIgnoreCase(java.net.URI.create(value).getScheme())&&StringUtils.hasText(java.net.URI.create(value).getHost());}catch(Exception ex){return false;}}
     private static String sha256(String value){try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception ex){throw new IllegalStateException(ex);}}
+    static boolean printStateBlocksCancellation(String printType,String printStatus) {
+        // IMAGE/HTML and NON are manually printed. Their initial PENDING state means
+        // "not yet confirmed", not an in-flight provider operation, so an unprinted
+        // label may still be cancelled. CLOUD/ORDERFIRST must await provider callback.
+        return "UNKNOWN".equals(printStatus)
+                ||("PENDING".equals(printStatus)&&Set.of("CLOUD","ORDERFIRST").contains(printType));
+    }
     private static void bad(String code,String message){throw BusinessException.conflict(code,message);}
 
     public record CreateCommand(String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
@@ -871,7 +878,8 @@ public class PackageWaybillService {
         static Prepared existing(long id){return new Prepared(0,0,0,0,"",0,"","",null,null,null,Map.of(),"","AUTO",id);}
     }
     private record CancelContext(long id,String providerOrderNo,long accountId,String taskId,String carrierOrderNo,
-            String carrierCode,String trackingNo,String status,String cancelStatus,String printStatus,String labelStatus,String expType) {}
+            String carrierCode,String trackingNo,String status,String cancelStatus,String printStatus,String labelStatus,
+            String expType,String printType) {}
     private record PrintContext(String status,String labelStatus,String labelUrl,String printStatus,String printType,boolean supportsTemplate) {}
     private record ReprintContext(String taskId,long accountId,String carrierCode,String status,String printStatus,String printType,String siid) {}
     private record Reconcile(long id,String providerOrderNo,String status,String payload,String trackingNo,
