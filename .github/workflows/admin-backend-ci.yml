@@ -23,6 +23,7 @@ on:
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
+      - fix/v40-2a-parent-lock-scope
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -39,6 +40,7 @@ on:
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
+      - fix/v40-2a-final-waybill-state-races
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
