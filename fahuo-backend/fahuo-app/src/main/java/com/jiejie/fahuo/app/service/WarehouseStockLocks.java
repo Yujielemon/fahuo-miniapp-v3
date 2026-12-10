@@ -95,6 +95,7 @@ final class WarehouseStockLocks {
                 JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id
                 WHERE i.merchant_id=? AND i.sku_id IN (""" + placeholders + """
                 ) AND w.status=1
+                  AND i.on_hand_qty>i.reserved_qty
                 ORDER BY i.warehouse_id
                 """,Long.class,args.toArray());
         return warehousesShared(jdbc,merchant,ids).stream()
