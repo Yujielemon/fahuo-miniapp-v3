@@ -139,7 +139,8 @@ public class PackageWaybillService {
                         r->r.next()?r.getString(1):null,merchantId,active);
                 if(command.carrierCode()!=null&&!command.carrierCode().isBlank()&&!command.carrierCode().equals(carrier))
                     bad("PACKAGE_ACTIVE_CARRIER_MISMATCH","包裹已有其他快递公司的有效面单，请先取消原面单");
-                return Prepared.existing(active);
+                return new Prepared(0,fulfillmentId,packageId,order.id(),order.orderNo(),task.warehouseId(),
+                        order.recipientName(),order.recipientPhone(),order.addressSnapshot(),sender,policy,Map.of(),"",active);
             }
             Long pending=jdbc.query("""
                     SELECT id FROM logistics_package_label_order
@@ -261,6 +262,11 @@ public class PackageWaybillService {
                     "id,order_no,order_status,payment_status,fulfillment_status,recipient_name_snapshot,recipient_phone_snapshot,CAST(address_snapshot AS CHAR)",
                     r->r.next()?new OrderContext(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
                             r.getString(5),r.getString(6),r.getString(7),r.getString(8)):null);
+            boolean guardOk=false;
+            if(order!=null) {
+                try { orders.requireMultiWarehouseFulfillable(merchantId,p.orderNo()); guardOk=true; }
+                catch(BusinessException blocked) { guardOk=false; }
+            }
             Fulfillment task=order==null?null:lockFulfillment(merchantId,p.fulfillmentId(),p.orderId());
             PackageRow parcel=task==null?null:lockPackage(merchantId,p.fulfillmentId(),p.packageId());
             Long active=jdbc.query("""
@@ -273,11 +279,8 @@ public class PackageWaybillService {
             boolean stateOk=order!=null&&task!=null&&parcel!=null&&parcel.orderId()==p.orderId()
                     &&"PACKED".equals(parcel.status())&&Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())
                     &&"PAID".equals(order.orderStatus())&&"PAID".equals(order.paymentStatus())
-                    &&"UNFULFILLED".equals(order.fulfillmentStatus())&&active==null&&"PENDING".equals(labelState);
-            if(stateOk) {
-                try { orders.requireMultiWarehouseFulfillable(merchantId,p.orderNo()); }
-                catch(BusinessException blocked) { stateOk=false; }
-            }
+                    &&"UNFULFILLED".equals(order.fulfillmentStatus())&&active==null
+                    &&Set.of("PENDING","UNKNOWN","SUCCESS").contains(labelState)&&guardOk;
             if(!stateOk) {
                 jdbc.update("""
                         UPDATE logistics_package_label_order SET status='UNKNOWN',tracking_no=?,kuaidi100_task_id=?,
@@ -302,7 +305,7 @@ public class PackageWaybillService {
             int changed=jdbc.update("""
                     UPDATE logistics_package_label_order SET status='SUCCESS',tracking_no=?,kuaidi100_task_id=?,
                     kd_com_order_num=?,label_url=?,provider_code=?,provider_message=?,response_snapshot=CAST(? AS JSON)
-                    WHERE merchant_id=? AND id=? AND status='PENDING'
+                    WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN','SUCCESS')
                     """,response.trackingNo(),response.taskId(),response.carrierOrderNo(),response.labelUrl(),
                     response.providerCode(),response.providerMessage(),responseJson,merchantId,p.labelOrderId());
             if(changed!=1)throw new IllegalStateException("包裹电子面单申请状态已变化，拒绝覆盖");
@@ -347,8 +350,8 @@ public class PackageWaybillService {
                     r->r.next()?r.getInt(1):null,row.carrierCode());
             if(!Integer.valueOf(1).equals(supports))
                 bad("KUAIDI100_CARRIER_CANCEL_UNSUPPORTED","该承运商未标记支持在线取消，请联系网点核实");
-            if(Set.of("PENDING","UNKNOWN").contains(row.cancelStatus())
-                    ||Set.of("PENDING","UNKNOWN").contains(row.printStatus()))
+            if(("PENDING".equals(row.cancelStatus())||"UNKNOWN".equals(row.cancelStatus()))
+                    ||("PENDING".equals(row.printStatus())||"UNKNOWN".equals(row.printStatus())))
                 bad("PACKAGE_WAYBILL_STATE_UNKNOWN","打印或取消结果正在处理/未知，请先核对，不得重复操作");
             jdbc.update("""
                     UPDATE logistics_package_waybill SET cancel_status='PENDING'
@@ -516,8 +519,9 @@ public class PackageWaybillService {
         }
         if("SUCCESS".equals(c.status())&&!Objects.equals(c.trackingNo(),response.trackingNo()))
             throw BusinessException.conflict("PACKAGE_RECONCILE_TRACKING_MISMATCH","快递100返回运单号与原记录不一致，停止自动更新");
-        Prepared prepared=new Prepared(labelOrderId,fulfillmentId,packageId,0,"",0,"","",null,
-                new Kuaidi100AccountService.SenderProfile(0,"","","","","","","",null),
+        PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
+        Prepared prepared=new Prepared(labelOrderId,fulfillmentId,packageId,locator.orderId(),locator.orderNo(),locator.warehouseId(),"","",null,
+                new Kuaidi100AccountService.SenderProfile(locator.warehouseId(),"","","","","","","",null),
                 new Kuaidi100AccountService.ResolvedPolicy(0,c.carrierCode(),c.accountId(),1,null,null,"NON",null,null,null,null,"服装",null,Map.of(),"reconcile"),
                 Map.of(),c.providerOrderNo(),null);
         return persistReconciled(merchantId,actor,prepared,response);
@@ -552,7 +556,7 @@ public class PackageWaybillService {
             if(!"PACKED".equals(parcel.status())||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
                 bad("PACKAGE_SHIP_STATE","只有尚未发货的已打包包裹可以确认发货");
             if(shipment==null||!"ACTIVE".equals(shipment.status())||!"SUCCESS".equals(shipment.labelStatus())
-                    ||!"SUCCESS".equals(shipment.labelOrderStatus())||Set.of("PENDING","UNKNOWN").contains(shipment.cancelStatus()))
+                    ||!"SUCCESS".equals(shipment.labelOrderStatus())||"PENDING".equals(shipment.cancelStatus())||"UNKNOWN".equals(shipment.cancelStatus()))
                 bad("PACKAGE_SHIP_WAYBILL_NOT_READY","包裹没有可用的有效面单，或面单取消结果未知");
             if(!"SUCCESS".equals(shipment.printStatus()))
                 bad("PACKAGE_SHIP_PRINT_NOT_READY","面单尚未确认打印成功，禁止确认发货");
@@ -610,7 +614,7 @@ public class PackageWaybillService {
                 String old=jdbc.query("SELECT event_status FROM logistics_callback_event WHERE merchant_id=? AND event_hash=?",
                         r->r.next()?r.getString(1):null,merchantId,hash);
                 if("MATCHED".equals(old))return true;
-                if(!Set.of("UNMATCHED","RECEIVED").contains(old))return false;
+                if(old==null||(!"UNMATCHED".equals(old)&&!"RECEIVED".equals(old)))return false;
             }
             Long id=jdbc.query("""
                     SELECT id FROM logistics_package_waybill
