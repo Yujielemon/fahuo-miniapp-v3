@@ -18,6 +18,14 @@
   <button wx:if="{{error}}" class="login" disabled="{{busy||loading}}" bindtap="loadProfile">刷新账户</button>
  </view>
 
+ <view wx:if="{{loggedIn&&profile&&profileSetupVisible}}" class="profile-setup-card">
+  <view class="setup-title">完善个人资料</view>
+  <view class="setup-copy">点击头像选择头像，确认昵称；手机号授权为选填，不授权也可以继续浏览和购物。</view>
+  <button wx:if="{{!profile.phoneBound}}" class="phone-consent" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber" loading="{{phoneBinding}}" disabled="{{phoneBinding}}">微信授权手机号（选填）</button>
+  <view wx:else class="phone-bound">手机号已绑定：{{profile.phoneMasked}}</view>
+  <button class="setup-skip" disabled="{{phoneBinding}}" bindtap="dismissProfileSetup">稍后完善</button>
+ </view>
+
  <view wx:if="{{loggedIn&&profile}}" class="card">
   <view class="heading">个人资料</view>
   <view class="profile-edit-row">
