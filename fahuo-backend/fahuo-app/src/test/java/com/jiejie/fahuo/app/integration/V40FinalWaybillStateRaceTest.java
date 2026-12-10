@@ -20,6 +20,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.junit.jupiter.Container;
@@ -69,6 +70,7 @@ class V40FinalWaybillStateRaceTest {
                 .load().migrate();
         tm = new DataSourceTransactionManager(jdbc.getDataSource());
         tx = new TransactionTemplate(tm);
+        tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         serial = 0;
     }
 
