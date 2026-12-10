@@ -48,10 +48,18 @@ final class WarehouseStockLocks {
     }
 
     static List<Warehouse> checkoutWarehouses(JdbcTemplate jdbc,long merchant) {
-        // Merchant shared fence prevents concurrent warehouse configuration changes.
-        List<Long> ids=jdbc.queryForList("SELECT id FROM warehouse WHERE merchant_id=? AND status=1",
-                Long.class,merchant);
-        return warehouses(jdbc,merchant,ids).stream().filter(w->w.status()==1).toList();
+        requireTransaction();
+        // The caller holds the merchant shared fence. Warehouse configuration writers
+        // take the merchant row exclusively, so this consistent read sees a stable
+        // active-warehouse set without X-locking every warehouse for every checkout.
+        // Inventory rows are still locked later, in deterministic warehouse/SKU order.
+        return jdbc.query("""
+                SELECT id,warehouse_name,status,is_default,sort_order
+                FROM warehouse
+                WHERE merchant_id=? AND status=1
+                ORDER BY id
+                """,(r,n)->new Warehouse(r.getLong(1),r.getString(2),r.getInt(3),
+                r.getBoolean(4),r.getInt(5)),merchant);
     }
 
     static <T> T stock(JdbcTemplate jdbc,long merchant,long warehouse,long sku,String columns,
