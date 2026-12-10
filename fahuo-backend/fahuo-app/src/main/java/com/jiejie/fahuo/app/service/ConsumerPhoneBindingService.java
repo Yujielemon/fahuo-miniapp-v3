@@ -5,7 +5,6 @@ import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 @Service
@@ -18,7 +17,6 @@ public class ConsumerPhoneBindingService {
         this.wechat = wechat;
     }
 
-    @Transactional
     public PhoneBindingResult bindWechatPhone(ConsumerPrincipal principal, String code) {
         if (principal == null) {
             throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录");
