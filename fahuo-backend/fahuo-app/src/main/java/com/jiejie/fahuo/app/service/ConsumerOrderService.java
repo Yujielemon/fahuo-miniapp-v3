@@ -770,11 +770,13 @@ public class ConsumerOrderService {
     }
 
     private BigDecimal findShippingFee(long merchantId, boolean lock) {
+        // Concurrent checkouts only read the same fee. A shared row lock keeps the
+        // amount stable against AdminSystemService updates without serializing orders.
         List<BigDecimal> fees = jdbc.query("""
                 SELECT flat_shipping_fee
                 FROM merchant_shipping_config
                 WHERE merchant_id=? AND status=1 AND flat_shipping_fee IS NOT NULL
-                """ + (lock ? " FOR UPDATE" : ""),
+                """ + (lock ? " FOR SHARE" : ""),
                 (rs, rowNum) -> rs.getBigDecimal("flat_shipping_fee"), merchantId);
         return fees.isEmpty() ? null : fees.get(0);
     }
