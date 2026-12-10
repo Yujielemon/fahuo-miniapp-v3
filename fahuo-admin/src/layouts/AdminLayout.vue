@@ -22,7 +22,10 @@ const roleLabel = computed(
   () => auth.user?.roles?.join('、') || '暂未分配角色'
 )
 
-type MenuItem = { label: string; path?: string; icon?: Component; disabled?: boolean; hint?: string }\ntype MenuGroup = { key: string; label: string; icon: Component; items: MenuItem[] }\n\nconst menuGroups = computed<MenuGroup[]>(() => [
+type MenuItem = { label: string; path?: string; icon?: Component; disabled?: boolean; hint?: string }
+type MenuGroup = { key: string; label: string; icon: Component; items: MenuItem[] }
+
+const menuGroups = computed<MenuGroup[]>(() => [
   {
     key: 'workspace',
     label: '工作台',
