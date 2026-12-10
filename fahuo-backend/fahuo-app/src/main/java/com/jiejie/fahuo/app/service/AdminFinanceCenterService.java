@@ -57,7 +57,7 @@ public class AdminFinanceCenterService {
         String reason=note(c.reason());
         return tx.execute(s->{
             merchant(m);
-            RecordView existing=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR UPDATE",r->r.next()?record(r):null,m,c.voucherNo());
+            RecordView existing=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=?",r->r.next()?record(r):null,m,c.voucherNo());
             if(existing!=null){
                 if(existing.createdBy()==actor&&existing.type().equals(c.type())&&Objects.equals(existing.purchaseId(),c.purchaseId())&&existing.amount().compareTo(c.amount())==0&&existing.occurredOn().equals(c.occurredOn())&&existing.reason().equals(reason))return existing;
                 bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
@@ -66,7 +66,7 @@ public class AdminFinanceCenterService {
             try{
                 jdbc.update("INSERT INTO finance_record(merchant_id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,c.type(),c.purchaseId(),c.voucherNo(),c.amount(),c.occurredOn(),reason,actor);
             }catch(DuplicateKeyException duplicateKey){
-                RecordView raced=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR UPDATE",
+                RecordView raced=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR SHARE",
                         r->r.next()?record(r):null,m,c.voucherNo());
                 if(raced==null)throw duplicateKey;
                 if(raced.createdBy()==actor&&raced.type().equals(c.type())
