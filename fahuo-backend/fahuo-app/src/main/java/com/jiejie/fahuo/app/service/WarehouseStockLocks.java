@@ -10,21 +10,38 @@ import java.util.Comparator;
 import java.util.ArrayList;
 
 /**
- * Lock all parent warehouse rows before any stock row, using exact unique keys.
- * Lock order is independent of business allocation priority or transfer direction.
- * The shared merchant fence precedes business row locks; configuration writers
- * already take its exclusive lock. No external API call belongs inside this scope.
+ * Parent-row coordination for warehouse stock.
+ *
+ * Normal order, fulfillment, purchase and stock-operation flows take shared
+ * locks on only the warehouse rows they use. Shared parent locks protect the
+ * warehouse status/configuration while allowing independent orders and SKUs
+ * to proceed concurrently. Inventory rows remain exact-key exclusive locks.
+ *
+ * Exclusive warehouse locks are reserved for configuration changes. The
+ * merchant-wide exclusive fence is reserved for operations which really
+ * change merchant-wide warehouse selection (for example, changing the default).
+ * No external API call belongs inside this lock scope.
  */
 final class WarehouseStockLocks {
     private WarehouseStockLocks() {}
 
-    static void merchantShared(JdbcTemplate jdbc,long merchant) {
+    static Long merchantShared(JdbcTemplate jdbc,long merchant) {
         requireTransaction();
-        jdbc.query("SELECT id FROM sys_merchant WHERE id=? FOR SHARE",
+        return jdbc.query("SELECT id FROM sys_merchant WHERE id=? FOR SHARE",
                 r->r.next()?r.getLong(1):null,merchant);
     }
 
-    static Warehouse warehouse(JdbcTemplate jdbc,long merchant,long id) {
+    static Warehouse warehouseShared(JdbcTemplate jdbc,long merchant,long id) {
+        requireTransaction();
+        return jdbc.query("""
+                SELECT id,warehouse_name,status,is_default,sort_order
+                FROM warehouse FORCE INDEX (uk_warehouse_merchant_id)
+                WHERE merchant_id=? AND id=? FOR SHARE
+                """,r->r.next()?new Warehouse(r.getLong(1),r.getString(2),r.getInt(3),
+                r.getBoolean(4),r.getInt(5)):null,merchant,id);
+    }
+
+    static Warehouse warehouseExclusive(JdbcTemplate jdbc,long merchant,long id) {
         requireTransaction();
         return jdbc.query("""
                 SELECT id,warehouse_name,status,is_default,sort_order
@@ -38,20 +55,50 @@ final class WarehouseStockLocks {
         return ids.stream().distinct().sorted().toList();
     }
 
-    static List<Warehouse> warehouses(JdbcTemplate jdbc,long merchant,Collection<Long> ids) {
+    static List<Warehouse> warehousesShared(JdbcTemplate jdbc,long merchant,Collection<Long> ids) {
+        requireTransaction();
         List<Warehouse> rows=new ArrayList<>();
         for(long id:orderedIds(ids)) {
-            Warehouse w=warehouse(jdbc,merchant,id);
+            Warehouse w=warehouseShared(jdbc,merchant,id);
             if(w!=null)rows.add(w);
         }
         return List.copyOf(rows);
     }
 
-    static List<Warehouse> checkoutWarehouses(JdbcTemplate jdbc,long merchant) {
-        // Merchant shared fence prevents concurrent warehouse configuration changes.
-        List<Long> ids=jdbc.queryForList("SELECT id FROM warehouse WHERE merchant_id=? AND status=1",
-                Long.class,merchant);
-        return warehouses(jdbc,merchant,ids).stream().filter(w->w.status()==1).toList();
+    static List<Warehouse> warehousesExclusive(JdbcTemplate jdbc,long merchant,Collection<Long> ids) {
+        requireTransaction();
+        List<Warehouse> rows=new ArrayList<>();
+        for(long id:orderedIds(ids)) {
+            Warehouse w=warehouseExclusive(jdbc,merchant,id);
+            if(w!=null)rows.add(w);
+        }
+        return List.copyOf(rows);
+    }
+
+    /**
+     * Checkout only fences warehouses which currently contain at least one
+     * inventory row for a SKU in this cart. A newly stocked, previously
+     * unrelated warehouse is intentionally deferred to the next confirmation;
+     * it cannot be used without being included in the locked candidate set.
+     */
+    static List<Warehouse> checkoutWarehouses(JdbcTemplate jdbc,long merchant,Collection<Long> skuIds) {
+        requireTransaction();
+        List<Long> skus=skuIds.stream().distinct().sorted().toList();
+        if(skus.isEmpty())return List.of();
+        String placeholders=String.join(",",java.util.Collections.nCopies(skus.size(),"?"));
+        List<Object> args=new ArrayList<>();
+        args.add(merchant);
+        args.addAll(skus);
+        List<Long> ids=jdbc.queryForList("""
+                SELECT DISTINCT i.warehouse_id
+                FROM inventory i FORCE INDEX (idx_inventory_sku)
+                JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id
+                WHERE i.merchant_id=? AND i.sku_id IN (""" + placeholders + """
+                ) AND w.status=1
+                ORDER BY i.warehouse_id
+                """,Long.class,args.toArray());
+        return warehousesShared(jdbc,merchant,ids).stream()
+                .filter(w->w.status()==1).toList();
     }
 
     static <T> T stock(JdbcTemplate jdbc,long merchant,long warehouse,long sku,String columns,
