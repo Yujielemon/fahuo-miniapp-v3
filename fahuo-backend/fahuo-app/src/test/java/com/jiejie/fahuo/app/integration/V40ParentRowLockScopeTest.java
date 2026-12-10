@@ -252,6 +252,42 @@ class V40ParentRowLockScopeTest {
     }
 
     @Test
+    void warehouseScopedConfigurationLockDoesNotBlockOtherWarehouses() throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch configLocked = new CountDownLatch(1);
+        CountDownLatch releaseConfig = new CountDownLatch(1);
+        try {
+            Future<Boolean> config = pool.submit(() -> tx.execute(status -> {
+                lockMerchantShared();
+                jdbc.queryForObject("""
+                        SELECT id FROM warehouse FORCE INDEX (uk_warehouse_merchant_id)
+                        WHERE merchant_id=1 AND id=10 FOR UPDATE
+                        """, Long.class);
+                configLocked.countDown();
+                await(releaseConfig);
+                return true;
+            }));
+            assertTrue(configLocked.await(5, TimeUnit.SECONDS));
+
+            Future<Integer> otherWarehouseOrder = pool.submit(() -> tx.execute(status -> {
+                lockMerchantShared();
+                return jdbc.queryForObject("""
+                        SELECT status FROM warehouse FORCE INDEX (uk_warehouse_merchant_id)
+                        WHERE merchant_id=1 AND id=11 FOR SHARE
+                        """, Integer.class);
+            }));
+            assertEquals(1, otherWarehouseOrder.get(3, TimeUnit.SECONDS),
+                    "a single-warehouse configuration write must not fence orders in another warehouse");
+            releaseConfig.countDown();
+            assertTrue(config.get(5, TimeUnit.SECONDS));
+        } finally {
+            releaseConfig.countDown();
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
     void merchantExclusiveFenceIsOnlyNeededForMerchantWideConfigurationChanges() throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         CountDownLatch configLocked = new CountDownLatch(1);
