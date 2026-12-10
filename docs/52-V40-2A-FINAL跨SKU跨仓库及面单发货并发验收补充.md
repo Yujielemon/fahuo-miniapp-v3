@@ -78,7 +78,7 @@ checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他�
 - V40-1A 迁移恢复：2 项。
 - R4 + 跨 SKU/跨仓库业务并发：8 项，0 skipped。
 - V40-2A-FINAL 面单状态竞争：5 项，0 skipped。
-- R4 MySQL pressure-accepted 附件：8 份。
+- R4 MySQL pressure-accepted 附件：8 份；面单状态竞争套件附件：5 份。
 - 每份附件均要求死锁计数、锁等待超时计数前后不增加。
 - 上传 Surefire XML、MySQL 锁诊断和后端 JAR；管理后台生产构建必须通过。
 
