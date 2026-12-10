@@ -63,7 +63,7 @@ public class AdminRefundRestockService {
                 if("MULTI".equals(o.fulfillmentMode()))cancelMultiFulfillmentTasks(m,o.id(),actor,id);
                 // All warehouses before any stock; original allocations are ordered by warehouse/SKU.
                 var warehouseIds=WarehouseStockLocks.orderedIds(quantities.keySet().stream().map(StockKey::warehouseId).toList());
-                var locked=WarehouseStockLocks.warehouses(jdbc,m,warehouseIds);
+                var locked=WarehouseStockLocks.warehousesShared(jdbc,m,warehouseIds);
                 if(locked.size()!=warehouseIds.size())bad("WAREHOUSE_NOT_FOUND","原仓库不存在");
                 if(locked.stream().anyMatch(w->w.status()!=1))bad("WAREHOUSE_DISABLED","原仓库已停用");
                 WarehouseStockLocks.stockRows(jdbc,m,quantities.keySet().stream()
