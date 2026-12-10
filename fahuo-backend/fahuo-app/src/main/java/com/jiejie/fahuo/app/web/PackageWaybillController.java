@@ -90,6 +90,7 @@ public class PackageWaybillController {
     @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_SYNC')")
     public ApiResponse<PackageKuaidi100SubscriptionWorker.JobView> retrySubscription(
             @AuthenticationPrincipal StaffPrincipal p,@PathVariable long waybillId) {
+        service.get(p.merchantId(),fulfillmentId,packageId,waybillId);
         return ApiResponse.success(subscriptions.retry(p.merchantId(),p.staffId(),waybillId));
     }
 
