@@ -25,7 +25,14 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -562,6 +569,12 @@ public class ConsumerPaymentService {
                 }
                 if ("PAID".equals(order.orderStatus()) && "PAID".equals(order.paymentStatus())) {
                     OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
+                } else if ("PAYMENT_REVIEW".equals(order.orderStatus()) && "PAID".equals(order.paymentStatus())) {
+                    // V46: an already-recorded successful payment is re-settled here
+                    // (manual exception sync / scheduled review sweep). Try the same
+                    // reservation repair as the first settlement; if it fails the
+                    // order stays in PAYMENT_REVIEW for refund/manual handling.
+                    retryReviewSettlement(payment, order, parseSuccessTime(transaction.getSuccessTime()));
                 }
                 return null;
             }
@@ -596,6 +609,20 @@ public class ConsumerPaymentService {
             }
             if (reviewReason == null && !inventoryCanBeDeducted(payment.merchantId(), reservations)) {
                 reviewReason = "支付成功但预占库存状态异常，请人工核实库存并处理";
+            }
+
+            // V46: a paid order whose reservation is anomalous is repaired
+            // automatically instead of parking in PAYMENT_REVIEW. A reservation
+            // that is already DEDUCTED (duplicate payment) is never repaired here.
+            if (reviewReason != null
+                    && !OrderReservationIntegrity.matches(jdbc,payment.merchantId(),payment.orderId(),"DEDUCTED")) {
+                String repairFailure = tryRepairReservation(payment.merchantId(), payment.orderId());
+                if (repairFailure == null) {
+                    reviewReason = null;
+                    reservations = findReservations(payment.merchantId(), payment.orderId());
+                } else {
+                    reviewReason = truncateReviewReason(reviewReason + "；自动修复失败：" + repairFailure);
+                }
             }
 
             if (reviewReason == null) {
@@ -667,6 +694,323 @@ public class ConsumerPaymentService {
                 WHERE id=? AND merchant_id=?
                 """, transaction.getTransactionId(), Timestamp.valueOf(successTime),
                 payment.id(), payment.merchantId());
+    }
+
+    /**
+     * V46: re-settles a PAYMENT_REVIEW order whose payment is already recorded
+     * as SUCCESS. Returns true when the order was repaired, deducted and
+     * marked PAID. Returns false (order stays in PAYMENT_REVIEW) when the
+     * reservation was already deducted, partly deducted, or cannot be repaired.
+     * Runs inside the caller's settlement transaction.
+     */
+    private boolean retryReviewSettlement(PaymentRow payment, OrderPaymentRow order, LocalDateTime successTime) {
+        Long deducted = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? AND status='DEDUCTED'
+                """, Long.class, payment.merchantId(), payment.orderId());
+        if (deducted != null && deducted > 0) return false;
+        String repairFailure = tryRepairReservation(payment.merchantId(), payment.orderId());
+        if (repairFailure != null) {
+            jdbc.update("""
+                    UPDATE sales_order SET payment_review_reason=?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=? AND order_status='PAYMENT_REVIEW'
+                    """, truncateReviewReason("自动修复失败：" + repairFailure),
+                    payment.merchantId(), payment.orderId());
+            log.warn("支付异常订单自动修复失败，订单ID={}，原因={}", payment.orderId(), repairFailure);
+            return false;
+        }
+        List<ReservationAggregate> reservations = findReservations(payment.merchantId(), payment.orderId());
+        deductReservedInventory(payment.merchantId(), payment.orderId(), reservations);
+        jdbc.update("""
+                UPDATE sales_order
+                SET order_status='PAID', payment_status='PAID',
+                    paid_amount=?, paid_at=?, payment_review_reason=NULL,
+                    updated_at=NOW(3)
+                WHERE merchant_id=? AND id=?
+                """, order.paidAmount(),
+                Timestamp.valueOf(order.paidAt() == null ? successTime : order.paidAt()),
+                payment.merchantId(), payment.orderId());
+        OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
+        log.info("支付异常订单自动修复成功并继续发货，订单ID={}", payment.orderId());
+        return true;
+    }
+
+    /**
+     * V46: repairs a paid order's reservation inside the caller's settlement
+     * transaction. Returns null when the order now holds a complete RESERVED
+     * allocation that can be deducted, otherwise a short failure reason and
+     * the stale reservations are left untouched. Before any write it also
+     * verifies the stock ledger: for every warehouse/SKU touched,
+     * reserved_qty must equal the sum of all RESERVED rows, so a gap caused
+     * by a manual edit or another order fails to manual handling instead of
+     * being guessed. Throws (rolling the whole settlement back) only when a
+     * write that already passed planning fails, e.g. a concurrent stock change. Lock order follows the existing
+     * V40-2A order: order -> payment -> reservation -> warehouse -> stock.
+     * The re-plan is constrained to the order's original fulfillment_mode
+     * (SINGLE must be fulfilled by one warehouse, MULTI may split); the
+     * global multi-warehouse checkout flag is never consulted here.
+     */
+    private String tryRepairReservation(long merchantId, long orderId) {
+        // The order row is already locked by settleSuccessfulTransaction.
+        RepairScope scope = SalesOrderLock.byId(jdbc, merchantId, orderId, "warehouse_id,fulfillment_mode",
+                r -> r.next() ? new RepairScope(r.getLong(1), r.getString(2)) : null);
+        if (scope == null) return "订单不存在";
+        List<RepairItem> items = jdbc.query("""
+                SELECT id,sku_id,quantity FROM sales_order_item
+                WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                """, (r, n) -> new RepairItem(r.getLong(1), r.getLong(2), r.getLong(3)), merchantId, orderId);
+        if (items.isEmpty()) return "订单商品明细缺失";
+        List<RepairReservation> rows = jdbc.query("""
+                SELECT order_item_id,sku_id,warehouse_id,quantity,status
+                FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?
+                ORDER BY id FOR UPDATE
+                """, (r, n) -> new RepairReservation(r.getLong(1), r.getLong(2), r.getLong(3), r.getLong(4), r.getString(5)),
+                merchantId, orderId);
+        if (rows.stream().anyMatch(r -> "DEDUCTED".equals(r.status()))) return "预占已有扣减记录，需人工核实";
+        // Fast path: the current allocation is already complete and deductible.
+        if (!rows.isEmpty() && OrderReservationIntegrity.matches(jdbc, merchantId, orderId, "RESERVED")
+                && inventoryCanBeDeducted(merchantId, findReservations(merchantId, orderId))) return null;
+
+        Map<WarehouseStockLocks.StockKey, Long> staleByStock = new HashMap<>();
+        for (RepairReservation row : rows) {
+            if (!"RESERVED".equals(row.status())) continue;
+            staleByStock.merge(new WarehouseStockLocks.StockKey(row.warehouseId(), row.skuId()),
+                    row.quantity(), Long::sum);
+        }
+        Map<Long, Long> demandBySku = new TreeMap<>();
+        for (RepairItem item : items) demandBySku.merge(item.skuId(), item.quantity(), Long::sum);
+        List<Long> skuIds = demandBySku.keySet().stream().sorted().toList();
+        String placeholders = String.join(",", java.util.Collections.nCopies(skuIds.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(merchantId);
+        args.addAll(skuIds);
+        // Candidate warehouses in the same priority order as checkout:
+        // default warehouse first, then sort_order, then id.
+        List<WarehouseStockLocks.Warehouse> candidates = jdbc.query("""
+                SELECT DISTINCT w.id AS warehouse_id, w.warehouse_name, w.is_default, w.sort_order
+                FROM warehouse w JOIN inventory i ON i.merchant_id=w.merchant_id AND i.warehouse_id=w.id
+                WHERE w.merchant_id=? AND w.status=1 AND i.sku_id IN (""" + placeholders + """
+                )
+                ORDER BY w.is_default DESC, w.sort_order ASC, w.id ASC
+                """, (r, n) -> new WarehouseStockLocks.Warehouse(r.getLong(1), r.getString(2), 1,
+                r.getBoolean(3), r.getInt(4)), args.toArray());
+        if (candidates.isEmpty()) return "无可用仓库库存";
+        List<Long> warehouseIds = candidates.stream().map(WarehouseStockLocks.Warehouse::id).toList();
+        if (WarehouseStockLocks.warehousesShared(jdbc, merchantId, warehouseIds).size() != warehouseIds.size())
+            return "仓库不存在或已停用";
+        // Available stock after logically releasing this order's own stale
+        // reservations (their quantities are still inside reserved_qty).
+        List<WarehouseAllocationPlanner.Stock> stocks = new ArrayList<>();
+        for (WarehouseStockLocks.Warehouse warehouse : candidates) {
+            for (long skuId : skuIds) {
+                Long available = WarehouseStockLocks.stock(jdbc, merchantId, warehouse.id(), skuId,
+                        "on_hand_qty,reserved_qty", r -> {
+                            if (!r.next()) return null;
+                            long stale = staleByStock.getOrDefault(
+                                    new WarehouseStockLocks.StockKey(warehouse.id(), skuId), 0L);
+                            return Math.max(0L, r.getLong(1) - r.getLong(2) + stale);
+                        });
+                if (available != null && available > 0)
+                    stocks.add(new WarehouseAllocationPlanner.Stock(warehouse.id(), skuId, available));
+            }
+        }
+        WarehouseAllocationPlanner.Plan plan = WarehouseAllocationPlanner.plan(demandBySku, stocks);
+        if (!plan.fulfillable()) {
+            var shortage = plan.shortages().entrySet().stream().findFirst();
+            return shortage.map(e -> "可用库存不足，SKU=" + e.getKey() + "缺" + e.getValue() + "件").orElse("可用库存不足");
+        }
+        if ("SINGLE".equals(scope.mode()) && !plan.singleWarehouse()) return "单仓订单需整单同一仓库满足，当前须跨仓";
+
+        // Ledger soundness: for every warehouse/SKU the repair will touch,
+        // reserved_qty must equal the sum of all RESERVED rows. A gap means
+        // stock was moved by hand or another order's ledger is broken; the
+        // gap cannot be attributed to this order, so guessing could corrupt
+        // other orders and the repair must fail to manual handling.
+        Set<WarehouseStockLocks.StockKey> touched = new HashSet<>();
+        touched.addAll(staleByStock.keySet());
+        for (WarehouseAllocationPlanner.Allocation allocation : plan.allocations())
+            touched.add(new WarehouseStockLocks.StockKey(allocation.warehouseId(), allocation.skuId()));
+        for (WarehouseStockLocks.StockKey key : touched) {
+            Long rowSum = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(quantity),0) FROM sales_order_item_reservation
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND status='RESERVED'
+                    """, Long.class, merchantId, key.warehouse(), key.sku());
+            Long reservedQty = WarehouseStockLocks.stock(jdbc, merchantId, key.warehouse(), key.sku(),
+                    "reserved_qty", r -> r.next() ? r.getLong(1) : null);
+            if (reservedQty == null || rowSum == null || reservedQty.longValue() != rowSum.longValue())
+                return "库存预占账与明细不一致，需人工核实";
+        }
+
+        // Planning succeeded: release the stale reservations, then reserve the
+        // new plan. Every write below is guarded and rolls the settlement back
+        // on a concurrent change, so a half-repaired order can never commit.
+        List<ReservationAggregate> staleAggregates = staleByStock.entrySet().stream()
+                .map(e -> new ReservationAggregate(e.getKey().warehouse(), e.getKey().sku(), e.getValue()))
+                .sorted(Comparator.comparingLong(ReservationAggregate::warehouseId)
+                        .thenComparingLong(ReservationAggregate::skuId))
+                .toList();
+        for (ReservationAggregate stale : staleAggregates) {
+            int released = jdbc.update("""
+                    UPDATE inventory SET reserved_qty=reserved_qty-?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND reserved_qty>=?
+                    """, stale.quantity(), merchantId, stale.warehouseId(), stale.skuId(), stale.quantity());
+            if (released != 1) throw new IllegalStateException("支付核实修复释放预占失败，订单ID=" + orderId + "，SKU=" + stale.skuId());
+            insertInventoryTxn(merchantId, stale.warehouseId(), stale.skuId(), "RELEASE",
+                    0, -stale.quantity(), orderId, "支付核实预占异常释放重占");
+        }
+        if (!staleAggregates.isEmpty()) {
+            jdbc.update("""
+                    UPDATE sales_order_item_reservation SET status='RELEASED', updated_at=NOW(3)
+                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                    """, merchantId, orderId);
+        }
+        // Keep the order's reservation rows in a single status: the rest of
+        // the codebase (OrderReservationIntegrity, refund restock, task
+        // generation) requires every row of an order to share one status.
+        // Rows superseded by the new plan are deleted; the release itself
+        // stays recorded in inventory_txn. Rows already referenced by a
+        // fulfillment item are never deleted; if one blocks the repair, the
+        // final verification below fails and the settlement rolls back.
+        jdbc.update("""
+                DELETE r FROM sales_order_item_reservation r
+                WHERE r.merchant_id=? AND r.order_id=? AND r.status='RELEASED'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM order_fulfillment_item f
+                      WHERE f.merchant_id=r.merchant_id AND f.order_id=r.order_id
+                        AND f.warehouse_id=r.warehouse_id AND f.order_item_id=r.order_item_id)
+                """, merchantId, orderId);
+        // Split the SKU-level plan back to order items, in item order.
+        Map<WarehouseStockLocks.StockKey, Long> remainingByStock = new LinkedHashMap<>();
+        for (WarehouseAllocationPlanner.Allocation allocation : plan.allocations())
+            remainingByStock.merge(new WarehouseStockLocks.StockKey(allocation.warehouseId(), allocation.skuId()),
+                    allocation.quantity(), Long::sum);
+        for (RepairItem item : items) {
+            long remaining = item.quantity();
+            for (WarehouseAllocationPlanner.Allocation allocation : plan.allocations()) {
+                if (remaining == 0) break;
+                if (allocation.skuId() != item.skuId()) continue;
+                var key = new WarehouseStockLocks.StockKey(allocation.warehouseId(), allocation.skuId());
+                long available = remainingByStock.getOrDefault(key, 0L);
+                if (available == 0) continue;
+                long quantity = Math.min(remaining, available);
+                jdbc.update("""
+                        INSERT INTO sales_order_item_reservation
+                            (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
+                        VALUES (?, ?, ?, ?, ?, ?, 'RESERVED')
+                        """, merchantId, orderId, item.id(), allocation.warehouseId(), item.skuId(), quantity);
+                remainingByStock.put(key, available - quantity);
+                remaining -= quantity;
+            }
+            if (remaining != 0) throw new IllegalStateException("支付核实修复分配数量不足，订单ID=" + orderId);
+        }
+        for (WarehouseAllocationPlanner.Allocation allocation : plan.allocations()) {
+            int reserved = jdbc.update("""
+                    UPDATE inventory SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                      AND on_hand_qty-reserved_qty>=?
+                    """, allocation.quantity(), merchantId, allocation.warehouseId(), allocation.skuId(), allocation.quantity());
+            if (reserved != 1) throw new IllegalStateException("支付核实修复重新预占失败，订单ID=" + orderId + "，SKU=" + allocation.skuId());
+            insertInventoryTxn(merchantId, allocation.warehouseId(), allocation.skuId(), "RESERVE",
+                    0, allocation.quantity(), orderId, "支付核实预占异常重新预占");
+        }
+        long primaryWarehouseId = plan.allocations().getFirst().warehouseId();
+        // The fulfillment mode follows the allocation, as it does at checkout:
+        // a MULTI order that can now be fulfilled by one warehouse becomes SINGLE.
+        boolean modeChanged = "MULTI".equals(scope.mode()) && plan.singleWarehouse();
+        if (primaryWarehouseId != scope.warehouseId() || modeChanged) {
+            jdbc.update("""
+                    UPDATE sales_order SET warehouse_id=?, fulfillment_mode=?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=?
+                    """, primaryWarehouseId, modeChanged ? "SINGLE" : scope.mode(), merchantId, orderId);
+        }
+        if (!OrderReservationIntegrity.matches(jdbc, merchantId, orderId, "RESERVED")
+                || !inventoryCanBeDeducted(merchantId, findReservations(merchantId, orderId)))
+            throw new IllegalStateException("支付核实修复后预占校验未通过，订单ID=" + orderId);
+        return null;
+    }
+
+    /**
+     * V46: scheduled sweep for PAYMENT_REVIEW orders whose payment is already
+     * recorded as SUCCESS. Re-queries WeChat per order (outside any lock) and
+     * re-runs settlement with reservation repair. Returns how many orders
+     * left PAYMENT_REVIEW as PAID. Orders whose remote state is not SUCCESS
+     * are left untouched for manual handling; the 15-minute rule and the
+     * existing pending-payment reconciliation are unchanged.
+     */
+    public int resolvePaymentReviews() {
+        if (!wechat.isEnabled()) return 0;
+        List<ReviewCandidate> candidates = inTransaction(() -> jdbc.query("""
+                SELECT o.merchant_id, o.id AS order_id, o.order_no, p.out_trade_no
+                FROM sales_order o
+                JOIN payment_transaction p ON p.id=(
+                    SELECT p2.id FROM payment_transaction p2
+                    WHERE p2.merchant_id=o.merchant_id AND p2.order_id=o.id
+                    ORDER BY p2.attempt_no DESC LIMIT 1
+                )
+                WHERE o.order_status='PAYMENT_REVIEW' AND o.payment_status='PAID'
+                  AND p.status='SUCCESS'
+                ORDER BY o.id
+                LIMIT 100
+                """, (rs, rowNum) -> new ReviewCandidate(rs.getLong("merchant_id"), rs.getLong("order_id"),
+                rs.getString("order_no"), rs.getString("out_trade_no"))));
+        int resolved = 0;
+        for (ReviewCandidate candidate : candidates) {
+            Boolean eligible = inTransaction(() -> {
+                String state = SalesOrderLock.byNumberSkipLocked(jdbc, candidate.merchantId(), candidate.orderNo(),
+                        "order_status,payment_status",
+                        rs -> rs.next() ? rs.getString(1) + "/" + rs.getString(2) : null);
+                return "PAYMENT_REVIEW/PAID".equals(state);
+            });
+            if (!Boolean.TRUE.equals(eligible)) continue;
+            try {
+                Transaction remote = wechat.query(candidate.outTradeNo());
+                if (!matchesRemote(candidate.outTradeNo(), remote)) continue;
+                if (!isSuccess(remote)) {
+                    log.warn("支付异常订单微信查单不是成功状态，订单号={}，状态={}",
+                            candidate.orderNo(), remote.getTradeState());
+                    continue;
+                }
+                settleSuccessfulTransaction(remote);
+                String state = jdbc.query("""
+                        SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?
+                        """, rs -> rs.next() ? rs.getString(1) : null,
+                        candidate.merchantId(), candidate.orderId());
+                if ("PAID".equals(state)) resolved++;
+            } catch (ServiceException exception) {
+                if (!isOrderNotExist(exception)) {
+                    log.warn("支付异常订单查单失败，订单号={}，错误码={}",
+                            candidate.orderNo(), exception.getErrorCode());
+                }
+            } catch (RuntimeException exception) {
+                log.warn("支付异常订单自动核实失败，订单号={}", candidate.orderNo());
+            }
+        }
+        return resolved;
+    }
+
+    private String truncateReviewReason(String reason) {
+        if (reason == null) return null;
+        // sales_order.payment_review_reason is VARCHAR(255).
+        return reason.length() <= 255 ? reason : reason.substring(0, 255);
+    }
+
+    /**
+     * V46: inventory_txn has one row per (order, warehouse, SKU, type)
+     * (uk_inventory_txn_reference), so a repair that reserves/releases the
+     * same key again accumulates into the existing row instead of violating
+     * the unique key. The summed deltas stay correct; the row keeps its
+     * original remark and creation time.
+     */
+    private void insertInventoryTxn(long merchantId, long warehouseId, long skuId, String txnType,
+                                    long onHandDelta, long reservedDelta, long orderId, String remark) {
+        jdbc.update("""
+                INSERT INTO inventory_txn (merchant_id, warehouse_id, sku_id, txn_type,
+                     on_hand_delta, reserved_delta, reference_type, reference_id, remark)
+                VALUES (?, ?, ?, ?, ?, ?, 'SALES_ORDER', ?, ?) AS new_txn
+                ON DUPLICATE KEY UPDATE
+                    inventory_txn.on_hand_delta=inventory_txn.on_hand_delta+new_txn.on_hand_delta,
+                    inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta
+                """, merchantId, warehouseId, skuId, txnType, onHandDelta, reservedDelta, orderId, remark);
     }
 
     private List<ReservationAggregate> findReservations(long merchantId, long orderId) {
@@ -968,6 +1312,12 @@ public class ConsumerPaymentService {
     ) {}
 
     private record ReservationAggregate(long warehouseId, long skuId, long quantity) {}
+
+    // V46 repair helpers.
+    private record RepairScope(long warehouseId, String mode) {}
+    private record RepairItem(long id, long skuId, long quantity) {}
+    private record RepairReservation(long itemId, long skuId, long warehouseId, long quantity, String status) {}
+    private record ReviewCandidate(long merchantId, long orderId, String orderNo, String outTradeNo) {}
 
     private record ExpiredCandidate(
             long orderId, String orderNo, String outTradeNo, String paymentState
