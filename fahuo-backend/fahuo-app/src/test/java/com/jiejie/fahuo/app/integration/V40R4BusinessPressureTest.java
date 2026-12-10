@@ -305,7 +305,7 @@ class V40R4BusinessPressureTest {
                 long from=j%2==0?f.a:f.b,to=j%2==0?f.b:f.a;
                 var op=f.warehouses.submit(f.m,f.actor,new AdminWarehouseService.OperationCommand(key("transfer"),"TRANSFER",from,to,f.sku,1L,"调拨"));
                 calls.add(()->f.warehouses.review(f.m,op.id(),f.reviewer,true,"复核").status());
-                calls.add(()->f.warehouses.review(f.m,op.id(),f.reviewer,true,"重复复核").status());
+                calls.add(()->f.warehouses.review(f.m,op.id(),f.reviewer,true,"复核").status());
             }
             for(int j=0;j<2;j++)calls.add(()->{purchase.reviewMove(f.m,po.id(),receive.id(),f.reviewer,true,"采购复核");return "APPROVED";});
             for(String s:run(calls))assertEquals("APPROVED",s);
