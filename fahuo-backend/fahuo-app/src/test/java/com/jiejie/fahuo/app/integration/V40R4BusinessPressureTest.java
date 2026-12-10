@@ -399,7 +399,7 @@ class V40R4BusinessPressureTest {
         ExecutorService pool=Executors.newFixedThreadPool(3);
         Future<?> blocker=pool.submit(()->{
             tx.execute(status->{
-                jdbc.queryForObject("SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",
+                jdbc.queryForObject("SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR SHARE",
                         Long.class,f.m,f.a);
                 jdbc.queryForObject("SELECT id FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
                         Long.class,f.m,f.a,f.sku);
