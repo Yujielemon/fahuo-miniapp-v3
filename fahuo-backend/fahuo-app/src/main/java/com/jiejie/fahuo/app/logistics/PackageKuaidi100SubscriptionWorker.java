@@ -83,12 +83,15 @@ public class PackageKuaidi100SubscriptionWorker {
             List<Job> due=jdbc.query("""
                     SELECT id,merchant_id,package_waybill_id,attempt_count,max_attempts
                     FROM logistics_package_provider_job
-                    WHERE status IN ('PENDING','RETRY') AND next_attempt_at<=NOW(3)
+                    WHERE (status IN ('PENDING','RETRY') AND next_attempt_at<=NOW(3))
+                       OR (status='PROCESSING' AND updated_at<=DATE_SUB(NOW(3),INTERVAL 5 MINUTE))
                     ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED
                     """,(r,n)->new Job(r.getLong(1),r.getLong(2),r.getLong(3),r.getInt(4)+1,r.getInt(5)));
+            // PROCESSING is a five-minute lease. Reclaim stale rows left behind by a crashed runner.
             for(Job job:due)jdbc.update("""
                     UPDATE logistics_package_provider_job SET status='PROCESSING',attempt_count=?,updated_at=NOW(3)
-                    WHERE id=? AND status IN ('PENDING','RETRY')
+                    WHERE id=? AND (status IN ('PENDING','RETRY')
+                       OR (status='PROCESSING' AND updated_at<=DATE_SUB(NOW(3),INTERVAL 5 MINUTE)))
                     """,job.attempt(),job.id());
             return due;
         });
