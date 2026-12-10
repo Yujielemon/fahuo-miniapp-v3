@@ -407,10 +407,11 @@ public class PackageWaybillService {
             String decision,String evidenceReference,String note) {
         validateResolutionEvidence(decision,evidenceReference,note,
                 Set.of("CONFIRMED_CANCELLED","CONFIRMED_ACTIVE"));
-        decision=decision.trim();
+        String normalizedDecision=decision.trim();
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
+            if("CONFIRMED_ACTIVE".equals(normalizedDecision))
             Fulfillment task=lockFulfillment(merchantId,fulfillmentId,locator.orderId());
             PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
             CancelResolutionContext current=jdbc.query("""
@@ -420,12 +421,12 @@ public class PackageWaybillService {
                     """,r->r.next()?new CancelResolutionContext(r.getString(1),r.getString(2),r.getLong(3)):null,
                     merchantId,fulfillmentId,packageId,waybillId);
             if(current==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
-            if("CONFIRMED_CANCELLED".equals(decision)
+            if("CONFIRMED_CANCELLED".equals(normalizedDecision)
                     &&"VOID".equals(current.status())&&"SUCCESS".equals(current.cancelStatus()))
                 return get(merchantId,fulfillmentId,packageId,waybillId);
             if(!"ACTIVE".equals(current.status())||!"UNKNOWN".equals(current.cancelStatus()))
                 bad("PACKAGE_CANCEL_RECONCILE_STATE","只有取消结果未知的有效运单允许人工核对");
-            if("CONFIRMED_CANCELLED".equals(decision)) {
+            if("CONFIRMED_CANCELLED".equals(normalizedDecision)) {
                 int changed=jdbc.update("""
                         UPDATE logistics_package_waybill SET status='VOID',label_order_status='CANCELLED',
                         cancel_status='SUCCESS',cancelled_at=NOW(3),label_url=NULL,
@@ -453,7 +454,7 @@ public class PackageWaybillService {
             }
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_CANCEL_RECONCILED",
                     "LOGISTICS_PACKAGE_WAYBILL",waybillId,
-                    resolutionDescription("取消核对",decision,evidenceReference,note),null,null);
+                    resolutionDescription("取消核对",normalizedDecision,evidenceReference,note),null,null);
             return get(merchantId,fulfillmentId,packageId,waybillId);
         });
     }
@@ -462,7 +463,7 @@ public class PackageWaybillService {
             String decision,String evidenceReference,String note) {
         validateResolutionEvidence(decision,evidenceReference,note,
                 Set.of("CONFIRMED_PRINTED","CONFIRMED_NOT_PRINTED"));
-        decision=decision.trim();
+        String normalizedDecision=decision.trim();
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
@@ -477,9 +478,9 @@ public class PackageWaybillService {
                     """,r->r.next()?new PrintResolutionContext(r.getString(1),r.getString(2),r.getString(3),
                     r.getString(4),r.getString(5)):null,merchantId,fulfillmentId,packageId,waybillId);
             if(current==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
-            if("CONFIRMED_PRINTED".equals(decision)&&"SUCCESS".equals(current.printStatus()))
+            if("CONFIRMED_PRINTED".equals(normalizedDecision)&&"SUCCESS".equals(current.printStatus()))
                 return get(merchantId,fulfillmentId,packageId,waybillId);
-            if("CONFIRMED_NOT_PRINTED".equals(decision)&&"FAILED".equals(current.printStatus()))
+            if("CONFIRMED_NOT_PRINTED".equals(normalizedDecision)&&"FAILED".equals(current.printStatus()))
                 return get(merchantId,fulfillmentId,packageId,waybillId);
             boolean cloudPending="PENDING".equals(current.printStatus())
                     &&Set.of("CLOUD","ORDERFIRST").contains(current.printType());
@@ -488,7 +489,7 @@ public class PackageWaybillService {
                     ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())
                     ||(!"UNKNOWN".equals(current.printStatus())&&!cloudPending))
                 bad("PACKAGE_PRINT_RECONCILE_STATE","只有打印结果未知，或云打印回调超时的未发货包裹允许人工核对");
-            String next="CONFIRMED_PRINTED".equals(decision)?"SUCCESS":"FAILED";
+            String next="CONFIRMED_PRINTED".equals(normalizedDecision)?"SUCCESS":"FAILED";
             String errorCode="SUCCESS".equals(next)?null:"MANUAL_PRINT_NOT_COMPLETED";
             String errorMessage="SUCCESS".equals(next)?null:"人工核实面单尚未打印成功；允许重新打印或取消";
             int changed=jdbc.update("""
@@ -499,7 +500,7 @@ public class PackageWaybillService {
             if(changed!=1)bad("PACKAGE_PRINT_RECONCILE_RACE","打印状态已变化，请刷新后重新核对");
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_PRINT_RECONCILED",
                     "LOGISTICS_PACKAGE_WAYBILL",waybillId,
-                    resolutionDescription("打印核对",decision,evidenceReference,note),null,null);
+                    resolutionDescription("打印核对",normalizedDecision,evidenceReference,note),null,null);
             return get(merchantId,fulfillmentId,packageId,waybillId);
         });
     }
