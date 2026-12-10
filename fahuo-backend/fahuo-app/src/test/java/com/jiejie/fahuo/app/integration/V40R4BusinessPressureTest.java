@@ -336,4 +336,217 @@ class V40R4BusinessPressureTest {
         assertEquals(5,reserved(f));assertEquals(10,onHand(f));integrity(f);
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
     }
+
+    private long addSku(Fixture f,String skuCode) {
+        long product=id("SELECT id FROM product WHERE merchant_id=? AND style_code='R4-STYLE'",f.m);
+        jdbc.update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,color_name,size_name,status)
+                VALUES(?,?,?,'blue','L',1)
+                """,f.m,product,skuCode);
+        return id("SELECT id FROM product_sku WHERE merchant_id=? AND sku_code=?",f.m,skuCode);
+    }
+
+    private void addInventory(Fixture f,long warehouse,long sku,long quantity) {
+        jdbc.update("""
+                INSERT INTO inventory
+                    (merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty,cost_qty,cost_value)
+                VALUES(?,?,?,?,0,?,?)
+                """,f.m,warehouse,sku,quantity,quantity,BigDecimal.valueOf(quantity*20L));
+    }
+
+    private Buyer buyerForSku(Fixture f,long skuId,int quantity) {
+        String n=key("buyer");
+        jdbc.update("INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status) VALUES(?,?,?, ?,1)",f.m,n,n,n);
+        long c=id("SELECT id FROM customer WHERE merchant_id=? AND wx_openid=?",f.m,n);
+        var principal=new ConsumerPrincipal(c,f.m,n);
+        jdbc.update("INSERT INTO consumer_cart(merchant_id,customer_id) VALUES(?,?)",f.m,c);
+        long cart=id("SELECT id FROM consumer_cart WHERE merchant_id=? AND customer_id=?",f.m,c);
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,?,1)",
+                f.m,cart,skuId,quantity);
+        var address=tx.execute(s->f.addresses.create(principal,new ConsumerAddressService.AddressCommand(
+                "测试","13800138000","浙江省","杭州市","西湖区","测试地址",null,true)));
+        return new Buyer(principal,address.id(),n);
+    }
+
+    private Buyer buyerForSkus(Fixture f,List<Long> skuIds) {
+        String n=key("buyer-multi-sku");
+        jdbc.update("INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status) VALUES(?,?,?, ?,1)",f.m,n,n,n);
+        long c=id("SELECT id FROM customer WHERE merchant_id=? AND wx_openid=?",f.m,n);
+        var principal=new ConsumerPrincipal(c,f.m,n);
+        jdbc.update("INSERT INTO consumer_cart(merchant_id,customer_id) VALUES(?,?)",f.m,c);
+        long cart=id("SELECT id FROM consumer_cart WHERE merchant_id=? AND customer_id=?",f.m,c);
+        for(long skuId:skuIds) {
+            jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,?,1)",
+                    f.m,cart,skuId,1);
+        }
+        var address=tx.execute(s->f.addresses.create(principal,new ConsumerAddressService.AddressCommand(
+                "测试","13800138000","浙江省","杭州市","西湖区","测试地址",null,true)));
+        return new Buyer(principal,address.id(),n);
+    }
+
+    @Test void differentSkuDifferentWarehouseCheckoutDoesNotWaitOnUnrelatedWarehouseLocks() throws Exception {
+        Fixture f=fixture("sku-warehouse-isolation",1,0);
+        long skuB=addSku(f,"R4-SKU-ISOLATED-B");
+        addInventory(f,f.a,skuB,0);
+        addInventory(f,f.b,skuB,1);
+        Buyer buyerA=buyerForSku(f,f.sku,1);
+        Buyer buyerB=buyerForSku(f,skuB,1);
+        String keyA=key("checkout-warehouse-a");
+        String keyB=key("checkout-warehouse-b");
+
+        CountDownLatch lockHeld=new CountDownLatch(1);
+        CountDownLatch releaseLock=new CountDownLatch(1);
+        ExecutorService pool=Executors.newFixedThreadPool(3);
+        Future<?> blocker=pool.submit(()->tx.execute(status->{
+            jdbc.queryForObject("SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",
+                    Long.class,f.m,f.a);
+            jdbc.queryForObject("SELECT id FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
+                    Long.class,f.m,f.a,f.sku);
+            lockHeld.countDown();
+            try {
+                if(!releaseLock.await(20,TimeUnit.SECONDS))
+                    throw new IllegalStateException("test warehouse/SKU lock was not released");
+            } catch(InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("test lock holder interrupted",ex);
+            }
+            return null;
+        }));
+
+        Future<ConsumerOrderService.OrderView> orderA=null;
+        Future<ConsumerOrderService.OrderView> orderB=null;
+        try {
+            assertTrue(lockHeld.await(10,TimeUnit.SECONDS),"warehouse A and SKU A locks should be held");
+            CountDownLatch ready=new CountDownLatch(2);
+            CountDownLatch start=new CountDownLatch(1);
+            orderA=pool.submit(()->{
+                ready.countDown();
+                if(!start.await(15,TimeUnit.SECONDS))throw new IllegalStateException("checkout start barrier timeout");
+                return checkout(f,buyerA,keyA);
+            });
+            orderB=pool.submit(()->{
+                ready.countDown();
+                if(!start.await(15,TimeUnit.SECONDS))throw new IllegalStateException("checkout start barrier timeout");
+                return checkout(f,buyerB,keyB);
+            });
+            assertTrue(ready.await(10,TimeUnit.SECONDS),"both checkout workers should be ready");
+            start.countDown();
+
+            ConsumerOrderService.OrderView resultB=orderB.get(10,TimeUnit.SECONDS);
+            assertEquals(f.b,id("SELECT warehouse_id FROM sales_order WHERE merchant_id=? AND id=?",
+                    f.m,resultB.orderId()),"SKU B must allocate to its own warehouse while warehouse A is locked");
+            assertFalse(blocker.isDone(),"warehouse A lock must remain held while independent checkout finishes");
+
+            long waitDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            boolean waitingOnSkuA=false;
+            while(System.nanoTime()<waitDeadline&&!waitingOnSkuA) {
+                waitingOnSkuA=id("""
+                        SELECT COUNT(*)
+                        FROM performance_schema.data_lock_waits w
+                        JOIN performance_schema.data_locks requested
+                          ON requested.ENGINE=w.ENGINE
+                         AND requested.ENGINE_LOCK_ID=w.REQUESTING_ENGINE_LOCK_ID
+                        WHERE requested.OBJECT_SCHEMA=DATABASE()
+                          AND requested.OBJECT_NAME='inventory'
+                          AND requested.LOCK_STATUS='WAITING'
+                        """)>0;
+                if(!waitingOnSkuA)Thread.sleep(50);
+            }
+            assertTrue(waitingOnSkuA,"SKU A checkout should wait on its own inventory row, not finish against a locked row");
+
+            releaseLock.countDown();
+            blocker.get(15,TimeUnit.SECONDS);
+            ConsumerOrderService.OrderView resultA=orderA.get(15,TimeUnit.SECONDS);
+            assertEquals(f.a,id("SELECT warehouse_id FROM sales_order WHERE merchant_id=? AND id=?",
+                    f.m,resultA.orderId()));
+            assertEquals(1,id("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                    f.m,f.a,f.sku));
+            assertEquals(1,id("SELECT reserved_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                    f.m,f.b,skuB));
+            assertEquals(2,id("SELECT COUNT(*) FROM sales_order WHERE merchant_id=?",f.m));
+            integrity(f);
+        } finally {
+            releaseLock.countDown();
+            try { blocker.get(15,TimeUnit.SECONDS); } catch(Exception ignored) {}
+            pool.shutdownNow();
+            assertTrue(pool.awaitTermination(10,TimeUnit.SECONDS),"warehouse/SKU checkout workers should stop");
+        }
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
+    @Test void oneOrderWithDifferentSkusSplitsAcrossWarehousesAndPacksConcurrently() throws Exception {
+        Fixture f=fixture("multi-sku-multi-warehouse",1,0);
+        long skuB=addSku(f,"R4-SKU-MULTI-B");
+        addInventory(f,f.a,skuB,0);
+        addInventory(f,f.b,skuB,1);
+        ReflectionTestUtils.setField(f.orders,"multiWarehouseCheckoutEnabled",true);
+
+        Buyer buyer=buyerForSkus(f,List.of(f.sku,skuB));
+        ConsumerOrderService.OrderView order=checkout(f,buyer,key("multi-sku-order"));
+        f.payments.handleVerifiedNotification(payment(f,buyer,order));
+        assertEquals("MULTI",state("SELECT fulfillment_mode FROM sales_order WHERE merchant_id=? AND id=?",
+                f.m,order.orderId()));
+
+        List<Long> tasks=jdbc.queryForList("""
+                SELECT id FROM order_fulfillment
+                WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id
+                """,Long.class,f.m,order.orderId());
+        assertEquals(2,tasks.size(),"two different SKUs with disjoint stock must create two warehouse tasks");
+
+        Map<Long,Long> expectedSkuByWarehouse=Map.of(f.a,f.sku,f.b,skuB);
+        List<Long> itemIds=new ArrayList<>();
+        for(long task:tasks) {
+            long warehouse=id("SELECT warehouse_id FROM order_fulfillment WHERE merchant_id=? AND id=?",f.m,task);
+            long sku=id("""
+                    SELECT oi.sku_id
+                    FROM order_fulfillment_item fi
+                    JOIN sales_order_item oi
+                      ON oi.merchant_id=fi.merchant_id AND oi.order_id=fi.order_id AND oi.id=fi.order_item_id
+                    WHERE fi.merchant_id=? AND fi.fulfillment_id=?
+                    """,f.m,task);
+            assertEquals(expectedSkuByWarehouse.get(warehouse),sku,
+                    "each fulfillment task must contain the SKU reserved from that warehouse");
+            f.fulfillment.startPicking(f.m,task,f.actor);
+            itemIds.add(id("SELECT order_item_id FROM order_fulfillment_item WHERE merchant_id=? AND fulfillment_id=?",
+                    f.m,task));
+        }
+
+        List<Callable<Long>> createPackages=new ArrayList<>();
+        for(int i=0;i<tasks.size();i++) {
+            long task=tasks.get(i);
+            long item=itemIds.get(i);
+            String requestKey=key("multi-sku-package");
+            createPackages.add(()->{
+                f.fulfillment.createPackage(f.m,task,f.actor,
+                        new AdminFulfillmentService.CreatePackageCommand(requestKey,
+                                List.of(new AdminFulfillmentService.PackageItemCommand(item,1L)),null));
+                return id("SELECT id FROM logistics_package WHERE merchant_id=? AND fulfillment_id=? AND request_key=?",
+                        f.m,task,requestKey);
+            });
+        }
+        List<Long> packageIds=run(createPackages);
+        List<Callable<String>> packPackages=new ArrayList<>();
+        for(int i=0;i<tasks.size();i++) {
+            long task=tasks.get(i);
+            long packageId=packageIds.get(i);
+            packPackages.add(()->{
+                f.fulfillment.packPackage(f.m,task,packageId,f.actor);
+                return state("SELECT status FROM logistics_package WHERE merchant_id=? AND id=?",f.m,packageId);
+            });
+        }
+        for(String status:run(packPackages))assertEquals("PACKED",status);
+        for(int i=0;i<tasks.size();i++) {
+            assertEquals("PACKED",state("SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
+                    f.m,tasks.get(i)));
+        }
+
+        assertEquals(0,id("SELECT SUM(on_hand_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",f.m,f.sku));
+        assertEquals(0,id("SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",f.m,f.sku));
+        assertEquals(0,id("SELECT SUM(on_hand_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",f.m,skuB));
+        assertEquals(0,id("SELECT SUM(reserved_qty) FROM inventory WHERE merchant_id=? AND sku_id=?",f.m,skuB));
+        txnCount(f,order.orderId(),"DEDUCT",2);
+        integrity(f);
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
 }
