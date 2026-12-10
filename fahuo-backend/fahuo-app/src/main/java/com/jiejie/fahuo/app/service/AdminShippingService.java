@@ -190,7 +190,9 @@ public class AdminShippingService {
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
                 // Same order lock as payment settlement/refund creation. Re-check at final confirmation.
                 orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
-                requireNoUnresolvedLabelOrders(m,t.id());
+                List<String> labelOrderStatuses=lockLabelOrderStatuses(m,t.id());
+                if(labelOrderStatuses.contains("PENDING")||labelOrderStatuses.contains("UNKNOWN"))
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对申请结果，禁止直接换单发货");
                 ActiveWaybill label=jdbc.query("""
                         SELECT id,provider,carrier_code,tracking_no,cancel_status,print_status
                         FROM logistics_waybill
@@ -204,10 +206,14 @@ public class AdminShippingService {
                         bad("SHIPPING_LABEL_CANCEL_UNRESOLVED","电子面单取消正在处理、结果未知或状态不一致，核实前禁止发货");
                     if("PENDING".equals(label.printStatus())||"UNKNOWN".equals(label.printStatus()))
                         bad("SHIPPING_PRINT_PENDING","电子面单打印仍在处理中或结果未知，请先核实打印状态");
+                    if("KUAIDI100".equals(label.provider())&&!labelOrderStatuses.contains("SUCCESS"))
+                        bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100有效运单缺少成功的申请记录，请先核对");
+                    if(!"KUAIDI100".equals(label.provider())&&labelOrderStatuses.contains("SUCCESS"))
+                        bad("SHIPPING_LABEL_RESULT_UNKNOWN","存在已成功但未关联快递100有效运单的申请，请先核对");
                     String labelCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label.carrierCode());
                     if(!Objects.equals(labelCarrier,carrierCode)||!label.trackingNo().equals(tracking))
                         bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
-                } else if(hasSuccessfulLabelOrder(m,t.id())) {
+                } else if(labelOrderStatuses.contains("SUCCESS")) {
                     bad("SHIPPING_LABEL_RESULT_UNKNOWN","存在已成功但未关联有效运单的电子面单，请先核对快递100");
                 }
                 if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code IN (?,?) AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,legacyCarrierCode,tracking,t.id()).isEmpty())
@@ -291,21 +297,20 @@ public class AdminShippingService {
         Integer status=row==null?null:row.status();
         if(!Objects.equals(status,1))bad("SHIPPING_WAREHOUSE_DISABLED","原订单仓库不可用");
     }
-    private void requireNoUnresolvedLabelOrders(long merchantId,long taskId) {
-         List<Long> unresolved=jdbc.query("""
-                 SELECT id FROM logistics_label_order
-                 WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN')
+    private List<String> lockLabelOrderStatuses(long merchantId,long taskId) {
+         return jdbc.query("""
+                 SELECT status FROM logistics_label_order
+                 WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN','SUCCESS')
                  ORDER BY id FOR UPDATE
-                 """,(r,n)->r.getLong(1),merchantId,taskId);
-         if(!unresolved.isEmpty())
+                 """,(r,n)->r.getString(1),merchantId,taskId);
+     }
+     private void requireNoUnresolvedLabelOrders(long merchantId,long taskId) {
+         List<String> statuses=lockLabelOrderStatuses(merchantId,taskId);
+         if(statuses.contains("PENDING")||statuses.contains("UNKNOWN"))
              bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对申请结果，禁止取消、重新开启或发货");
      }
      private boolean hasSuccessfulLabelOrder(long merchantId,long taskId) {
-         return !jdbc.query("""
-                 SELECT id FROM logistics_label_order
-                 WHERE merchant_id=? AND task_id=? AND status='SUCCESS'
-                 ORDER BY id FOR UPDATE
-                 """,(r,n)->r.getLong(1),merchantId,taskId).isEmpty();
+         return lockLabelOrderStatuses(merchantId,taskId).contains("SUCCESS");
      }
      private Task task(long m,long id){
         return jdbc.query("SELECT id,warehouse_id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",r->r.next()?new Task(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5)):null,m,id);
