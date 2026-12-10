@@ -25,7 +25,12 @@
    <input class="nickname-input" type="nickname" value="{{nicknameDraft}}" maxlength="32" placeholder="设置昵称" bindinput="onNicknameInput"/>
   </view>
   <button class="save-profile" loading="{{profileSaving}}" disabled="{{profileSaving||avatarUploading}}" bindtap="saveProfile">保存昵称</button>
-  <view class="hint">点击头像可更换头像；昵称由你主动设置并保存。</view>
+  <view class="hint">点击上方头像可更换头像；昵称由你主动设置并保存。</view>
+  <view class="phone-row" wx:if="{{!profile.phoneBound}}">
+   <view class="phone-description">手机号：尚未绑定（选填）</view>
+   <button class="phone-consent" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber" loading="{{phoneBinding}}" disabled="{{phoneBinding}}">授权微信手机号</button>
+  </view>
+  <view class="phone-bound" wx:else>手机号：{{profile.phoneMasked}}</view>
  </view>
 
  <view class="card"><view class="heading"><text>我的订单</text><text class="link" data-filter="ALL" bindtap="goOrders">全部订单 ›</text></view>
