@@ -707,7 +707,7 @@ public class PackageWaybillService {
                 SELECT w.id,w.fulfillment_id,w.package_id,p.package_no,o.order_no,w.carrier_code,w.tracking_no,
                        w.status,w.label_url,w.label_order_status,w.print_status,w.cancel_status,w.kuaidi100_task_id,
                        w.provider_error_code,w.provider_error_message,w.label_created_at,w.shipped_at,w.cancelled_at,
-                       l.id AS label_order_id,l.status AS request_status
+                       l.id AS label_order_id,l.status AS request_status,w.sync_status,CAST(w.track_json AS CHAR),w.track_at
                 FROM logistics_package_waybill w
                 JOIN logistics_package p ON p.merchant_id=w.merchant_id AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
                 JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
@@ -717,7 +717,8 @@ public class PackageWaybillService {
                 """,(r,n)->new WaybillView(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5),
                 r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),
                 r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),
-                r.getObject(17,LocalDateTime.class),r.getObject(18,LocalDateTime.class),r.getLong(19),r.getString(20)),
+                r.getObject(17,LocalDateTime.class),r.getObject(18,LocalDateTime.class),r.getLong(19),r.getString(20),
+                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class)),
                 merchantId,fulfillmentId,packageId);
     }
 
