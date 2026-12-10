@@ -1,7 +1,8 @@
 name: Admin and Backend CI
 
-# Push and pull_request events for the same source branch share one slot.
-# A newer commit supersedes stale queued/in-progress builds for that branch.
+# PR #19 uses push runs for repeatable same-tree verification commits.
+# Event-scoped groups keep push and pull_request runs from cancelling each other.
+# Within one event/branch, a newer commit supersedes stale queued/in-progress builds.
 concurrency:
   group: admin-backend-ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
@@ -24,10 +25,7 @@ on:
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
-    paths:
-      - "fahuo-backend/**"
-      - "fahuo-admin/**"
-      - ".github/workflows/admin-backend-ci.yml"
+      - fix/v40-2a-final-cross-warehouse-concurrency
   pull_request:
     branches:
       - main

@@ -22,7 +22,7 @@ PR #17 的最终提交 Run #835 已完成：
 
 ### 1. 仓库配置读取
 
-checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他锁定全部启用仓库；候选仓库只包含本次购物车 SKU 存在正可用库存（on_hand_qty > reserved_qty）的启用仓库。
+checkoutWarehouses() 先通过普通一致性读取发现候选仓库，不再锁定全部启用仓库；候选范围仅包含本次购物车 SKU 存在正可用库存（on_hand_qty > reserved_qty）的启用仓库。随后仅对候选仓库父行按 warehouse_id 升序取得 FOR SHARE，共享锁与仓库配置写操作的排他锁互斥。
 
 安全边界：
 - 下单事务仍先取得 sys_merchant 共享锁。
@@ -89,16 +89,31 @@ R3A 修复：
 - Stage0 MySQL：24 项。
 - V40-1B 数据库并发：12 项。
 - V40-1A 迁移恢复：2 项。
-- R4 + 跨 SKU/跨仓库业务并发：8 项，0 skipped。
+- R4 + 跨 SKU/跨仓库业务并发：9 项，0 skipped。
 - V40-2A-FINAL 面单状态竞争：5 项，0 skipped。
-- R4 MySQL pressure-accepted 附件：8 份；面单状态竞争套件附件：5 份。
+- R4 MySQL pressure-accepted 附件：9 份；父行锁范围附件：6 份；面单状态竞争套件附件：5 份。
 - 每份附件均要求死锁计数、锁等待超时计数前后不增加。
 - 上传 Surefire XML、MySQL 锁诊断和后端 JAR；管理后台生产构建必须通过。
 
-## 五、验收边界
+## 五、Run #914 基线附件复核
+
+Run #914 对应 PR #19 最终业务代码提交 `034c730e43c130c8eecd5bcf3040a511d06c1d38be2336d8214036eb3c08231a`，结果为 success。实际 XML 附件包含 18 份 Surefire XML，合计 100 tests / 0 failures / 0 errors / 0 skipped。专项报告计数为：Stage0 24、V40-1B 12、V40-1A 2、R4 9、面单竞争 5、父行锁范围 6；其余为后端单元及客户端测试。
+
+MySQL 诊断附件共 22 份：R4 9 份、父行锁 6 份、面单竞争 5 份，以及预期死锁/锁等待超时诊断自测试各 1 份。后端 JAR、管理后台 dist 均已成功上传。
+
+## 六、固定代码树与连续三轮 CI 规则
+
+- 文档/工作流修正后，固定最终 Git Tree SHA；后续验收不再修改任何业务代码、测试代码、工作流或文档。
+- 第一轮以最终修正提交触发的完整 PR CI 为准；后两轮通过只改变 commit 元数据、复用同一 tree SHA 的空提交触发 push CI。
+- `admin-backend-ci.yml` 对 PR #19 专用分支启用 push 触发，且该分支 push 不使用 paths 过滤，确保空提交也能触发完整 CI。
+- push 与 pull_request 使用不同 concurrency group，避免同一分支的两类事件互相取消；同一事件/分支仍启用 cancel-in-progress，故每轮必须等待前一轮完成后再触发下一轮。
+- 三轮均须 Backend Maven、Admin Vue、100 项 XML 零失败/零错误/零跳过、全部 MySQL 诊断附件、JAR 和 dist 上传成功；每轮单独记录 Run 编号及 SHA/tree SHA。
+- 若任何一轮失败、取消、缺附件或 tree SHA 不一致，连续三轮计数清零，从修复后的固定 tree 重新开始。
+
+## 七、验收边界
 
 - 测试使用 MySQL 8.4 Testcontainers 和真实业务服务。
 - 快递100与微信支付均使用测试替身，不发起真实网络请求。
 - 不执行生产数据库迁移，不部署。
 - 本分支及 PR 保持独立；最终结果以本分支实际 CI、XML 和 MySQL 诊断附件为准。
-- 连续至少三轮完整 CI 通过并完成附件复核前，不宣布最终合并验收通过。
+- 连续至少三轮完整 CI 在同一 Git Tree SHA 下通过并完成附件复核前，不宣布最终合并验收通过。
