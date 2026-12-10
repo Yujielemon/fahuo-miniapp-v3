@@ -23,6 +23,7 @@ on:
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
+      - fix/v40-2a-final-cross-warehouse-concurrency
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -39,6 +40,7 @@ on:
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
+      - fix/v40-2a-final-waybill-state-races
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -122,12 +124,12 @@ jobs:
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml",
-                  6,
-                  "V40-2A-R4 real business concurrency pressure suite",
+                  8,
+                  "V40-2A-R4 plus cross-SKU/cross-warehouse concurrency suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
-                  4,
+                  5,
                   "V40-2A-FINAL Kuaidi100 waybill state-race suite",
               ),
           ]
@@ -176,8 +178,8 @@ jobs:
           root = Path("fahuo-app/target/mysql-lock-diagnostics")
           suite = root / "V40R4BusinessPressureTest"
           files = sorted(suite.glob("*-pressure-accepted.txt"))
-          if len(files) != 6:
-              raise SystemExit(f"Expected 6 R4 pressure acceptance files, found {len(files)}")
+          if len(files) != 8:
+              raise SystemExit(f"Expected 8 R4 pressure acceptance files, found {len(files)}")
           for file in files:
               values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
               before = int(values["innodb_deadlocks_before"])
