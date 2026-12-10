@@ -76,10 +76,10 @@ final class WarehouseStockLocks {
     }
 
     /**
-     * Checkout only fences warehouses which currently contain at least one
-     * inventory row for a SKU in this cart. A newly stocked, previously
-     * unrelated warehouse is intentionally deferred to the next confirmation;
-     * it cannot be used without being included in the locked candidate set.
+     * Checkout only fences active warehouses with positive available stock for
+     * at least one SKU in this cart. Warehouses whose matching inventory rows
+     * are fully reserved/empty do not block independent checkouts. A warehouse
+     * which gains stock after candidate discovery is deferred to the next confirmation.
      */
     static List<Warehouse> checkoutWarehouses(JdbcTemplate jdbc,long merchant,Collection<Long> skuIds) {
         requireTransaction();
