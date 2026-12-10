@@ -98,6 +98,10 @@ public class Kuaidi100LabelService {
                 // Only a definitive provider rejection is safe for trying the next configured carrier.
                 if(command.carrierCode()!=null&&!command.carrierCode().isBlank())throw BusinessException.conflict(
                         "KUAIDI100_LABEL_REJECTED","快递100拒绝下单："+rejected.getMessage());
+            } catch(BusinessException stateChanged) {
+                // A local business-state conflict after a definitive provider response is not a network failure.
+                // persistSuccess has already frozen the label attempt as LOCAL_STATE_CHANGED.
+                throw stateChanged;
             } catch(RuntimeException unknown) {
                 markAttempt(merchantId,prepared.labelOrderId(),"UNKNOWN","NETWORK_UNKNOWN",
                         "下单结果未知，请先到快递100核对，不得直接重复下单",null);
@@ -260,6 +264,10 @@ public class Kuaidi100LabelService {
                         SELECT id,warehouse_id,status FROM shipping_task
                         WHERE merchant_id=? AND order_id=? FOR UPDATE
                         """,r->r.next()?new Task(r.getLong(1),r.getLong(2),r.getString(3)):null,merchantId,order.id());
+                // Keep the lock order aligned with shipment/callback/cancel: order -> task -> waybill -> label order.
+                Long existing=jdbc.query("""
+                        SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE
+                        """,r->r.next()?r.getLong(1):null,merchantId,prepared.taskId());
                 String labelState=jdbc.query("SELECT status FROM logistics_label_order WHERE merchant_id=? AND id=? FOR UPDATE",
                         r->r.next()?r.getString(1):null,merchantId,prepared.labelOrderId());
                 if(order==null||task==null||task.id()!=prepared.taskId()||!"PACKED".equals(task.status())
@@ -272,10 +280,17 @@ public class Kuaidi100LabelService {
                             """,merchantId,prepared.labelOrderId());
                     return null;
                 }
-                orders.requireFulfillable(merchantId,prepared.orderNo());
-                Long existing=jdbc.query("""
-                        SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE
-                        """,r->r.next()?r.getLong(1):null,merchantId,prepared.taskId());
+                try {
+                    orders.requireFulfillable(merchantId,prepared.orderNo());
+                } catch(BusinessException blocked) {
+                    // A refund/aftersale/payment guard changed while the provider request was in flight.
+                    jdbc.update("""
+                            UPDATE logistics_label_order SET status='UNKNOWN',provider_code='LOCAL_STATE_CHANGED',
+                            provider_message='快递100已返回申请结果，但本地履约条件已变化；须人工核对外部运单'
+                            WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
+                            """,merchantId,prepared.labelOrderId());
+                    return null;
+                }
                 if(existing!=null) {
                     String tracking=jdbc.query("SELECT tracking_no FROM logistics_waybill WHERE merchant_id=? AND id=?",
                             r->r.next()?r.getString(1):null,merchantId,existing);
@@ -344,9 +359,16 @@ public class Kuaidi100LabelService {
                     r.getString(11),r.getString(12),task==null?null:task.status(),task==null?0:task.warehouseId()):null,
                     merchantId,waybillId,task==null?0:task.id());
             if(row==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            // Lock order is order -> task -> waybill -> label order, matching shipment confirmation.
+            String labelOrderStatus=jdbc.query("""
+                    SELECT status FROM logistics_label_order
+                    WHERE merchant_id=? AND order_id=? FOR UPDATE
+                    """,r->r.next()?r.getString(1):null,merchantId,row.providerOrderId());
             if("VOID".equals(row.waybillStatus())&&"SUCCESS".equals(row.cancelStatus()))return row;
             if(!"KUAIDI100".equals(row.provider())||!"ACTIVE".equals(row.waybillStatus()))
                 bad("KUAIDI100_CANCEL_SCOPE","仅快递100创建的有效电子面单允许在线取消");
+            if(!"SUCCESS".equals(labelOrderStatus))
+                bad("KUAIDI100_CANCEL_LABEL_STATE","电子面单申请状态已变化，请先核对申请记录");
             Integer canCancel=jdbc.query("SELECT supports_cancel FROM logistics_carrier WHERE carrier_code=?",
                     r->r.next()?r.getInt(1):null,row.carrierCode());
             if(canCancel==null||canCancel!=1)
@@ -383,29 +405,78 @@ public class Kuaidi100LabelService {
             markCancel(merchantId,waybillId,"FAILED","LOCAL_CONFIG",localFailure.getMessage());
             throw BusinessException.conflict("KUAIDI100_CANCEL_CONFIG","取消请求准备失败，未调用快递100："+sanitize(localFailure.getMessage()));
         }
+        final boolean locallyCancelled;
         try {
             client.cancel(parameters);
-            tx.executeWithoutResult(status -> {
-                jdbc.update("""
+            Boolean persisted=tx.execute(status -> {
+                // The provider request ran without DB locks. Re-lock and re-check before persisting.
+                OrderContext order=SalesOrderLock.byNumber(jdbc,merchantId,orderNo,
+                        "id,order_no,warehouse_id,order_status,payment_status,fulfillment_status,recipient_name_snapshot,recipient_phone_snapshot,CAST(address_snapshot AS CHAR)",
+                        r->r.next()?new OrderContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
+                        r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9)):null);
+                Task task=order==null?null:jdbc.query("""
+                        SELECT id,warehouse_id,status FROM shipping_task
+                        WHERE merchant_id=? AND order_id=? FOR UPDATE
+                        """,r->r.next()?new Task(r.getLong(1),r.getLong(2),r.getString(3)):null,merchantId,order.id());
+                CancelContext current=task==null?null:jdbc.query("""
+                        SELECT id,task_id,provider,provider_order_no,account_id,kuaidi100_task_id,
+                               kd_com_order_num,carrier_code,tracking_no,status,cancel_status,print_status
+                        FROM logistics_waybill WHERE merchant_id=? AND id=? AND task_id=? FOR UPDATE
+                        """,r->r.next()?new CancelContext(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),
+                        r.getLong(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),
+                        r.getString(11),r.getString(12),task.status(),task.warehouseId()):null,
+                        merchantId,waybillId,task==null?0:task.id());
+                String labelState=current==null?null:jdbc.query("""
+                        SELECT status FROM logistics_label_order
+                        WHERE merchant_id=? AND order_id=? FOR UPDATE
+                        """,r->r.next()?r.getString(1):null,merchantId,context.providerOrderId());
+                if(order==null||task==null||task.id()!=context.taskId()
+                        ||!"PAID".equals(order.orderStatus())||!"PAID".equals(order.paymentStatus())
+                        ||!"UNFULFILLED".equals(order.fulfillmentStatus())||!"PACKED".equals(task.status())
+                        ||current==null||!"ACTIVE".equals(current.waybillStatus())
+                        ||!"PENDING".equals(current.cancelStatus())||!"SUCCESS".equals(labelState)) {
+                    jdbc.update("""
+                            UPDATE logistics_waybill SET cancel_status='UNKNOWN',
+                            provider_error_code='LOCAL_STATE_CHANGED',
+                            provider_error_message='快递100已确认取消，但本地订单或运单状态已变化；须人工核对'
+                            WHERE merchant_id=? AND id=? AND status='ACTIVE' AND cancel_status='PENDING'
+                            """,merchantId,waybillId);
+                    jdbc.update("""
+                            UPDATE logistics_label_order SET status='UNKNOWN',provider_code='LOCAL_STATE_CHANGED',
+                            provider_message='快递100已确认取消，但本地订单或运单状态已变化；须人工核对'
+                            WHERE merchant_id=? AND order_id=? AND status='SUCCESS'
+                            """,merchantId,context.providerOrderId());
+                    return false;
+                }
+                int waybillUpdated=jdbc.update("""
                         UPDATE logistics_waybill SET status='VOID',label_order_status='CANCELLED',cancel_status='SUCCESS',cancelled_at=NOW(3),
                         label_pdf=NULL,label_url=NULL,provider_error_code=NULL,provider_error_message=NULL
-                        WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                        WHERE merchant_id=? AND id=? AND status='ACTIVE' AND cancel_status='PENDING'
                         """,merchantId,waybillId);
-                jdbc.update("""
+                int labelUpdated=jdbc.update("""
                         UPDATE logistics_label_order SET status='CANCELLED'
-                        WHERE merchant_id=? AND order_id=?
+                        WHERE merchant_id=? AND order_id=? AND status='SUCCESS'
                         """,merchantId,context.providerOrderId());
+                if(waybillUpdated!=1||labelUpdated!=1)
+                    throw new IllegalStateException("本地面单取消状态发生变化，必须人工核对");
                 logs.record(merchantId,actor,"LOGISTICS","LABEL_CANCEL_SUCCESS","WAYBILL",waybillId,
                         "快递100电子面单取消成功",null,null);
+                return true;
             });
-            return getWaybill(merchantId,waybillId);
+            locallyCancelled=Boolean.TRUE.equals(persisted);
         } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
             markCancel(merchantId,waybillId,"FAILED",rejected.providerCode(),rejected.getMessage());
             throw BusinessException.conflict("KUAIDI100_CANCEL_REJECTED","快递100拒绝取消："+rejected.getMessage());
+        } catch(BusinessException stateChanged) {
+            throw stateChanged;
         } catch(RuntimeException unknown) {
             markCancel(merchantId,waybillId,"UNKNOWN","NETWORK_UNKNOWN","取消结果未知，请到快递100核对后再处理");
             throw BusinessException.conflict("KUAIDI100_CANCEL_UNKNOWN","快递100取消结果未知，系统未将本地运单标记作废，请先到快递100核对");
         }
+        if(!locallyCancelled)
+            throw BusinessException.conflict("KUAIDI100_CANCEL_LOCAL_STATE_CHANGED",
+                    "快递100已返回取消结果，但本地订单或运单状态已变化；系统已冻结自动发货，请先核对外部运单");
+        return getWaybill(merchantId,waybillId);
     }
 
     public LabelView reprint(long merchantId,long actor,long waybillId) {
