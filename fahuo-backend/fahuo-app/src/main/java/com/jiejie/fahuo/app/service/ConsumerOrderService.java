@@ -592,6 +592,10 @@ public class ConsumerOrderService {
                 """ + (lock ? " FOR UPDATE" : ""),
                 Long.class, principal.merchantId(), principal.customerId());
         if (cartIds.isEmpty()) return List.of();
+        // The cart parent row is already held FOR UPDATE by lockCart(), which serializes
+        // all cart mutations. Use shared locks for the joined product/SKU rows so different
+        // SKUs of the same product can check sellability concurrently while product/SKU
+        // administration still waits for checkout to finish.
         return jdbc.query("""
                 SELECT ci.id AS cart_item_id, ci.sku_id, ci.quantity, ci.livestream_activity_id,
                        p.id AS product_id, p.product_name, p.style_code,
@@ -606,7 +610,7 @@ public class ConsumerOrderService {
                   ON p.merchant_id=s.merchant_id AND p.id=s.product_id
                 WHERE ci.merchant_id=? AND ci.cart_id=? AND ci.is_selected=1
                 ORDER BY ci.id
-                """ + (lock ? " FOR UPDATE" : ""),
+                """ + (lock ? " FOR SHARE" : ""),
                 (rs, rowNum) -> {
                     long activityValue = rs.getLong("livestream_activity_id");
                     Long activityId = rs.wasNull() ? null : activityValue;
