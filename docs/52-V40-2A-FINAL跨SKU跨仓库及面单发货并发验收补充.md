@@ -1,0 +1,91 @@
+# V40-2A-FINAL｜跨 SKU、跨仓库与面单取消/发货并发验收补充
+
+- 日期：2026-12-10
+- 独立分支：fix/v40-2a-final-cross-warehouse-concurrency
+- 基线：PR #17 HEAD d8eae1bc3aea90d66e9030889155b5beedd8e3e56a22442c4f844fe0bd61ef86
+- 上游：PR #15 → PR #17 → 本补充 PR
+- 原则：不修改 PR #11～#17 原有分支；不合并、不部署、不调用真实快递100或微信支付接口。
+
+## 一、基线核查
+
+PR #17 的最终提交 Run #835 已完成：
+- Backend Maven build：success。
+- Admin Vue production build：success。
+- PR #17 原有 4 项快递100 MySQL 并发测试已纳入 XML 门禁。
+
+继续审查发现，下单路径仍存在两处同商家订单不必要的排他锁：
+1. WarehouseStockLocks.checkoutWarehouses() 对所有启用仓库逐个取得 FOR UPDATE，不同仓库的下单也会争用相同仓库父行。
+2. ConsumerOrderService.findShippingFee(..., true) 对同一条 merchant_shipping_config 记录使用 FOR UPDATE，使不同客户、不同 SKU 的并发下单仍争用同一配置行。
+
+## 二、锁粒度修正
+
+### 1. 仓库配置读取
+
+checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他锁定全部启用仓库。
+
+安全边界：
+- 下单事务仍先取得 sys_merchant 共享锁。
+- 仓库配置写操作通过商家父行排他锁与下单共享锁互斥，因此下单期间启用仓库集合保持稳定。
+- 实际库存仍按确定顺序，对 (merchant_id, warehouse_id, sku_id) 唯一索引逐行 FOR UPDATE。
+- 跨仓库存行继续按 warehouse_id、sku_id 升序锁定；库存预占仍使用带可用量条件的原子 UPDATE。
+
+### 2. 运费配置读取
+
+下单读取运费配置时由 FOR UPDATE 改为 FOR SHARE：
+- 多笔下单可以同时持有共享锁。
+- AdminSystemService.setShipping() 对运费配置的更新仍需取得排他行锁，因此不能在订单计算期间悄悄改变运费。
+- 不改变运费金额、订单金额快照及支付规则。
+
+## 三、新增真实 MySQL 并发测试
+
+### A. 不同 SKU、不同仓库下单隔离
+
+新增 differentSkuDifferentWarehouseCheckoutDoesNotWaitOnUnrelatedWarehouseLocks：
+- 同一商家准备 SKU-A/仓库-A 与 SKU-B/仓库-B。
+- 独立事务持有仓库 A 父行及 SKU-A 库存行锁。
+- 两个真实 ConsumerOrderService.createOrder() 调用同步起跑。
+- SKU-B/仓库-B 的订单必须在 A 锁释放前完成。
+- SKU-A/仓库-A 的订单必须等待自己的库存行锁，释放后完成。
+- 核验两笔订单的仓库归属、预占数量和库存完整性。
+- 测试直接观察 MySQL performance_schema.data_lock_waits，确认等待发生在库存行，而不是仅依赖线程耗时猜测。
+
+### B. 一个订单内不同 SKU 分配到不同仓库
+
+新增 oneOrderWithDifferentSkusSplitsAcrossWarehousesAndPacksConcurrently：
+- 同一购物车包含两个不同 SKU。
+- SKU-A 仅仓库 A 有库存，SKU-B 仅仓库 B 有库存。
+- 通过真实下单及支付回调服务生成多仓履约任务。
+- 校验两个 SKU 分别归属正确仓库。
+- 两个仓库的包裹创建与打包服务并发执行。
+- 核验包裹状态、履约任务状态、库存扣减流水和库存余额。
+
+### C. 面单取消与发货同时起跑
+
+新增 simultaneousWaybillCancellationAndShipmentHaveOneConsistentWinner：
+- 两个独立线程通过 CountDownLatch 同步起跑。
+- 使用真实 MySQL、真实 Kuaidi100LabelService.cancel() 和 AdminShippingService.ship()。
+- 快递100客户端使用可控假实现，模拟取消网络调用，不访问外部服务。
+- 只接受两种线性化结果：
+  1. 取消先取得订单锁：面单最终 VOID，发货被取消处理中或已作废单号阻止，任务仍 PACKED。
+  2. 发货先取得订单锁：任务与订单最终 SHIPPED，面单取消返回 KUAIDI100_CANCEL_SHIPPED，不调用外部取消。
+- 禁止取消成功与同一面单发货同时成立。
+
+## 四、CI 验收门禁
+
+更新 .github/workflows/admin-backend-ci.yml：
+- Stage0 MySQL：24 项。
+- V40-1B 数据库并发：12 项。
+- V40-1A 迁移恢复：2 项。
+- R4 + 跨 SKU/跨仓库业务并发：8 项，0 skipped。
+- V40-2A-FINAL 面单状态竞争：5 项，0 skipped。
+- R4 MySQL pressure-accepted 附件：8 份。
+- 每份附件均要求死锁计数、锁等待超时计数前后不增加。
+- 上传 Surefire XML、MySQL 锁诊断和后端 JAR；管理后台生产构建必须通过。
+
+## 五、验收边界
+
+- 测试使用 MySQL 8.4 Testcontainers 和真实业务服务。
+- 快递100与微信支付均使用测试替身，不发起真实网络请求。
+- 不执行生产数据库迁移，不部署。
+- 本分支及 PR 保持独立；最终结果以本分支实际 CI、XML 和 MySQL 诊断附件为准。
+- 连续至少三轮完整 CI 通过并完成附件复核前，不宣布最终合并验收通过。
