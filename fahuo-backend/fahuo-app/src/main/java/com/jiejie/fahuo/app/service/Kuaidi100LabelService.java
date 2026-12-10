@@ -253,9 +253,13 @@ public class Kuaidi100LabelService {
             Kuaidi100ElectronicWaybillClient.LabelOrderResponse response) {
         try {
             return tx.execute(status -> {
-                Long lockedOrderId=SalesOrderLock.idByNumber(jdbc,merchantId,prepared.orderNo());
-                if(lockedOrderId==null||lockedOrderId.longValue()!=prepared.orderId())
+                String[] orderState=SalesOrderLock.byNumber(jdbc,merchantId,prepared.orderNo(),
+                        "id,order_status,payment_status,fulfillment_status",
+                        r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3),r.getString(4)}:null);
+                if(orderState==null||Long.parseLong(orderState[0])!=prepared.orderId())
                     bad("KUAIDI100_LABEL_ORDER_CHANGED","电子面单对应订单已不存在或关联发生变化");
+                if(!"PAID".equals(orderState[1])||!"PAID".equals(orderState[2])||!"UNFULFILLED".equals(orderState[3]))
+                    bad("KUAIDI100_LABEL_ORDER_STATE","电子面单返回时订单已退款、发货或不再处于待履约状态");
                 Task task=jdbc.query("""
                         SELECT id,warehouse_id,status FROM shipping_task
                         WHERE merchant_id=? AND order_id=? FOR UPDATE
@@ -264,7 +268,6 @@ public class Kuaidi100LabelService {
                 if(task==null||task.id()!=prepared.taskId()||task.warehouseId()!=prepared.warehouseId()
                         ||!"PACKED".equals(task.status()))
                     bad("KUAIDI100_LABEL_TASK_STATE","电子面单返回时发货任务已取消、已发货或不再处于已打包状态");
-                orders.requireFulfillable(merchantId,prepared.orderNo());
                 String requestStatus=jdbc.query("""
                         SELECT status FROM logistics_label_order
                         WHERE merchant_id=? AND id=? AND task_id=? FOR UPDATE
