@@ -676,6 +676,21 @@ public class PackageWaybillService {
         return view;
     }
 
+    public List<LabelAttemptView> labelOrders(long merchantId,long fulfillmentId,long packageId) {
+        return jdbc.query("""
+                SELECT l.id,l.carrier_code,l.status,l.tracking_no,l.label_url,l.provider_code,l.provider_message,
+                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),l.created_at,w.id
+                FROM logistics_package_label_order l
+                LEFT JOIN logistics_package_waybill w
+                  ON w.merchant_id=l.merchant_id AND w.label_order_id=l.id
+                WHERE l.merchant_id=? AND l.fulfillment_id=? AND l.package_id=?
+                ORDER BY l.id DESC LIMIT 20
+                """,(r,n)->new LabelAttemptView(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
+                r.getString(5),r.getString(6),r.getString(7),r.getString(8),
+                r.getObject(9,LocalDateTime.class),r.getObject(10,Long.class)),
+                merchantId,fulfillmentId,packageId);
+    }
+
     public List<WaybillView> list(long merchantId,long fulfillmentId,long packageId) {
         return jdbc.query("""
                 SELECT w.id,w.fulfillment_id,w.package_id,p.package_no,o.order_no,w.carrier_code,w.tracking_no,
@@ -788,6 +803,8 @@ public class PackageWaybillService {
     private static void bad(String code,String message){throw BusinessException.conflict(code,message);}
 
     public record CreateCommand(String carrierCode,String requestKey,BigDecimal weight,String cargo,String remark) {}
+    public record LabelAttemptView(long labelOrderId,String carrierCode,String status,String trackingNo,String labelUrl,
+            String providerCode,String providerMessage,String printType,LocalDateTime createdAt,Long waybillId) {}
     public record WaybillView(long waybillId,long fulfillmentId,long packageId,String packageNo,String orderNo,
             String carrierCode,String trackingNo,String status,String labelUrl,String labelOrderStatus,String printStatus,
             String cancelStatus,String providerTaskId,String providerErrorCode,String providerErrorMessage,
