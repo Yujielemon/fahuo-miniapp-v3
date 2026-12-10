@@ -2410,7 +2410,188 @@ class Stage0MysqlIntegrationTest {
         assertFalse(sheet.contains("payment-test-openid"));
         assertFalse(sheet.contains("13800138000"));
         assertEquals(3,sheet.split("<row r=", -1).length-1);
-        
+
+        // V40-2A final race regression: pack, label order, label cancel and ship share the order-first lock.
+        var labelCipher=new com.jiejie.fahuo.app.logistics.Kuaidi100CredentialCipher(
+                Base64.getEncoder().encodeToString(new byte[32]));
+        var labelLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
+        var labelAccounts=new com.jiejie.fahuo.app.service.Kuaidi100AccountService(
+                jdbc,restockTm,labelLogs,labelCipher,new ObjectMapper());
+        var labelAccount=labelAccounts.saveAccount(merchantId,actor,
+                new com.jiejie.fahuo.app.service.Kuaidi100AccountService.AccountCommand(
+                        null,warehouseId,"shunfeng","并发测试顺丰账号",true,
+                        new com.jiejie.fahuo.app.service.Kuaidi100AccountService.CredentialsCommand(
+                                "test-partner","test-key","test-secret",null,null,null,null,null)));
+        labelAccounts.saveSender(merchantId,actor,
+                new com.jiejie.fahuo.app.service.Kuaidi100AccountService.SenderCommand(
+                        warehouseId,"测试寄件人","13800138009","测试公司",
+                        "浙江省","杭州市","西湖区","电子面单并发测试地址"));
+        labelAccounts.savePolicies(merchantId,actor,warehouseId,java.util.List.of(
+                new com.jiejie.fahuo.app.service.Kuaidi100AccountService.PolicyCommand(
+                        labelAccount.id(),"shunfeng",1,true,true,"SHIPPER","顺丰特快","NON",
+                        null,null,null,null,"测试服装",new BigDecimal("0.500"))));
+        var labelOrderEntered=new java.util.concurrent.CountDownLatch(1);
+        var releaseLabelOrder=new java.util.concurrent.CountDownLatch(1);
+        var labelCancelEntered=new java.util.concurrent.CountDownLatch(1);
+        var releaseLabelCancel=new java.util.concurrent.CountDownLatch(1);
+        var labelClient=new com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient(
+                true,"test-key","test-secret",
+                "https://api.kuaidi100.com/label/order","https://api.kuaidi100.com/label/cancel",
+                "https://api.kuaidi100.com/label/reprint",new ObjectMapper()) {
+            @Override public boolean enabled(){return true;}
+            @Override public LabelOrderResponse order(java.util.Map<String,Object> parameters) {
+                labelOrderEntered.countDown();
+                try {
+                    if(!releaseLabelOrder.await(20,java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("label order test latch timed out");
+                } catch(InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("label order test interrupted",ex);
+                }
+                return new LabelOrderResponse("SFTEST00000001","KUAIDI-RACE-TASK-01",
+                        "KUAIDI-RACE-ORDER-01",null,null,null,null,"200","success");
+            }
+            @Override public void cancel(java.util.Map<String,Object> parameters) {
+                labelCancelEntered.countDown();
+                try {
+                    if(!releaseLabelCancel.await(20,java.util.concurrent.TimeUnit.SECONDS))
+                        throw new IllegalStateException("label cancel test latch timed out");
+                } catch(InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("label cancel test interrupted",ex);
+                }
+            }
+        };
+        var labelService=new com.jiejie.fahuo.app.service.Kuaidi100LabelService(
+                jdbc,restockTm,adminOrders,labelAccounts,labelClient,labelCipher,labelLogs,new ObjectMapper(),
+                "payment-test","","");
+
+        jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",
+                merchantId,cartId,skuId);
+        var labelRaceOrder=transaction.execute(s->orders.createOrder(
+                principal,address.id(),"payment-order-label-race-001",""));
+        String labelRaceTrade="72345678901234567890123456789012";
+        jdbc.update("INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status) VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')",
+                merchantId,labelRaceOrder.orderId(),customerId,labelRaceTrade);
+        amount.setTotal(5000);paid.setOutTradeNo(labelRaceTrade);
+        paid.setTransactionId("4200000000000000000000000000000008");
+        paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+        payments.handleVerifiedNotification(paid);
+        shipping.create(merchantId,labelRaceOrder.orderNo(),actor);
+        var labelRaceItem=shipping.detail(merchantId,labelRaceOrder.orderNo()).items().get(0);
+        var labelPool=java.util.concurrent.Executors.newFixedThreadPool(3);
+        try {
+            var packStart=new java.util.concurrent.CountDownLatch(1);
+            var packFuture=labelPool.submit(()->{
+                packStart.await();
+                return shipping.pack(merchantId,labelRaceOrder.orderNo(),actor,
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(
+                                labelRaceItem.itemId(),1))).taskStatus();
+            });
+            var labelFutureRef=new java.util.concurrent.atomic.AtomicReference<
+                    java.util.concurrent.Future<com.jiejie.fahuo.app.service.Kuaidi100LabelService.LabelView>>();
+            labelFutureRef.set(labelPool.submit(()->{
+                packStart.await();
+                return labelService.createLabel(merchantId,actor,
+                        new com.jiejie.fahuo.app.service.Kuaidi100LabelService.CreateLabelCommand(
+                                labelRaceOrder.orderNo(),"shunfeng","label-race-request-0001",null,null,null));
+            }));
+            packStart.countDown();
+            assertEquals("PACKED",packFuture.get(20,java.util.concurrent.TimeUnit.SECONDS));
+            boolean labelCallStarted=labelOrderEntered.await(3,java.util.concurrent.TimeUnit.SECONDS);
+            if(!labelCallStarted) {
+                try {
+                    labelFutureRef.get().get(5,java.util.concurrent.TimeUnit.SECONDS);
+                    fail("label creation must not pass a PICKING task");
+                } catch(java.util.concurrent.ExecutionException expected) {
+                    assertTrue(expected.getCause() instanceof BusinessException);
+                }
+                labelFutureRef.set(labelPool.submit(()->labelService.createLabel(merchantId,actor,
+                        new com.jiejie.fahuo.app.service.Kuaidi100LabelService.CreateLabelCommand(
+                                labelRaceOrder.orderNo(),"shunfeng","label-race-request-0001",null,null,null))));
+                assertTrue(labelOrderEntered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            }
+            assertEquals("PENDING",jdbc.queryForObject("""
+                    SELECT lo.status FROM logistics_label_order lo
+                    JOIN shipping_task t ON t.merchant_id=lo.merchant_id AND t.id=lo.task_id
+                    WHERE lo.merchant_id=? AND t.order_id=? ORDER BY lo.id DESC LIMIT 1
+                    """,String.class,merchantId,labelRaceOrder.orderId()));
+
+            assertThrows(BusinessException.class,()->shipping.cancel(
+                    merchantId,labelRaceOrder.orderNo(),actor,"电子面单申请处理中"));
+            assertThrows(BusinessException.class,()->shipping.ship(merchantId,labelRaceOrder.orderNo(),actor,
+                    new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SFTEST00000001")));
+            releaseLabelOrder.countDown();
+            var createdLabel=labelFutureRef.get().get(20,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("SUCCESS",createdLabel.labelOrderStatus());
+            assertEquals("ACTIVE",createdLabel.status());
+
+            var cancelFuture=labelPool.submit(()->labelService.cancel(
+                    merchantId,actor,createdLabel.id(),"并发取消验收"));
+            assertTrue(labelCancelEntered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals("PENDING",jdbc.queryForObject(
+                    "SELECT cancel_status FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                    String.class,merchantId,createdLabel.id()));
+            assertThrows(BusinessException.class,()->shipping.ship(merchantId,labelRaceOrder.orderNo(),actor,
+                    new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SFTEST00000001")));
+            assertThrows(BusinessException.class,()->shipping.cancel(
+                    merchantId,labelRaceOrder.orderNo(),actor,"取消接口处理中"));
+            releaseLabelCancel.countDown();
+            var cancelledLabel=cancelFuture.get(20,java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals("VOID",cancelledLabel.status());
+            assertEquals("SUCCESS",cancelledLabel.cancelStatus());
+            assertEquals("CANCELLED",jdbc.queryForObject(
+                    "SELECT status FROM logistics_label_order WHERE merchant_id=? AND order_id=?",
+                    String.class,merchantId,jdbc.queryForObject(
+                            "SELECT provider_order_no FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                            String.class,merchantId,createdLabel.id())));
+            assertEquals("SHIPPED",shipping.ship(merchantId,labelRaceOrder.orderNo(),actor,
+                    new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("JD","JDTRACK00000001")).taskStatus());
+
+            // A concurrent pack/ship pair may either reject the early ship or ship after pack,
+            // but must never ship a PICKING task or leave a partially packed task.
+            jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",
+                    merchantId,cartId,skuId);
+            var packShipOrder=transaction.execute(s->orders.createOrder(
+                    principal,address.id(),"payment-order-pack-ship-race-001",""));
+            String packShipTrade="82345678901234567890123456789012";
+            jdbc.update("INSERT INTO payment_transaction(merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status) VALUES(?,?,?,'WECHAT',1,?,50.00,'CNY','PREPAY')",
+                    merchantId,packShipOrder.orderId(),customerId,packShipTrade);
+            paid.setOutTradeNo(packShipTrade);paid.setTransactionId("4200000000000000000000000000000009");
+            paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
+            payments.handleVerifiedNotification(paid);
+            shipping.create(merchantId,packShipOrder.orderNo(),actor);
+            var packShipItem=shipping.detail(merchantId,packShipOrder.orderNo()).items().get(0);
+            var packShipStart=new java.util.concurrent.CountDownLatch(1);
+            var concurrentPack=labelPool.submit(()->{
+                packShipStart.await();
+                return shipping.pack(merchantId,packShipOrder.orderNo(),actor,
+                        java.util.List.of(new com.jiejie.fahuo.app.service.AdminShippingService.CheckItem(
+                                packShipItem.itemId(),1))).taskStatus();
+            });
+            var concurrentShip=labelPool.submit(()->{
+                packShipStart.await();
+                try {
+                    return shipping.ship(merchantId,packShipOrder.orderNo(),actor,
+                            new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SFPACKSHIP0001")).taskStatus();
+                } catch(BusinessException conflict) {
+                    return conflict.getCode();
+                }
+            });
+            packShipStart.countDown();
+            assertEquals("PACKED",concurrentPack.get(20,java.util.concurrent.TimeUnit.SECONDS));
+            String shipRaceResult=concurrentShip.get(20,java.util.concurrent.TimeUnit.SECONDS);
+            if(!"SHIPPED".equals(shipRaceResult)) {
+                assertEquals("SHIPPING_STATE",shipRaceResult);
+                assertEquals("SHIPPED",shipping.ship(merchantId,packShipOrder.orderNo(),actor,
+                        new com.jiejie.fahuo.app.service.AdminShippingService.ShipCommand("SF","SFPACKSHIP0001")).taskStatus());
+            }
+            assertEquals("SHIPPED",shipping.detail(merchantId,packShipOrder.orderNo()).order().taskStatus());
+        } finally {
+            releaseLabelOrder.countDown();
+            releaseLabelCancel.countDown();
+            labelPool.shutdownNow();
+        }
     }
 
 

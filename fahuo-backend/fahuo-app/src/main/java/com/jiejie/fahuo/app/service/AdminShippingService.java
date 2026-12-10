@@ -115,6 +115,14 @@ public class AdminShippingService {
             Task t=task(m,o.id());
             if(t!=null&&"SHIPPED".equals(t.status()))return row(m,no);
             orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
+            if(t!=null&&"CANCELLED".equals(t.status())) {
+                requireNoUnresolvedLabelOrders(m,t.id());
+                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
+                        (r,n)->r.getLong(1),m,t.id()).isEmpty())
+                    bad("SHIPPING_WAYBILL_ACTIVE","原发货任务仍有关联有效运单，不能重新开启");
+                if(hasSuccessfulLabelOrder(m,t.id()))
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","原发货任务存在已成功但未关联有效运单的电子面单，请先核对快递100");
+            }
             if(t!=null&&Set.of("PICKING","PACKED").contains(t.status()))return row(m,no);
             if(t==null){
                 jdbc.update("INSERT INTO shipping_task(merchant_id,order_id,warehouse_id,status,created_by) VALUES(?,?,?,'PICKING',?)",m,o.id(),o.warehouseId(),actor);
@@ -147,10 +155,21 @@ public class AdminShippingService {
         if(note==null||note.isBlank()||note.length()>255)bad("SHIPPING_NOTE_INVALID","请填写取消原因");
         return tx.execute(s->{
             Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
-            if("CANCELLED".equals(t.status()))return row(m,no);
+            if("CANCELLED".equals(t.status())) {
+                requireNoUnresolvedLabelOrders(m,t.id());
+                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
+                        (r,n)->r.getLong(1),m,t.id()).isEmpty())
+                    bad("SHIPPING_WAYBILL_ACTIVE","已取消任务仍有关联有效运单，请先核实快递100取消结果");
+                if(hasSuccessfulLabelOrder(m,t.id()))
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","已取消任务仍存在成功但未作废的电子面单记录，请先核对快递100");
+                return row(m,no);
+            }
             if(!"UNFULFILLED".equals(o.fulfillment())||"SHIPPED".equals(t.status()))bad("SHIPPING_STATE","已发货任务不可取消");
+            requireNoUnresolvedLabelOrders(m,t.id());
             if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())
                 bad("SHIPPING_WAYBILL_ACTIVE","先核实外部运单取消并作废登记");
+            if(hasSuccessfulLabelOrder(m,t.id()))
+                bad("SHIPPING_LABEL_RESULT_UNKNOWN","存在已成功但未关联有效运单的电子面单，请先核对快递100");
             jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",m,t.id());
             event(m,t.id(),actor,"CANCEL",note.trim());
             return row(m,no);
@@ -179,16 +198,32 @@ public class AdminShippingService {
                 if(!"PACKED".equals(t.status())||t.warehouseId()!=o.warehouseId())bad("SHIPPING_STATE","须先完成原仓库商品核对及打包");
                 // Same order lock as payment settlement/refund creation. Re-check at final confirmation.
                 orders.requireFulfillable(m,no);activeWarehouse(m,o.warehouseId());
-                Integer unresolvedLabelOrders=jdbc.query("""
-                        SELECT COUNT(*) FROM logistics_label_order
-                        WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN')
-                        """,r->r.next()?r.getInt(1):0,m,t.id());
-                if(unresolvedLabelOrders!=null&&unresolvedLabelOrders>0)
-                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对/刷新申请结果，禁止直接换单发货");
-                var label=jdbc.query("SELECT carrier_code,tracking_no FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
-                    r->r.next()?List.of(r.getString(1),r.getString(2)):null,m,t.id());
-                String labelCarrier=label==null?null:com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label.get(0));
-                if(label!=null&&(!Objects.equals(labelCarrier,carrierCode)||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
+                List<String> labelOrderStatuses=lockLabelOrderStatuses(m,t.id());
+                if(labelOrderStatuses.contains("PENDING")||labelOrderStatuses.contains("UNKNOWN"))
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对申请结果，禁止直接换单发货");
+                ActiveWaybill label=jdbc.query("""
+                        SELECT id,provider,carrier_code,tracking_no,cancel_status,print_status
+                        FROM logistics_waybill
+                        WHERE merchant_id=? AND task_id=? AND status='ACTIVE'
+                        ORDER BY id FOR UPDATE
+                        """,r->r.next()?new ActiveWaybill(r.getLong(1),r.getString(2),r.getString(3),
+                        r.getString(4),r.getString(5),r.getString(6)):null,m,t.id());
+                if(label!=null) {
+                    if("PENDING".equals(label.cancelStatus())||"UNKNOWN".equals(label.cancelStatus())
+                            ||"SUCCESS".equals(label.cancelStatus()))
+                        bad("SHIPPING_LABEL_CANCEL_UNRESOLVED","电子面单取消正在处理、结果未知或状态不一致，核实前禁止发货");
+                    if("PENDING".equals(label.printStatus())||"UNKNOWN".equals(label.printStatus()))
+                        bad("SHIPPING_PRINT_PENDING","电子面单打印仍在处理中或结果未知，请先核实打印状态");
+                    if("KUAIDI100".equals(label.provider())&&!labelOrderStatuses.contains("SUCCESS"))
+                        bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100有效运单缺少成功的申请记录，请先核对");
+                    if(!"KUAIDI100".equals(label.provider())&&labelOrderStatuses.contains("SUCCESS"))
+                        bad("SHIPPING_LABEL_RESULT_UNKNOWN","存在已成功但未关联快递100有效运单的申请，请先核对");
+                    String labelCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label.carrierCode());
+                    if(!Objects.equals(labelCarrier,carrierCode)||!label.trackingNo().equals(tracking))
+                        bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
+                } else if(labelOrderStatuses.contains("SUCCESS")) {
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","存在已成功但未关联有效运单的电子面单，请先核对快递100");
+                }
                 if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code IN (?,?) AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,legacyCarrierCode,tracking,t.id()).isEmpty())
                     bad("SHIPPING_WAYBILL_DUPLICATE","物流单号已登记在其他运单或已作废");
                 if(!jdbc.query("""
@@ -270,7 +305,22 @@ public class AdminShippingService {
         Integer status=row==null?null:row.status();
         if(!Objects.equals(status,1))bad("SHIPPING_WAREHOUSE_DISABLED","原订单仓库不可用");
     }
-    private Task task(long m,long id){
+    private List<String> lockLabelOrderStatuses(long merchantId,long taskId) {
+         return jdbc.query("""
+                 SELECT status FROM logistics_label_order
+                 WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN','SUCCESS')
+                 ORDER BY id FOR UPDATE
+                 """,(r,n)->r.getString(1),merchantId,taskId);
+     }
+     private void requireNoUnresolvedLabelOrders(long merchantId,long taskId) {
+         List<String> statuses=lockLabelOrderStatuses(merchantId,taskId);
+         if(statuses.contains("PENDING")||statuses.contains("UNKNOWN"))
+             bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对申请结果，禁止取消、重新开启或发货");
+     }
+     private boolean hasSuccessfulLabelOrder(long merchantId,long taskId) {
+         return lockLabelOrderStatuses(merchantId,taskId).contains("SUCCESS");
+     }
+     private Task task(long m,long id){
         return jdbc.query("SELECT id,warehouse_id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",r->r.next()?new Task(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5)):null,m,id);
     }
     private Task requireTask(long m,long id){Task t=task(m,id);if(t==null)throw BusinessException.notFound("SHIPPING_TASK_NOT_FOUND","发货任务不存在");return t;}
@@ -300,7 +350,8 @@ public class AdminShippingService {
     public record Detail(Row order,List<Item> items,List<Event> events,String fulfillmentBlockReason){}
     public record Page(List<Row> items,long total){}
     public record CheckItem(Long itemId,Integer quantity){}
-    private record LabelReadiness(String orderStatus,String labelUrl,String printStatus,String printType,boolean supportsLabelTemplate){}
+    private record ActiveWaybill(long id,String provider,String carrierCode,String trackingNo,String cancelStatus,String printStatus){}
+     private record LabelReadiness(String orderStatus,String labelUrl,String printStatus,String printType,boolean supportsLabelTemplate){}
     public record ShipCommand(String carrierCode,String trackingNo){}
     public record BatchItem(String orderNo,String carrierCode,String trackingNo){}
     public record BatchResult(String orderNo,boolean success,String code){}
