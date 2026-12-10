@@ -496,7 +496,7 @@ public class ConsumerOrderService {
                 stockKeys.computeIfAbsent(order.merchantId(),m->new java.util.HashSet<>()).add(key);
             }
         }
-        warehouseIds.forEach((m,ids)->WarehouseStockLocks.warehouses(jdbc,m,ids));
+        warehouseIds.forEach((m,ids)->WarehouseStockLocks.warehousesShared(jdbc,m,ids));
         stockKeys.forEach((m,keys)->WarehouseStockLocks.stockRows(jdbc,m,keys));
         int closedCount=0;
         for(ExpiredOrder order:lockedOrders)if(closeExpiredOrderInternal(order))closedCount++;
@@ -543,7 +543,7 @@ public class ConsumerOrderService {
                 .reservedAggregates(jdbc,order.merchantId(),order.orderId()).stream()
                 .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
 
-        WarehouseStockLocks.warehouses(jdbc,order.merchantId(),reservations.stream().map(ReservationAggregate::warehouseId).toList());
+        WarehouseStockLocks.warehousesShared(jdbc,order.merchantId(),reservations.stream().map(ReservationAggregate::warehouseId).toList());
         WarehouseStockLocks.stockRows(jdbc,order.merchantId(),reservations.stream()
                 .map(r->new WarehouseStockLocks.StockKey(r.warehouseId(),r.skuId())).toList());
         for (ReservationAggregate reservation : reservations) {
