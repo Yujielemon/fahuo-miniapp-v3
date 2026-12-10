@@ -650,6 +650,82 @@ public class PackageWaybillService {
         return persistSuccess(merchantId,actor,p,response);
     }
 
+    public WaybillView syncTrack(long merchantId,long actor,long fulfillmentId,long packageId,long waybillId) {
+        if(logisticsGateway==null||!logisticsGateway.enabled())
+            bad("KUAIDI100_TRACK_QUERY_DISABLED","快递100物流轨迹查询未启用");
+        String syncKey=java.util.UUID.randomUUID().toString();
+        TrackSyncInput input=tx.execute(status->{
+            PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
+            SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
+            Fulfillment task=lockFulfillment(merchantId,fulfillmentId,locator.orderId());
+            PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            if(!Set.of("SHIPPED","SIGNED").contains(parcel.status())
+                    ||!Set.of("SHIPPED","PARTIALLY_SHIPPED","SIGNED","PARTIALLY_SIGNED").contains(task.status()))
+                bad("PACKAGE_TRACK_QUERY_SCOPE","仅已发货或已签收的包裹允许查询物流轨迹");
+            TrackSyncInput row=jdbc.query("""
+                    SELECT carrier_code,tracking_no
+                    FROM logistics_package_waybill
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=? AND id=? AND status='ACTIVE'
+                    FOR UPDATE
+                    """,r->r.next()?new TrackSyncInput(r.getString(1),r.getString(2),null):null,
+                    merchantId,fulfillmentId,packageId,waybillId);
+            if(row==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","有效包裹运单不存在");
+            String recipientPhone=jdbc.query("""
+                    SELECT recipient_phone_snapshot FROM sales_order WHERE merchant_id=? AND id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,locator.orderId());
+            int changed=jdbc.update("""
+                    UPDATE logistics_package_waybill SET sync_at=NOW(3),sync_key=?,sync_status='PENDING',
+                    provider_error_code=NULL,provider_error_message=NULL
+                    WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                      AND (sync_at IS NULL OR sync_at<DATE_SUB(NOW(3),INTERVAL 60 SECOND))
+                    """,syncKey,merchantId,waybillId);
+            if(changed!=1)bad("PACKAGE_TRACK_QUERY_LIMIT","物流轨迹查询间隔至少为60秒，请稍后重试");
+            logs.record(merchantId,actor,"LOGISTICS","PACKAGE_TRACK_QUERY_START",
+                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,"开始手动查询包裹物流轨迹",null,null);
+            return new TrackSyncInput(row.carrierCode(),row.trackingNo(),recipientPhone);
+        });
+        String trackJson=null;
+        String failure=null;
+        try {
+            var tracks=logisticsGateway.query(input.carrierCode(),input.trackingNo(),input.recipientPhone());
+            if(tracks==null)failure="快递100未返回物流轨迹";
+            else trackJson=writeJson(tracks);
+        } catch(Exception ex) {
+            failure=sanitize(ex.getMessage()==null?"快递100轨迹查询失败":ex.getMessage());
+        }
+        String result=trackJson;
+        String error=failure;
+        return tx.execute(status->{
+            PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
+            SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
+            lockFulfillment(merchantId,fulfillmentId,locator.orderId());
+            lockPackage(merchantId,fulfillmentId,packageId);
+            int changed;
+            if(result==null) {
+                changed=jdbc.update("""
+                        UPDATE logistics_package_waybill SET sync_status='FAILED',
+                        provider_error_code='TRACK_QUERY_FAILED',provider_error_message=?
+                        WHERE merchant_id=? AND fulfillment_id=? AND package_id=? AND id=?
+                          AND status='ACTIVE' AND sync_key=?
+                        """,error,merchantId,fulfillmentId,packageId,waybillId,syncKey);
+            } else {
+                changed=jdbc.update("""
+                        UPDATE logistics_package_waybill SET sync_status='SUCCESS',track_json=CAST(? AS JSON),
+                        track_at=NOW(3),provider_error_code=NULL,provider_error_message=NULL
+                        WHERE merchant_id=? AND fulfillment_id=? AND package_id=? AND id=?
+                          AND status='ACTIVE' AND sync_key=?
+                        """,result,merchantId,fulfillmentId,packageId,waybillId,syncKey);
+            }
+            if(changed==1)logs.record(merchantId,actor,"LOGISTICS",
+                    result==null?"PACKAGE_TRACK_QUERY_FAILED":"PACKAGE_TRACK_QUERY_SUCCESS",
+                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,
+                    result==null?"包裹物流轨迹查询失败："+error:"包裹物流轨迹查询成功",null,null);
+            // A callback may replace sync_key while the HTTP query is in flight.
+            // In that case its newer result wins and this stale response is discarded.
+            return get(merchantId,fulfillmentId,packageId,waybillId);
+        });
+    }
+
     public WaybillView confirmShipped(long merchantId,long actor,long fulfillmentId,long packageId) {
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
@@ -997,6 +1073,7 @@ public class PackageWaybillService {
             String selectionMode,Long existingWaybillId) {
         static Prepared existing(long id){return new Prepared(0,0,0,0,"",0,"","",null,null,null,Map.of(),"","AUTO",id);}
     }
+    private record TrackSyncInput(String carrierCode,String trackingNo,String recipientPhone) {}
     private record CancelResolutionContext(String status,String cancelStatus,long labelOrderId) {}
     private record PrintResolutionContext(String status,String printStatus,String labelOrderStatus,
             String labelRequestStatus,String printType) {}
