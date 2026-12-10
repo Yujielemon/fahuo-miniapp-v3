@@ -450,6 +450,12 @@ class V40FinalWaybillStateRaceTest {
             assertEquals("LOCAL_STATE_CHANGED", state(
                     "SELECT provider_code FROM logistics_label_order WHERE merchant_id=? AND task_id=?",
                     f.merchantId(), order.taskId()));
+            assertEquals("SFV40FINAL0001", state(
+                    "SELECT tracking_no FROM logistics_label_order WHERE merchant_id=? AND task_id=?",
+                    f.merchantId(), order.taskId()));
+            assertEquals("KD-V40-FINAL-1", state(
+                    "SELECT kuaidi100_task_id FROM logistics_label_order WHERE merchant_id=? AND task_id=?",
+                    f.merchantId(), order.taskId()));
             assertEquals(0L, id("""
                     SELECT COUNT(*) FROM logistics_waybill
                     WHERE merchant_id=? AND task_id=? AND provider='KUAIDI100'
