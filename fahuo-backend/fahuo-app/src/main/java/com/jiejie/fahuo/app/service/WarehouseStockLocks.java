@@ -76,10 +76,10 @@ final class WarehouseStockLocks {
     }
 
     /**
-     * Checkout only fences warehouses which currently contain at least one
-     * inventory row for a SKU in this cart. A newly stocked, previously
-     * unrelated warehouse is intentionally deferred to the next confirmation;
-     * it cannot be used without being included in the locked candidate set.
+     * Checkout only fences active warehouses with positive available stock for
+     * at least one SKU in this cart. Warehouses whose matching inventory rows
+     * are fully reserved/empty do not block independent checkouts. A warehouse
+     * which gains stock after candidate discovery is deferred to the next confirmation.
      */
     static List<Warehouse> checkoutWarehouses(JdbcTemplate jdbc,long merchant,Collection<Long> skuIds) {
         requireTransaction();
@@ -95,6 +95,7 @@ final class WarehouseStockLocks {
                 JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id
                 WHERE i.merchant_id=? AND i.sku_id IN (""" + placeholders + """
                 ) AND w.status=1
+                  AND i.on_hand_qty>i.reserved_qty
                 ORDER BY i.warehouse_id
                 """,Long.class,args.toArray());
         return warehousesShared(jdbc,merchant,ids).stream()

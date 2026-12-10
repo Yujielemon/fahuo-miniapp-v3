@@ -1,9 +1,10 @@
 name: Admin and Backend CI
 
-# Push and pull_request events for the same source branch share one slot.
-# A newer commit supersedes stale queued/in-progress builds for that branch.
+# PR #19 uses push runs for repeatable same-tree verification commits.
+# Event-scoped groups keep push and pull_request runs from cancelling each other.
+# Within one event/branch, a newer commit supersedes stale queued/in-progress builds.
 concurrency:
-  group: admin-backend-ci-${{ github.head_ref || github.ref_name }}
+  group: admin-backend-ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 on:
@@ -24,10 +25,7 @@ on:
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
-    paths:
-      - "fahuo-backend/**"
-      - "fahuo-admin/**"
-      - ".github/workflows/admin-backend-ci.yml"
+      - fix/v40-2a-final-cross-warehouse-concurrency
   pull_request:
     branches:
       - main
@@ -41,6 +39,7 @@ on:
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
+      - fix/v40-2a-parent-lock-scope
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -124,12 +123,12 @@ jobs:
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml",
-                  7,
-                  "V40-2A-R4 real business concurrency pressure suite",
+                  9,
+                  "V40-2A-R4 + first-inbound + cross-SKU/cross-warehouse concurrency suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
-                  4,
+                  5,
                   "V40-2A-FINAL Kuaidi100 waybill state-race suite",
               ),
               (
@@ -183,8 +182,8 @@ jobs:
           root = Path("fahuo-app/target/mysql-lock-diagnostics")
           suite = root / "V40R4BusinessPressureTest"
           files = sorted(suite.glob("*-pressure-accepted.txt"))
-          if len(files) != 7:
-              raise SystemExit(f"Expected 7 R4 pressure acceptance files, found {len(files)}")
+          if len(files) != 9:
+              raise SystemExit(f"Expected 9 R4 pressure acceptance files, found {len(files)}")
           for file in files:
               values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
               before = int(values["innodb_deadlocks_before"])
@@ -197,6 +196,25 @@ jobs:
           unexpected = list(root.glob("**/*-unexpected-deadlock-counter.txt"))
           if unexpected:
               raise SystemExit("Unexpected MySQL deadlock evidence in test suites: " + ", ".join(p.name for p in unexpected))
+          PY
+      - name: Require final waybill race zero unexpected deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          suite = Path("fahuo-app/target/mysql-lock-diagnostics/V40FinalWaybillStateRaceTest")
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 5:
+              raise SystemExit(f"Expected 5 final waybill pressure acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected deadlock/timeout or unavailable counter: {file.name}")
+              print(f"Waybill race accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
           PY
       - name: Require parent-row lock scope zero deadlock evidence
         working-directory: fahuo-backend

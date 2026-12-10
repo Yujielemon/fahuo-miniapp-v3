@@ -54,6 +54,7 @@ class WarehouseStockLocksTest {
             assertTrue(jdbc.sql.get(0).contains("FROM inventory i FORCE INDEX (idx_inventory_sku)"));
             assertTrue(jdbc.sql.get(0).contains("i.sku_id IN (?,?)"));
             assertTrue(jdbc.sql.get(0).contains("w.status=1"));
+            assertTrue(jdbc.sql.get(0).contains("i.on_hand_qty>i.reserved_qty"));
             assertTrue(jdbc.sql.get(0).contains("ORDER BY i.warehouse_id"));
             assertEquals(List.of(List.of(7L,3L,8L)),jdbc.args);
         }finally {
