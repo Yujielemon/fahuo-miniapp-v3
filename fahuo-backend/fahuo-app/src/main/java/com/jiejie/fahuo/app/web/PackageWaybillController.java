@@ -108,6 +108,14 @@ public class PackageWaybillController {
         return ApiResponse.success(service.reprint(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId));
     }
 
+    @PostMapping("/waybills/{waybillId}/track/sync")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_SYNC')")
+    public ApiResponse<PackageWaybillService.WaybillView> syncTrack(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId) {
+        return ApiResponse.success(service.syncTrack(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId));
+    }
+
     @PostMapping("/waybills/{waybillId}/subscription-retry")
     @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_SYNC')")
     public ApiResponse<PackageKuaidi100SubscriptionWorker.JobView> retrySubscription(
