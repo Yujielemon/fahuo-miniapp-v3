@@ -144,7 +144,8 @@ public class PackageKuaidi100SubscriptionWorker {
                         UPDATE logistics_package_waybill w
                         JOIN logistics_package_provider_job j ON j.merchant_id=w.merchant_id
                           AND j.package_waybill_id=w.id
-                        SET w.sync_status=CASE WHEN ?='DEAD' THEN 'FAILED' ELSE 'PENDING' END
+                        SET w.sync_status=CASE WHEN w.sync_status='SUCCESS' THEN 'SUCCESS'
+                          WHEN ?='DEAD' THEN 'FAILED' ELSE 'PENDING' END
                         WHERE j.id=? AND w.status='ACTIVE'
                         """,state,id);
             }
