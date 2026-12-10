@@ -18,7 +18,7 @@ public class AdminPurchaseService {
     private final AdminWarehouseService warehouse;
     private final OperationLogService logs;
     public AdminPurchaseService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.warehouse=warehouse;this.logs=logs;
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);this.warehouse=warehouse;this.logs=logs;
     }
     private static final String SUP="SELECT id,supplier_code,supplier_name,status,created_at,CASE WHEN contact_phone IS NULL OR contact_phone='' THEN NULL WHEN CHAR_LENGTH(contact_phone)<=4 THEN '****' ELSE CONCAT('****',RIGHT(contact_phone,4)) END AS masked_phone FROM supplier";
     private static final String ORD="""
