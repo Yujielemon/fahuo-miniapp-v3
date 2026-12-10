@@ -5,12 +5,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 import java.time.Instant;
+import java.time.Duration;
 
 /**
  * Exchanges a mini-program phone authorization code on the server.
@@ -29,7 +31,10 @@ public class WechatPhoneNumberHttpClient implements WechatPhoneNumberClient {
             ObjectMapper mapper,
             @Value("${fahuo.consumer.wechat.app-id:}") String appId,
             @Value("${fahuo.consumer.wechat.app-secret:}") String appSecret) {
-        this.client = builder.build();
+        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
+        requestFactory.setConnectTimeout(Duration.ofSeconds(3));
+        requestFactory.setReadTimeout(Duration.ofSeconds(5));
+        this.client = builder.requestFactory(requestFactory).build();
         this.mapper = mapper;
         this.appId = appId;
         this.appSecret = appSecret;
