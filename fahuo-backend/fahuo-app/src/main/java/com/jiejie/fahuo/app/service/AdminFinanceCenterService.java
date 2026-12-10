@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.service;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -62,7 +63,19 @@ public class AdminFinanceCenterService {
                 bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
             }
             if(c.purchaseId()!=null){lockPurchase(m,c.purchaseId());validateCapacity(m,c.purchaseId(),c.type(),c.amount());}
-            jdbc.update("INSERT INTO finance_record(merchant_id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,c.type(),c.purchaseId(),c.voucherNo(),c.amount(),c.occurredOn(),reason,actor);
+            try{
+                jdbc.update("INSERT INTO finance_record(merchant_id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,c.type(),c.purchaseId(),c.voucherNo(),c.amount(),c.occurredOn(),reason,actor);
+            }catch(DuplicateKeyException duplicateKey){
+                RecordView raced=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR UPDATE",
+                        r->r.next()?record(r):null,m,c.voucherNo());
+                if(raced==null)throw duplicateKey;
+                if(raced.createdBy()==actor&&raced.type().equals(c.type())
+                        &&Objects.equals(raced.purchaseId(),c.purchaseId())
+                        &&raced.amount().compareTo(c.amount())==0
+                        &&raced.occurredOn().equals(c.occurredOn())&&raced.reason().equals(reason))
+                    return raced;
+                bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
+            }
             long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             log(m,actor,"SUBMIT",id);return require(m,id,false);
         });
