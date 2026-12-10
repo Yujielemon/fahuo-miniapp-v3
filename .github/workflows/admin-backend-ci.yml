@@ -119,6 +119,11 @@ jobs:
                   6,
                   "V40-2A-R4 real business concurrency pressure suite",
               ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
+                  4,
+                  "V40-2A-FINAL Kuaidi100 waybill state-race suite",
+              ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
