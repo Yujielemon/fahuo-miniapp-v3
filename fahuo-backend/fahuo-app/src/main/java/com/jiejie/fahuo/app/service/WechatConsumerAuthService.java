@@ -327,8 +327,23 @@ public class WechatConsumerAuthService {
                 customer.merchantId(),
                 displayName(customer.displayName()),
                 customer.avatarUrl(),
-                customer.phone(),
+                maskPhone(customer.phone()),
                 customer.createdAt());
+    }
+
+    /**
+     * Consumer-facing profile and login responses must never expose the full
+     * stored phone number. Checkout continues to use the recipient phone on
+     * the shipping address, not this masked profile field.
+     */
+    private String maskPhone(String phone) {
+        if (!StringUtils.hasText(phone)) return null;
+        String digits = phone.replaceAll("\\D", "");
+        if (digits.startsWith("86") && digits.length() == 13) {
+            digits = digits.substring(2);
+        }
+        if (digits.length() < 7) return "已绑定";
+        return digits.substring(0, 3) + "****" + digits.substring(digits.length() - 4);
     }
 
     private String displayName(String value) {
