@@ -59,10 +59,19 @@ public class AdminRefundService {
             }
             if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),merchantId,orderId).isEmpty())
                 throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","存在有效售后申请，须通过审批");
-            if (order == null || !"PAID".equals(order.status()) || !"PAID".equals(order.paymentStatus())
-                    || !"UNFULFILLED".equals(order.fulfillment()) || !"SUCCESS".equals(p.status())
+            // V46: a PAYMENT_REVIEW order (paid, unfulfilled, reservation repair
+            // failed) may be refunded too, but only in full for that payment
+            // attempt. Normal PAID orders keep the previous eligibility.
+            boolean normalPaid = order != null && "PAID".equals(order.status()) && "PAID".equals(order.paymentStatus())
+                    && "UNFULFILLED".equals(order.fulfillment());
+            boolean reviewRefund = order != null && "PAYMENT_REVIEW".equals(order.status()) && "PAID".equals(order.paymentStatus())
+                    && "UNFULFILLED".equals(order.fulfillment());
+            if (order == null || !(normalPaid || reviewRefund)
+                    || !"SUCCESS".equals(p.status())
                     || !"CNY".equals(p.currency()) || p.transactionId()==null || p.transactionId().isBlank())
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","仅支持正常已支付且未发货订单；异常收款及售后需另行核实");
+            if (reviewRefund && amount.compareTo(p.amount())!=0)
+                throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","支付异常订单仅支持按原支付单全额退款");
             // Reserve every refund including unknown/abnormal/closed; never free a disputed amount automatically.
             BigDecimal reserved = jdbc.query("""
                     SELECT amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE
@@ -197,7 +206,71 @@ public class AdminRefundService {
             if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) return;
             jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
                     remote.status(),remote.refundId(),merchantId,no);
+            // V46: only once a PAYMENT_REVIEW refund is confirmed SUCCESS may
+            // the order's still-RESERVED reservations be released. Stock is
+            // never released on refund creation, PROCESSING, or failure.
+            if ("SUCCESS".equals(remote.status()) && !"SUCCESS".equals(r.status()))
+                releaseReviewOrderReservations(merchantId, locator[0]);
         });
+    }
+
+    /**
+     * V46: releases the still-RESERVED reservations of a PAYMENT_REVIEW order
+     * after its full refund is confirmed by WeChat, and closes the order as
+     * REFUNDED. Orders in any other state are left untouched, so the normal
+     * paid-order refund/restock flow is unchanged. A REVIEW order whose
+     * reservations were already deducted (duplicate payment) has nothing to
+     * release here and stays in PAYMENT_REVIEW for manual handling.
+     */
+    private void releaseReviewOrderReservations(long merchantId, long orderId) {
+        String orderStatus = SalesOrderLock.byId(jdbc, merchantId, orderId, "order_status",
+                rs -> rs.next() ? rs.getString(1) : null);
+        if (!"PAYMENT_REVIEW".equals(orderStatus)) return;
+        List<OrderReservationIntegrity.Aggregate> reservations =
+                OrderReservationIntegrity.reservedAggregates(jdbc, merchantId, orderId);
+        if (reservations.isEmpty()) return;
+        // Same lock order as the expiry release: warehouse rows, then stock rows.
+        WarehouseStockLocks.warehousesShared(jdbc, merchantId,
+                reservations.stream().map(OrderReservationIntegrity.Aggregate::warehouseId).toList());
+        WarehouseStockLocks.stockRows(jdbc, merchantId, reservations.stream()
+                .map(r -> new WarehouseStockLocks.StockKey(r.warehouseId(), r.skuId())).toList());
+        for (OrderReservationIntegrity.Aggregate reservation : reservations) {
+            int released = jdbc.update("""
+                    UPDATE inventory SET reserved_qty=reserved_qty-?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND reserved_qty>=?
+                    """, reservation.quantity(), merchantId, reservation.warehouseId(), reservation.skuId(),
+                    reservation.quantity());
+            if (released != 1) throw new IllegalStateException(
+                    "支付异常退款释放库存失败，订单ID=" + orderId + "，SKU=" + reservation.skuId());
+            insertInventoryTxn(merchantId, reservation.warehouseId(), reservation.skuId(),
+                    -reservation.quantity(), orderId, "支付异常全额退款释放预占");
+        }
+        jdbc.update("""
+                UPDATE sales_order_item_reservation SET status='RELEASED', updated_at=NOW(3)
+                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                """, merchantId, orderId);
+        jdbc.update("""
+                UPDATE sales_order SET order_status='REFUNDED', closed_at=NOW(3), updated_at=NOW(3)
+                WHERE merchant_id=? AND id=? AND order_status='PAYMENT_REVIEW'
+                """, merchantId, orderId);
+        log.info("支付异常订单全额退款成功，已释放预占库存，订单ID={}", orderId);
+    }
+
+    /**
+     * V46: inventory_txn has one row per (order, warehouse, SKU, type)
+     * (uk_inventory_txn_reference); a second RELEASE for the same key
+     * accumulates into the existing row instead of violating the unique key.
+     */
+    private void insertInventoryTxn(long merchantId, long warehouseId, long skuId,
+                                    long reservedDelta, long orderId, String remark) {
+        jdbc.update("""
+                INSERT INTO inventory_txn (merchant_id, warehouse_id, sku_id, txn_type,
+                     on_hand_delta, reserved_delta, reference_type, reference_id, remark)
+                VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, ?) AS new_txn
+                ON DUPLICATE KEY UPDATE
+                    inventory_txn.on_hand_delta=inventory_txn.on_hand_delta+new_txn.on_hand_delta,
+                    inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta
+                """, merchantId, warehouseId, skuId, reservedDelta, orderId, remark);
     }
     private static final String SELECT="""
             SELECT r.merchant_id,r.payment_id,r.out_refund_no,r.refund_id,r.amount,r.reason,r.status,

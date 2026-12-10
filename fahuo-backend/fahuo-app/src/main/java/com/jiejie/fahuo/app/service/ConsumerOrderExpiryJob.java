@@ -19,9 +19,14 @@ public class ConsumerOrderExpiryJob {
     public void reconcileAndCloseOrders() {
         int paid = payments.reconcilePendingPayments();
         int closed = payments.closeExpiredOrders();
-        if (paid > 0 || closed > 0) {
-            log.info("Payment reconciliation completed: {} orders marked paid, {} expired orders closed",
-                    paid, closed);
+        // V46: re-verify PAYMENT_REVIEW orders whose payment is already
+        // recorded as SUCCESS, repairing their reservations where possible.
+        // This does not change the pending-payment reconciliation, the
+        // 15-minute expiry rule, or the CLOSED-is-terminal rule.
+        int reviewed = payments.resolvePaymentReviews();
+        if (paid > 0 || closed > 0 || reviewed > 0) {
+            log.info("Payment reconciliation completed: {} orders marked paid, {} expired orders closed, {} payment-review orders resolved",
+                    paid, closed, reviewed);
         }
     }
 }
