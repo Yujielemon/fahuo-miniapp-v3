@@ -199,9 +199,9 @@ public class AdminShippingService {
                         WHERE w.merchant_id=? AND w.task_id=? AND w.status='ACTIVE'
                         ORDER BY w.id DESC LIMIT 1 FOR UPDATE
                         """,r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3),r.getString(4)}:null,m,t.id());
-                if(label!=null&&Set.of("PENDING","UNKNOWN").contains(label[2]))
+                if(label!=null&&("PENDING".equals(label[2])||"UNKNOWN".equals(label[2])))
                     bad("SHIPPING_LABEL_CANCEL_IN_PROGRESS","电子面单取消处理中或结果未知，禁止确认发货");
-                if(label!=null&&Set.of("PENDING","UNKNOWN").contains(label[3]))
+                if(label!=null&&("PENDING".equals(label[3])||"UNKNOWN".equals(label[3])))
                     bad("SHIPPING_LABEL_RESULT_UNKNOWN","电子面单申请结果未知，禁止确认发货");
                 String labelCarrier=label==null?null:com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label[0]);
                 if(label!=null&&(!Objects.equals(labelCarrier,carrierCode)||!label[1].equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
