@@ -32,7 +32,7 @@ concurrency:
 jobs:
   v42-1-verify:
     name: Runner preflight + Backend + Mini Program
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, linux, x64]
     timeout-minutes: 55
     defaults:
       run:
@@ -58,10 +58,25 @@ jobs:
             free -h || true
           } 2>&1 | tee "$RUNNER_TEMP/v42-1-diagnostics/00-runner-preflight.log"
 
-      - name: Checkout exact tested revision
+      - name: Checkout exact SHA-256 tested revision
         id: checkout
-        uses: actions/checkout@v4
         continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          rm -rf "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
+          git checkout --detach FETCH_HEAD
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SHA"
+          test "$(git rev-parse --show-object-format)" = "sha256"
 
       - name: Capture checkout and network environment
         id: environment
@@ -90,6 +105,13 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
+
+      - name: Set up Maven 3.9.9
+        id: maven
+        uses: stCarolas/setup-maven@v5
+        continue-on-error: true
+        with:
+          maven-version: 3.9.9
 
       - name: Set up Node.js 24
         id: node
@@ -120,7 +142,7 @@ jobs:
 
       - name: Backend Maven clean verify
         id: backend
-        if: steps.checkout.outcome == 'success' && steps.java.outcome == 'success'
+        if: steps.checkout.outcome == 'success' && steps.java.outcome == 'success' && steps.maven.outcome == 'success'
         continue-on-error: true
         run: |
           set -o pipefail
@@ -183,6 +205,7 @@ jobs:
             echo "| Checkout | ${{ steps.checkout.outcome }} |"
             echo "| Environment capture | ${{ steps.environment.outcome }} |"
             echo "| Java setup | ${{ steps.java.outcome }} |"
+            echo "| Maven setup | ${{ steps.maven.outcome }} |"
             echo "| Node setup | ${{ steps.node.outcome }} |"
             echo "| Python setup | ${{ steps.python.outcome }} |"
             echo "| Toolchains | ${{ steps.toolchains.outcome }} |"
@@ -219,6 +242,7 @@ jobs:
           for outcome in \
             "${{ steps.checkout.outcome }}" \
             "${{ steps.java.outcome }}" \
+            "${{ steps.maven.outcome }}" \
             "${{ steps.node.outcome }}" \
             "${{ steps.python.outcome }}" \
             "${{ steps.toolchains.outcome }}" \
