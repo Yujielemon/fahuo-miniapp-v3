@@ -682,7 +682,7 @@ public class Kuaidi100LabelService {
             Long waybillId=jdbc.query("""
                     SELECT id FROM logistics_waybill
                     WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
-                    LIMIT 1 FOR UPDATE
+                    LIMIT 1
                     """,r->r.next()?r.getLong(1):null,merchantId,taskId);
             if(waybillId==null) {
                 jdbc.update("""
@@ -691,6 +691,29 @@ public class Kuaidi100LabelService {
                         """,merchantId,eventHash);
                 return false;
             }
+            // Callback state changes follow the same order -> task -> waybill lock order
+            // as cancellation and shipment confirmation.
+            String orderNo=jdbc.query("""
+                    SELECT o.order_no FROM logistics_waybill w
+                    JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                    JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                    WHERE w.merchant_id=? AND w.id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,waybillId);
+            if(orderNo==null)return false;
+            OrderContext order=SalesOrderLock.byNumber(jdbc,merchantId,orderNo,
+                    "id,order_no,warehouse_id,order_status,payment_status,fulfillment_status,recipient_name_snapshot,recipient_phone_snapshot,CAST(address_snapshot AS CHAR)",
+                    r->r.next()?new OrderContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
+                    r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9)):null);
+            if(order==null)return false;
+            Long taskPk=jdbc.query("""
+                    SELECT id FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,order.id());
+            if(taskPk==null)return false;
+            Long lockedWaybill=jdbc.query("""
+                    SELECT id FROM logistics_waybill
+                    WHERE merchant_id=? AND id=? AND task_id=? FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,waybillId,taskPk);
+            if(lockedWaybill==null)return false;
             if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
                 jdbc.update("""
                         UPDATE logistics_waybill SET print_status='FAILED',provider_error_code='KUAIDI100_CALLBACK',
