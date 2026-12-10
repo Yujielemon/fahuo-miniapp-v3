@@ -522,7 +522,7 @@ onMounted(async()=>{
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='SHIPPED'&&row.subscriptionStatus==='DEAD'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='SHIPPED'&&row.subscriptionStatus==='DEAD'&&row.syncStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
             </template>
           </el-table-column>
         </el-table>
