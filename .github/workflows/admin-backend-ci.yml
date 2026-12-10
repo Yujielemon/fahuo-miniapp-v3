@@ -25,6 +25,7 @@ on:
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
+      - "docs/**"
       - ".github/workflows/admin-backend-ci.yml"
 
 permissions:
