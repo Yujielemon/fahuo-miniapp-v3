@@ -4,7 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   House, Goods, User, Tickets, Van, Box, Wallet,
-  DataAnalysis, Setting, SwitchButton, Search, Bell,
+  DataAnalysis, Setting, SwitchButton,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '../stores/auth'
 
@@ -128,14 +128,6 @@ async function handleLogout(): Promise<void> {
       </div>
 
       <div class="header-tools">
-        <el-button class="search-entry" text aria-label="全局搜索">
-          <el-icon><Search /></el-icon>
-          <span>搜索功能</span>
-          <kbd>⌘ K</kbd>
-        </el-button>
-        <el-button text circle aria-label="消息通知">
-          <el-icon><Bell /></el-icon>
-        </el-button>
         <div class="user-info">
           <el-avatar :size="32">{{ displayName.slice(0, 1) }}</el-avatar>
           <div class="user-text">
@@ -240,8 +232,6 @@ async function handleLogout(): Promise<void> {
 }
 .brand-name { color: #1f2d3d; font-size: 16px; font-weight: 700; white-space: nowrap; }
 .header-tools { gap: 14px; }
-.search-entry { color: #7b8798; gap: 8px; }
-.search-entry kbd { padding: 2px 5px; border: 1px solid #e6eaf0; border-radius: 4px; font-size: 10px; }
 .user-info { gap: 9px; padding-left: 8px; }
 .user-text { display: flex; flex-direction: column; gap: 3px; }
 .user-text strong { color: #303b4c; font-size: 12px; }
@@ -331,7 +321,7 @@ async function handleLogout(): Promise<void> {
   .brand { min-width: 0; }
   .brand-name { font-size: 13px; }
   .header-tools { gap: 4px; }
-  .search-entry, .user-text, .logout-button { display: none; }
+  .user-text { display: none; }
   .top-navigation { min-height: 48px; }
   .nav-group { position: static; }
   .nav-dropdown { position: fixed; top: 106px; left: 10px; right: 10px; min-width: 0; border-radius: 10px; }
