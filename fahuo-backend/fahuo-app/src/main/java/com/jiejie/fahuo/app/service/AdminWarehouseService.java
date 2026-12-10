@@ -2,6 +2,7 @@ package com.jiejie.fahuo.app.service;
 
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -31,13 +32,21 @@ public class AdminWarehouseService {
             ||c.isDefault()==null||c.sortOrder()==null||c.sortOrder()<0||c.sortOrder()>100000||c.status()==0&&c.isDefault())
             throw BusinessException.badRequest("WAREHOUSE_INVALID","仓库参数无效");
         return tx.execute(s->{
-            // Serialize warehouse configuration and default selection for one merchant.
-            Long merchant=jdbc.query("SELECT id FROM sys_merchant WHERE id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m);
+            // Only changing the merchant-wide default selection needs the exclusive merchant fence.
+            // Ordinary edits hold a compatible shared merchant lock plus one warehouse row lock.
+            String merchantMode=c.isDefault()?"FOR UPDATE":"FOR SHARE";
+            Long merchant=jdbc.query("SELECT id FROM sys_merchant WHERE id=? "+merchantMode,
+                    r->r.next()?r.getLong(1):null,m);
             if(merchant==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","商家不存在");
-            // Default changes touch multiple warehouse rows: lock them before the update.
-            if(c.isDefault())WarehouseStockLocks.warehouses(jdbc,m,jdbc.queryForList(
-                    "SELECT id FROM warehouse WHERE merchant_id=?",Long.class,m));
-            if(id!=null)lockWarehouse(m,id,false);
+            if(c.isDefault()){
+                // Switching the default clears other rows, so serialize this rare global configuration change.
+                var locked=WarehouseStockLocks.warehousesExclusive(jdbc,m,jdbc.queryForList(
+                        "SELECT id FROM warehouse WHERE merchant_id=?",Long.class,m));
+                if(id!=null&&locked.stream().noneMatch(w->w.id()==id))
+                    throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","仓库不存在");
+            }else if(id!=null){
+                lockWarehouseExclusive(m,id);
+            }
             Long duplicate=jdbc.queryForObject("SELECT COUNT(*) FROM warehouse WHERE merchant_id=? AND warehouse_code=? AND (? IS NULL OR id<>?)",Long.class,m,c.code(),id,id);
             if(duplicate!=null&&duplicate>0)throw BusinessException.conflict("WAREHOUSE_CODE_EXISTS","仓库编码已存在");
             if(id!=null&&c.status()==0){
@@ -66,22 +75,30 @@ public class AdminWarehouseService {
             }
             if(c.isDefault())jdbc.update("UPDATE warehouse SET is_default=0 WHERE merchant_id=? AND is_default=1",m);
             long key;
-            if(id==null){
-                jdbc.update("INSERT INTO warehouse(merchant_id,warehouse_code,warehouse_name,address,status,is_default,sort_order) VALUES(?,?,?,?,?,?,?)",m,c.code(),c.name().trim(),c.address(),c.status(),c.isDefault(),c.sortOrder());
-                key=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
-            }else{
-                jdbc.update("UPDATE warehouse SET warehouse_code=?,warehouse_name=?,address=?,status=?,is_default=?,sort_order=? WHERE merchant_id=? AND id=?",c.code(),c.name().trim(),c.address(),c.status(),c.isDefault(),c.sortOrder(),m,id);
-                key=id;
+            try{
+                if(id==null){
+                    jdbc.update("INSERT INTO warehouse(merchant_id,warehouse_code,warehouse_name,address,status,is_default,sort_order) VALUES(?,?,?,?,?,?,?)",m,c.code(),c.name().trim(),c.address(),c.status(),c.isDefault(),c.sortOrder());
+                    key=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
+                }else{
+                    jdbc.update("UPDATE warehouse SET warehouse_code=?,warehouse_name=?,address=?,status=?,is_default=?,sort_order=? WHERE merchant_id=? AND id=?",c.code(),c.name().trim(),c.address(),c.status(),c.isDefault(),c.sortOrder(),m,id);
+                    key=id;
+                }
+            }catch(DuplicateKeyException duplicateKey){
+                throw BusinessException.conflict("WAREHOUSE_CODE_EXISTS","仓库编码已存在");
             }
             logs.record(m,actor,"WAREHOUSE",id==null?"CREATE":"UPDATE","WAREHOUSE",key,"保存仓库资料",null,null);
             return warehouses(m).stream().filter(w->w.id()==key).findFirst().orElseThrow();
         });
     }
     private void lockWarehouse(long m,long id,boolean active){
-        var row=WarehouseStockLocks.warehouse(jdbc,m,id);
+        var row=WarehouseStockLocks.warehouseShared(jdbc,m,id);
         Integer status=row==null?null:row.status();
         if(status==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","仓库不存在");
         if(active&&status!=1)throw BusinessException.conflict("WAREHOUSE_DISABLED","仓库已停用");
+    }
+    private void lockWarehouseExclusive(long m,long id){
+        var row=WarehouseStockLocks.warehouseExclusive(jdbc,m,id);
+        if(row==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","仓库不存在");
     }
     public Page<SkuOption> skuOptions(long m,String rawKeyword,int page,int size){
         validatePage(page,size);
@@ -139,15 +156,13 @@ public class AdminWarehouseService {
             ||("TRANSFER".equals(c.type())?(c.targetWarehouseId()==null||c.targetWarehouseId().equals(c.warehouseId())):c.targetWarehouseId()!=null))
             throw BusinessException.badRequest("INVENTORY_OPERATION_INVALID","库存操作参数无效");
         return tx.execute(s->{
-            // Lock merchant for request-key idempotency and warehouse configuration serialization.
-            if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m)==null)
+            // The unique request-key index arbitrates duplicate submissions; a shared merchant
+            // fence is enough to keep merchant existence stable without blocking checkout.
+            if(WarehouseStockLocks.merchantShared(jdbc,m)==null)
                 throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","商家不存在");
             Operation existing=jdbc.query(OP_SELECT+" WHERE merchant_id=? AND request_key=? FOR UPDATE",r->r.next()?mapOp(r):null,m,c.requestKey());
             if(existing!=null){
-                if(existing.submitterId()!=actor||!existing.type().equals(c.type())||existing.warehouseId()!=c.warehouseId()
-                    ||!Objects.equals(existing.targetWarehouseId(),c.targetWarehouseId())||existing.skuId()!=c.skuId()
-                    ||existing.quantity()!=c.quantity()||!existing.reason().equals(c.reason().trim()))
-                    throw BusinessException.conflict("INVENTORY_REQUEST_CONFLICT","请求编号已被使用");
+                validateSameOperation(existing,actor,c);
                 return existing;
             }
             lockPair(m,c.warehouseId(),c.targetWarehouseId());requireSku(m,c.skuId());
@@ -159,11 +174,20 @@ public class AdminWarehouseService {
                 if(c.quantity()<expected.reserved())throw BusinessException.conflict("INVENTORY_RESERVED","盘点数量不能低于预占库存");
                 expectedFlowId=lastFlowId(m,c.warehouseId(),c.skuId());
             }
-            jdbc.update("""
-                INSERT INTO inventory_operation(merchant_id,request_key,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,submitter_id,expected_on_hand,expected_reserved,expected_updated_at,expected_flow_id)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
-                """,m,c.requestKey(),c.type(),c.warehouseId(),c.targetWarehouseId(),c.skuId(),c.quantity(),c.reason().trim(),actor,
-                expected==null?null:expected.onHand(),expected==null?null:expected.reserved(),expected==null?null:expected.updatedAt(),expectedFlowId);
+            try{
+                jdbc.update("""
+                    INSERT INTO inventory_operation(merchant_id,request_key,operation_type,warehouse_id,target_warehouse_id,sku_id,quantity,reason,submitter_id,expected_on_hand,expected_reserved,expected_updated_at,expected_flow_id)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,m,c.requestKey(),c.type(),c.warehouseId(),c.targetWarehouseId(),c.skuId(),c.quantity(),c.reason().trim(),actor,
+                    expected==null?null:expected.onHand(),expected==null?null:expected.reserved(),expected==null?null:expected.updatedAt(),expectedFlowId);
+            }catch(DuplicateKeyException duplicateKey){
+                // A concurrent identical request can win after the initial non-existent-key lookup.
+                Operation raced=jdbc.query(OP_SELECT+" WHERE merchant_id=? AND request_key=? FOR UPDATE",
+                        r->r.next()?mapOp(r):null,m,c.requestKey());
+                if(raced==null)throw duplicateKey;
+                validateSameOperation(raced,actor,c);
+                return raced;
+            }
             long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             logs.record(m,actor,"INVENTORY","SUBMIT","INVENTORY_OPERATION",id,"提交库存操作",null,null);
             return requireOperation(m,id,false);
@@ -209,6 +233,12 @@ public class AdminWarehouseService {
             logs.record(m,actor,"INVENTORY",approve?"APPROVE":"REJECT","INVENTORY_OPERATION",id,"审批库存操作",null,null);
             return requireOperation(m,id,false);
         });
+    }
+    private void validateSameOperation(Operation existing,long actor,OperationCommand c){
+        if(existing.submitterId()!=actor||!existing.type().equals(c.type())||existing.warehouseId()!=c.warehouseId()
+                ||!Objects.equals(existing.targetWarehouseId(),c.targetWarehouseId())||existing.skuId()!=c.skuId()
+                ||existing.quantity()!=c.quantity()||!existing.reason().equals(c.reason().trim()))
+            throw BusinessException.conflict("INVENTORY_REQUEST_CONFLICT","请求编号已被使用");
     }
     private void lockPair(long m,long source,Long target){
         if(target==null){lockWarehouse(m,source,true);return;}
