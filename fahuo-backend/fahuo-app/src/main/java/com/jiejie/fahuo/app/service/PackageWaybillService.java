@@ -412,6 +412,7 @@ public class PackageWaybillService {
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
             if("CONFIRMED_ACTIVE".equals(normalizedDecision))
+                orders.requireMultiWarehouseFulfillable(merchantId,locator.orderNo());
             Fulfillment task=lockFulfillment(merchantId,fulfillmentId,locator.orderId());
             PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
             CancelResolutionContext current=jdbc.query("""
@@ -443,7 +444,6 @@ public class PackageWaybillService {
                 if(!"PACKED".equals(parcel.status())
                         ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
                     bad("PACKAGE_CANCEL_RECONCILE_SCOPE","包裹已不处于可继续履约状态，不能恢复有效运单");
-                orders.requireMultiWarehouseFulfillable(merchantId,locator.orderNo());
                 int changed=jdbc.update("""
                         UPDATE logistics_package_waybill SET cancel_status='FAILED',
                         provider_error_code='MANUAL_CONFIRMED_ACTIVE',
