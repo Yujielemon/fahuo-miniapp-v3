@@ -92,7 +92,7 @@ public class AdminPurchaseService {
             merchant(m);
             Long existing=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=?",r->r.next()?r.getLong(1):null,m,c.requestKey());
             if(existing!=null)return existingPurchaseRequest(m,actor,c,lines,existing);
-            Supplier supplier=requireSupplier(m,c.supplierId());if(supplier.status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");
+            Supplier supplier=lockSupplier(m,c.supplierId());if(supplier.status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");
             activeWarehouse(m,c.warehouseId());
             Map<Long,Sku> skus=new HashMap<>();
             for(Long sku:lines.keySet()){
@@ -141,7 +141,7 @@ public class AdminPurchaseService {
                 if(result.equals(o.status())&&Objects.equals(o.reviewedBy(),actor)&&n.equals(o.reviewNote()))return o;
                 bad("PURCHASE_STATE","采购单已处理");
             }
-            if(approve){activeWarehouse(m,o.warehouseId());if(requireSupplier(m,o.supplierId()).status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");}
+            if(approve){activeWarehouse(m,o.warehouseId());if(lockSupplier(m,o.supplierId()).status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");}
             jdbc.update("UPDATE purchase_order SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND id=?",result,actor,n,m,id);
             log(m,actor,approve?"ORDER_APPROVE":"ORDER_REJECT","PURCHASE_ORDER",id);return requireOrder(m,id);
         });
@@ -210,6 +210,10 @@ public class AdminPurchaseService {
     private void activeWarehouse(long m,long wh){if(!Objects.equals(warehouseStatus(m,wh),1))bad("PURCHASE_WAREHOUSE","仓库不存在或已停用");}
     private Integer warehouseStatus(long m,long wh){var row=WarehouseStockLocks.warehouseShared(jdbc,m,wh);return row==null?null:row.status();}
     private void lockOrder(long m,long id){if(jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,id)==null)missing();}
+    private Supplier lockSupplier(long m,long id){
+        Supplier v=jdbc.query(SUP+" WHERE merchant_id=? AND id=? FOR SHARE",r->r.next()?supplier(r):null,m,id);
+        if(v==null)missing();return v;
+    }
     private Supplier requireSupplier(long m,long id){Supplier v=jdbc.query(SUP+" WHERE merchant_id=? AND id=?",r->r.next()?supplier(r):null,m,id);if(v==null)missing();return v;}
     private Order requireOrder(long m,long id){Order v=jdbc.query(ORD+" WHERE o.merchant_id=? AND o.id=?",r->r.next()?order(r):null,m,id);if(v==null)missing();return v;}
     private List<Item> items(long m,long id){return jdbc.query("SELECT id,sku_id,sku_code_snapshot,product_name_snapshot,quantity,unit_cost,received_qty,returned_qty FROM purchase_item WHERE merchant_id=? AND order_id=? ORDER BY id",(r,n)->item(r),m,id);}
