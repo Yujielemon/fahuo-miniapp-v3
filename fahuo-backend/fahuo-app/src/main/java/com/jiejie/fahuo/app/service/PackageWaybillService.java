@@ -619,6 +619,32 @@ public class PackageWaybillService {
                 r->r.next()?r.getLong(1):null,merchantCode);
         if(merchantId==null)return false;
         return Boolean.TRUE.equals(tx.execute(status->{
+            PackageCallbackLocator locator=jdbc.query("""
+                    SELECT f.id,f.order_id,o.order_no,p.id
+                    FROM logistics_package_waybill w
+                    JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                      AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                    JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
+                    JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
+                    WHERE w.merchant_id=? AND w.kuaidi100_task_id=? AND w.provider='KUAIDI100'
+                      AND w.status='ACTIVE'
+                    ORDER BY w.id DESC LIMIT 1
+                    """,r->r.next()?new PackageCallbackLocator(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4)):null,
+                    merchantId,taskId);
+            Long waybillId=null;
+            if(locator!=null) {
+                SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",
+                        r->r.next()?r.getLong(1):null);
+                lockFulfillment(merchantId,locator.fulfillmentId(),locator.orderId());
+                lockPackage(merchantId,locator.fulfillmentId(),locator.packageId());
+                waybillId=jdbc.query("""
+                        SELECT id FROM logistics_package_waybill
+                        WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                          AND kuaidi100_task_id=? AND status='ACTIVE'
+                        FOR UPDATE
+                        """,r->r.next()?r.getLong(1):null,merchantId,locator.fulfillmentId(),
+                        locator.packageId(),taskId);
+            }
             int inserted=jdbc.update("""
                     INSERT IGNORE INTO logistics_callback_event
                     (merchant_id,event_type,event_hash,provider_task_id,event_status)
@@ -630,22 +656,18 @@ public class PackageWaybillService {
                 if("MATCHED".equals(old))return true;
                 if(old==null||(!"UNMATCHED".equals(old)&&!"RECEIVED".equals(old)))return false;
             }
-            Long id=jdbc.query("""
-                    SELECT id FROM logistics_package_waybill
-                    WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
-                    ORDER BY id DESC LIMIT 1 FOR UPDATE
-                    """,r->r.next()?r.getLong(1):null,merchantId,taskId);
-            if(id==null) {
+            if(waybillId==null) {
                 jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
                         merchantId,hash);
                 return false;
             }
             if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
                 jdbc.update("""
-                        UPDATE logistics_package_waybill SET print_status='FAILED',provider_error_code='KUAIDI100_CALLBACK',
+                        UPDATE logistics_package_waybill SET print_status='FAILED',
+                        provider_error_code='KUAIDI100_CALLBACK',
                         provider_error_message='快递100推送打印异常，请核对账号余额及订阅状态'
-                        WHERE merchant_id=? AND id=?
-                        """,merchantId,id);
+                        WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                        """,merchantId,waybillId);
             } else {
                 try {
                     Map<String,Object> payload=json.readValue(rawParam,new TypeReference<Map<String,Object>>(){});
@@ -653,14 +675,14 @@ public class PackageWaybillService {
                     String state="200".equals(remote)?"SUCCESS":"201".equals(remote)?"FAILED":"UNKNOWN";
                     jdbc.update("""
                             UPDATE logistics_package_waybill SET print_status=?,provider_error_message=?
-                            WHERE merchant_id=? AND id=?
-                            """,state,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,id);
+                            WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                            """,state,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,waybillId);
                 } catch(Exception ex) {
                     jdbc.update("""
                             UPDATE logistics_package_waybill SET print_status='UNKNOWN',
                             provider_error_message='快递100打印回调格式无法识别'
-                            WHERE merchant_id=? AND id=?
-                            """,merchantId,id);
+                            WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                            """,merchantId,waybillId);
                 }
             }
             jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
@@ -827,6 +849,7 @@ public class PackageWaybillService {
             LocalDateTime labelCreatedAt,LocalDateTime shippedAt,LocalDateTime cancelledAt,long labelOrderId,String requestStatus,
             String syncStatus,String trackJson,LocalDateTime trackAt) {}
     private record PackageLocator(long orderId,String orderNo,long warehouseId) {}
+    private record PackageCallbackLocator(long fulfillmentId,long orderId,String orderNo,long packageId) {}
     private record Fulfillment(long id,long orderId,long warehouseId,String status) {}
     private record PackageRow(long id,long orderId,long warehouseId,String packageNo,String status) {}
     private record OrderContext(long id,String orderNo,String orderStatus,String paymentStatus,String fulfillmentStatus,
