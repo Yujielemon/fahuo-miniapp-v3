@@ -369,7 +369,7 @@ class V40R4BusinessPressureTest {
     }
 
     private Buyer buyerForSkus(Fixture f,List<Long> skuIds) {
-        String n=key("buyer-multi-sku");
+        String n="b"+UUID.randomUUID().toString().replace("-","").substring(0,12);
         jdbc.update("INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status) VALUES(?,?,?, ?,1)",f.m,n,n,n);
         long c=id("SELECT id FROM customer WHERE merchant_id=? AND wx_openid=?",f.m,n);
         var principal=new ConsumerPrincipal(c,f.m,n);
