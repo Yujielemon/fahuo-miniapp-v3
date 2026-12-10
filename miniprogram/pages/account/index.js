@@ -36,7 +36,9 @@ Page({
  onPullDownRefresh(){this.loadProfile().finally(()=>wx.stopPullDownRefresh())},
  applyProfile(value){
   const view=profileView(value||{})
-  const dismissed=!!wx.getStorageSync('consumerProfileSetupDismissed:'+view.customerNo)\n  const incomplete=!view.avatarUrl||view.displayName==='微信用户'||!view.phoneBound\n  this.setData({loggedIn:true,profile:view,nicknameDraft:view.displayName,profileSetupVisible:incomplete&&!dismissed})
+  const dismissed=!!wx.getStorageSync('consumerProfileSetupDismissed:'+view.customerNo)
+  const incomplete=!view.avatarUrl||view.displayName==='微信用户'||!view.phoneBound
+  this.setData({loggedIn:true,profile:view,nicknameDraft:view.displayName,profileSetupVisible:incomplete&&!dismissed})
  },
  async loadProfile(){
   if(this.data.busy)return
