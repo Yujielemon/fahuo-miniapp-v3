@@ -143,7 +143,7 @@ public class PackageWaybillService {
                 if(command.carrierCode()!=null&&!command.carrierCode().isBlank()&&!command.carrierCode().equals(carrier))
                     bad("PACKAGE_ACTIVE_CARRIER_MISMATCH","包裹已有其他快递公司的有效面单，请先取消原面单");
                 return new Prepared(0,fulfillmentId,packageId,order.id(),order.orderNo(),task.warehouseId(),
-                        order.recipientName(),order.recipientPhone(),order.addressSnapshot(),sender,policy,Map.of(),"","AUTO",active);
+                        order.recipientName(),order.recipientPhone(),order.addressSnapshot(),senderForExisting(),policy,Map.of(),"","AUTO",active);
             }
             Long pending=jdbc.query("""
                     SELECT id FROM logistics_package_label_order
