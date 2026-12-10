@@ -681,7 +681,7 @@ public class PackageWaybillService {
                 r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),
                 r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),
                 r.getObject(17,LocalDateTime.class),r.getObject(18,LocalDateTime.class),r.getLong(19),r.getString(20),
-                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class)),
+                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class)):null,
                 merchantId,fulfillmentId,packageId,waybillId);
         if(view==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
         return view;
