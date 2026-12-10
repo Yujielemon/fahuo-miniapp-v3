@@ -1,5 +1,11 @@
 name: Admin and Backend CI
 
+# Push and pull_request events for the same source branch share one slot.
+# A newer commit supersedes stale queued/in-progress builds for that branch.
+concurrency:
+  group: admin-backend-ci-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
@@ -16,6 +22,7 @@ on:
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
       - fix/v40-2a-transaction-lock-order
+      - fix/v40-2a-final-waybill-state-races
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -31,6 +38,7 @@ on:
       - fix/v40-1a-idempotent-package-backfill
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
+      - fix/v40-2a-transaction-lock-order
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -117,6 +125,11 @@ jobs:
                   6,
                   "V40-2A-R4 real business concurrency pressure suite",
               ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
+                  4,
+                  "V40-2A-FINAL Kuaidi100 waybill state-race suite",
+              ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
@@ -182,7 +195,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mysql-lock-diagnostics-${{ github.sha }}
+          name: mysql-lock-diagnostics-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-backend/fahuo-app/target/mysql-lock-diagnostics/
           if-no-files-found: warn
           retention-days: 7
@@ -190,14 +203,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-reports-${{ github.sha }}
+          name: backend-test-reports-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-backend/**/target/surefire-reports/
           if-no-files-found: warn
           retention-days: 7
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
         with:
-          name: fahuo-backend-${{ github.sha }}
+          name: fahuo-backend-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-backend/fahuo-app/target/fahuo-app-1.0.0-SNAPSHOT.jar
           if-no-files-found: error
           retention-days: 7
@@ -238,7 +251,7 @@ jobs:
       - name: Upload admin distribution
         uses: actions/upload-artifact@v4
         with:
-          name: fahuo-admin-${{ github.sha }}
+          name: fahuo-admin-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-admin/dist/
           if-no-files-found: error
           retention-days: 7
