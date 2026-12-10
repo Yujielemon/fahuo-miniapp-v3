@@ -26,6 +26,7 @@ public class AdminRefundService {
     private final TransactionTemplate tx;
     public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager) {
         this.jdbc = jdbc; this.gateway = gateway; this.tx = new TransactionTemplate(manager);
+        this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
     public RefundView create(long merchantId, long operatorId, String tradeNo, BigDecimal amount, String reason, String key) {
@@ -42,11 +43,8 @@ public class AdminRefundService {
             Long orderId = jdbc.query("SELECT order_id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?",
                     rs -> rs.next() ? rs.getLong(1) : null, merchantId, tradeNo);
             if (orderId == null) throw BusinessException.notFound("PAYMENT_NOT_FOUND","支付单不存在");
-            OrderRow order = jdbc.query("""
-                    SELECT order_status,payment_status,fulfillment_status FROM sales_order
-                    WHERE merchant_id=? AND id=? FOR UPDATE
-                    """, rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3)) : null,
-                    merchantId, orderId);
+            OrderRow order = SalesOrderLock.byId(jdbc,merchantId,orderId,"order_status,payment_status,fulfillment_status",
+                    rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3)) : null);
             PaymentRow p = jdbc.query("""
                     SELECT id,transaction_id,amount,status,currency FROM payment_transaction
                     WHERE merchant_id=? AND out_trade_no=? FOR UPDATE
@@ -98,9 +96,14 @@ public class AdminRefundService {
         RefundRow row=tx.execute(s->{
             Long oid=jdbc.query("SELECT order_id FROM aftersale_case WHERE merchant_id=? AND id=?",r->r.next()?r.getLong(1):null,m,caseId);
             if(oid==null)throw BusinessException.notFound("AFTERSALE_NOT_FOUND","售后单不存在");
-            String state=jdbc.query("SELECT order_status FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getString(1):null,m,oid);
-            String no=jdbc.query("SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND id=? AND status='APPROVED' FOR UPDATE",r->r.next()?r.getString(1):null,m,caseId);
+            String state=SalesOrderLock.byId(jdbc,m,oid,"order_status",r->r.next()?r.getString(1):null);
+            String no=jdbc.query("SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND id=? AND order_id=? AND status='APPROVED' FOR UPDATE",r->r.next()?r.getString(1):null,m,caseId,oid);
             if(no==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+            Long paymentId=jdbc.query("SELECT payment_id FROM payment_refund WHERE merchant_id=? AND out_refund_no=?",
+                    r->r.next()?r.getLong(1):null,m,no);
+            if(paymentId==null||jdbc.query("SELECT id FROM payment_transaction WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE",
+                    r->r.next()?r.getLong(1):null,m,paymentId,oid)==null)
+                throw BusinessException.notFound("REFUND_NOT_FOUND","退款记录缺失");
             RefundRow r=find(m,no,true);
             if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款记录缺失");
             if(Set.of("CREATING","UNKNOWN").contains(r.status())&&!Set.of("PAID","SHIPPED").contains(state))
@@ -170,8 +173,19 @@ public class AdminRefundService {
     }
     private void apply(long merchantId,String no,RefundResult remote) {
         tx.executeWithoutResult(s -> {
+            // Resolve identity without locking; settlement must use order -> payment -> refund.
+            long[] locator=jdbc.query("""
+                    SELECT p.order_id,p.id FROM payment_refund r
+                    JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                    WHERE r.merchant_id=? AND r.out_refund_no=?
+                    """,r->r.next()?new long[]{r.getLong(1),r.getLong(2)}:null,merchantId,no);
+            if(locator==null||SalesOrderLock.byId(jdbc,merchantId,locator[0],"id",
+                    r->r.next()?r.getLong(1):null)==null
+                    ||jdbc.query("SELECT id FROM payment_transaction WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE",
+                    r->r.next()?r.getLong(1):null,merchantId,locator[1],locator[0])==null)
+                throw BusinessException.conflict("REFUND_RESULT_MISMATCH","微信退款结果与本地记录不一致");
             RefundRow r=find(merchantId,no,true);
-            if (r==null || remote==null || !no.equals(remote.outRefundNo()) || !r.tradeNo().equals(remote.outTradeNo())
+            if (r==null || r.paymentId()!=locator[1] || remote==null || !no.equals(remote.outRefundNo()) || !r.tradeNo().equals(remote.outTradeNo())
                     || !r.transactionId().equals(remote.transactionId()) || remote.refundId()==null || remote.refundId().isBlank()
                     || !Objects.equals(remote.refundFen(),fen(r.amount())) || !Objects.equals(remote.totalFen(),fen(r.total()))
                     || !"CNY".equals(remote.currency()) || remote.status()==null || !REMOTE.contains(remote.status())
@@ -191,11 +205,11 @@ public class AdminRefundService {
             FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
             """;
     private RefundRow find(long merchantId,String no,boolean lock) {
-        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.out_refund_no=?"+(lock?" FOR UPDATE":""),
+        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.out_refund_no=?"+(lock?" FOR UPDATE OF r":""),
                 rs->rs.next()?map(rs):null,merchantId,no);
     }
     private RefundRow findByKey(long merchantId,String key) {
-        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.idempotency_key=? FOR UPDATE",
+        return jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.idempotency_key=? FOR UPDATE OF r",
                 rs->rs.next()?map(rs):null,merchantId,key);
     }
     private RefundRow require(long merchantId,String no) {

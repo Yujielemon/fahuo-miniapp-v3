@@ -55,7 +55,7 @@ public class AdminLogisticsService {
         final String legacyCarrierCode=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.fromKuaidi100Code(carrierCode);
         String tracking=c.trackingNo().trim().toUpperCase(Locale.ROOT);
         try{return tx.execute(s->{
-            Long oid=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,c.orderNo());
+            Long oid=SalesOrderLock.idByNumber(jdbc,m,c.orderNo());
             if(oid==null)missing();
             Task t=jdbc.query("SELECT id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",
                 r->r.next()?new Task(r.getLong(1),r.getString(2),r.getString(3),r.getString(4)):null,m,oid);
@@ -68,7 +68,7 @@ public class AdminLogisticsService {
                 if(!Objects.equals(taskCarrier,carrierCode)||!Objects.equals(t.tracking(),tracking))
                     bad("LOGISTICS_TRACKING_MISMATCH","必须匹配已发货单号");
             }
-            Waybill existing=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.task_id=? AND l.status='ACTIVE' FOR UPDATE",r->r.next()?mapWay(r):null,m,t.id());
+            Waybill existing=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.task_id=? AND l.status='ACTIVE' FOR UPDATE OF l",r->r.next()?mapWay(r):null,m,t.id());
             if(existing!=null){
                 String existingCarrier;
                 try{existingCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(existing.carrierCode());}
@@ -101,9 +101,9 @@ public class AdminLogisticsService {
             WHERE l.merchant_id=? AND l.id=?
             """,r->r.next()?r.getLong(1):null,m,id);
         if(orderId==null)missing();
-        jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,orderId);
+        if(SalesOrderLock.byId(jdbc,m,orderId,"id",r->r.next()?r.getLong(1):null)==null)missing();
         jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,orderId);
-        Waybill w=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.id=? FOR UPDATE",r->r.next()?mapWay(r):null,m,id);
+        Waybill w=jdbc.query(WAY+" WHERE l.merchant_id=? AND l.id=? FOR UPDATE OF l",r->r.next()?mapWay(r):null,m,id);
         if(w==null)missing();return w;
     }
     private void ready(Waybill w){
@@ -265,7 +265,7 @@ public class AdminLogisticsService {
     public Waybill syncByOrderNo(long m,String orderNo,long actor,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,
             com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100,String merchantCode){
         Long waybillId=tx.execute(s->{
-            Long orderId=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,orderNo);
+            Long orderId=SalesOrderLock.idByNumber(jdbc,m,orderNo);
             if(orderId==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");
             Task t=jdbc.query("SELECT id,status,carrier_code,tracking_no FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",
                 r->r.next()?new Task(r.getLong(1),r.getString(2),r.getString(3),r.getString(4)):null,m,orderId);

@@ -117,10 +117,9 @@ public class AdminOrderService {
         long id=lock(m,no);
         // Current locking reads are mandatory even if the caller previously opened
         // a repeatable-read snapshot. Refund creation and payment settlement also lock the order first.
-        GuardOrder o=jdbc.query("""
-                SELECT order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,warehouse_id,fulfillment_mode
-                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """,rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null,m,id);
+        GuardOrder o=SalesOrderLock.byNumber(jdbc,m,no,
+                "order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,warehouse_id,fulfillment_mode",
+                rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null);
         if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
             ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)blocked("订单、支付或履约状态不允许发货");
         if(!expectedMode.equals(o.fulfillmentMode()))blocked("订单履约模式与当前发货入口不匹配");
@@ -169,7 +168,7 @@ public class AdminOrderService {
         return null;
     }
     private long lock(long m,String no){
-        Long id=jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",rs->rs.next()?rs.getLong(1):null,m,no);
+        Long id=SalesOrderLock.idByNumber(jdbc,m,no);
         if(id==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");return id;
     }
     private Summary require(long m,String no){

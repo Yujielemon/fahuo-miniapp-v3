@@ -1,0 +1,82 @@
+package com.jiejie.fahuo.app.service;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Comparator;
+import java.util.ArrayList;
+
+/**
+ * Lock all parent warehouse rows before any stock row, using exact unique keys.
+ * Lock order is independent of business allocation priority or transfer direction.
+ * The shared merchant fence precedes business row locks; configuration writers
+ * already take its exclusive lock. No external API call belongs inside this scope.
+ */
+final class WarehouseStockLocks {
+    private WarehouseStockLocks() {}
+
+    static void merchantShared(JdbcTemplate jdbc,long merchant) {
+        requireTransaction();
+        jdbc.query("SELECT id FROM sys_merchant WHERE id=? FOR SHARE",
+                r->r.next()?r.getLong(1):null,merchant);
+    }
+
+    static Warehouse warehouse(JdbcTemplate jdbc,long merchant,long id) {
+        requireTransaction();
+        return jdbc.query("""
+                SELECT id,warehouse_name,status,is_default,sort_order
+                FROM warehouse FORCE INDEX (uk_warehouse_merchant_id)
+                WHERE merchant_id=? AND id=? FOR UPDATE
+                """,r->r.next()?new Warehouse(r.getLong(1),r.getString(2),r.getInt(3),
+                r.getBoolean(4),r.getInt(5)):null,merchant,id);
+    }
+
+    static List<Long> orderedIds(Collection<Long> ids) {
+        return ids.stream().distinct().sorted().toList();
+    }
+
+    static List<Warehouse> warehouses(JdbcTemplate jdbc,long merchant,Collection<Long> ids) {
+        List<Warehouse> rows=new ArrayList<>();
+        for(long id:orderedIds(ids)) {
+            Warehouse w=warehouse(jdbc,merchant,id);
+            if(w!=null)rows.add(w);
+        }
+        return List.copyOf(rows);
+    }
+
+    static List<Warehouse> checkoutWarehouses(JdbcTemplate jdbc,long merchant) {
+        // Merchant shared fence prevents concurrent warehouse configuration changes.
+        List<Long> ids=jdbc.queryForList("SELECT id FROM warehouse WHERE merchant_id=? AND status=1",
+                Long.class,merchant);
+        return warehouses(jdbc,merchant,ids).stream().filter(w->w.status()==1).toList();
+    }
+
+    static <T> T stock(JdbcTemplate jdbc,long merchant,long warehouse,long sku,String columns,
+                       ResultSetExtractor<T> reader) {
+        requireTransaction();
+        return jdbc.query("SELECT "+columns+" FROM inventory FORCE INDEX (uk_inventory_warehouse_sku)"
+                +" WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
+                reader,merchant,warehouse,sku);
+    }
+
+    static List<StockKey> orderedStock(Collection<StockKey> keys) {
+        return keys.stream().distinct().sorted(Comparator.comparingLong(StockKey::warehouse)
+                .thenComparingLong(StockKey::sku)).toList();
+    }
+
+    static void stockRows(JdbcTemplate jdbc,long merchant,Collection<StockKey> keys) {
+        for(StockKey key:orderedStock(keys))
+            stock(jdbc,merchant,key.warehouse(),key.sku(),"id",r->r.next()?r.getLong(1):null);
+    }
+
+    private static void requireTransaction() {
+        if(!TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("仓库及库存锁必须在业务事务内获取");
+    }
+
+    record Warehouse(long id,String name,int status,boolean preferred,int sortOrder) {}
+    record StockKey(long warehouse,long sku) {}
+}

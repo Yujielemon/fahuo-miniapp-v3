@@ -110,7 +110,7 @@ public class ConsumerOrderService {
         }
         if (!allPricesAvailable) itemAmount = null;
 
-        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, false);
+        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, null);
         BigDecimal shippingFee = findShippingFee(principal.merchantId(), false);
         boolean shippingConfigured = shippingFee != null;
         BigDecimal payableAmount = allPricesAvailable && shippingConfigured
@@ -180,7 +180,7 @@ public class ConsumerOrderService {
      * All amounts are server-derived. A customer-row lock serializes checkout
      * submissions and makes same-key retries return the original order.
      */
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public OrderView createOrder(
             ConsumerPrincipal principal,
             long addressId,
@@ -193,6 +193,8 @@ public class ConsumerOrderService {
 
     @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public OrderView createOrder(ConsumerPrincipal principal,long addressId,String idempotencyKey,String remark,String expectedFingerprint){
+        // Merchant -> customer -> new-order resources. Replay does not lock an existing order.
+        if(principal!=null&&principal.merchantId()>0)WarehouseStockLocks.merchantShared(jdbc,principal.merchantId());
         requireActiveCustomer(principal, true);
         validateIdempotencyKey(idempotencyKey);
 
@@ -200,9 +202,12 @@ public class ConsumerOrderService {
             throw BusinessException.badRequest("ORDER_CONFIRMATION_REQUIRED","请重新确认订单");
         String safeRemark=remark==null||remark.isBlank()?null:remark.trim();
         if(safeRemark!=null&&safeRemark.length()>500)throw BusinessException.badRequest("ORDER_REMARK_INVALID","备注最多500字符");
+        // Customer lock serializes checkout; READ_COMMITTED sees the preceding commit.
+        // The unique idempotency constraint remains the final database fence.
+        // Do not lock the existing order while holding customer (payment may need its FK).
         var previousOrders=jdbc.query("""
                 SELECT id,confirmation_fingerprint,remark FROM sales_order
-                WHERE merchant_id=? AND customer_id=? AND idempotency_key=? LIMIT 1 FOR UPDATE
+                WHERE merchant_id=? AND customer_id=? AND idempotency_key=? LIMIT 1
                 """,(r,n)->new ExistingOrder(r.getLong(1),r.getString(2),r.getString(3)),principal.merchantId(),principal.customerId(),idempotencyKey);
         if(!previousOrders.isEmpty()){
             var prior=previousOrders.get(0);
@@ -211,6 +216,8 @@ public class ConsumerOrderService {
             return loadOrder(principal,prior.id());
         }
 
+        // Acquire every candidate warehouse in numeric order before any product/inventory lock.
+        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId());
         lockCart(principal);
         List<CartLine> lines = findSelectedCartLines(principal, true);
         if (lines.isEmpty()) {
@@ -244,7 +251,7 @@ public class ConsumerOrderService {
         String actualFingerprint=fingerprint(principal,lines,quoteByScope,address,shippingFee);
         if(expectedFingerprint!=null&&!actualFingerprint.equals(expectedFingerprint))
             throw BusinessException.conflict("ORDER_CONFIRMATION_CHANGED","商品、价格、运费或收货地址已变化，请重新确认");
-        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, true);
+        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, lockedWarehouses);
         if (!canAllocate(stock) || stock.allocations().isEmpty()) {
             throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
                     stock.multiWarehouseStockAvailable()
@@ -450,23 +457,46 @@ public class ConsumerOrderService {
      * Called by the scheduled expiry job. Order status and reservation release
      * happen in the same database transaction and are safe to run repeatedly.
      */
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public int closeExpiredOrders() {
-        List<ExpiredOrder> expired = jdbc.query("""
-                SELECT id, merchant_id
+        // Candidate discovery must not lock the expiry index before the canonical order lock.
+        List<ExpiryCandidate> expired = jdbc.query("""
+                SELECT id, merchant_id, order_no
                 FROM sales_order
                 WHERE order_status='PENDING_PAYMENT'
                   AND payment_deadline_at<=NOW(3)
                 ORDER BY payment_deadline_at, id
                 LIMIT 100
-                FOR UPDATE SKIP LOCKED
-                """, (rs, rowNum) -> new ExpiredOrder(
-                rs.getLong("id"), rs.getLong("merchant_id")));
+                """, (rs, rowNum) -> new ExpiryCandidate(
+                rs.getLong("id"), rs.getLong("merchant_id"),rs.getString("order_no")));
 
-        int closedCount = 0;
-        for (ExpiredOrder order : expired) {
-            if (closeExpiredOrderInternal(order)) closedCount++;
+        List<ExpiredOrder> lockedOrders=new ArrayList<>();
+        for (ExpiryCandidate candidate : expired) {
+            ExpiredOrder order=SalesOrderLock.byNumberSkipLocked(jdbc,candidate.merchantId(),candidate.orderNo(),
+                    "id,merchant_id,order_status,payment_deadline_at<=NOW(3)",
+                    rs->rs.next()&&rs.getLong(1)==candidate.orderId()
+                            &&"PENDING_PAYMENT".equals(rs.getString(3))&&rs.getBoolean(4)
+                            ?new ExpiredOrder(rs.getLong(1),rs.getLong(2)):null);
+            if(order!=null)lockedOrders.add(order);
         }
+        // Batch compatibility path: lock the union of warehouses and stock keys once,
+        // rather than acquiring another order/warehouse while holding prior stock.
+        var warehouseIds=new java.util.TreeMap<Long,java.util.Set<Long>>();
+        var stockKeys=new java.util.TreeMap<Long,java.util.Set<WarehouseStockLocks.StockKey>>();
+        for(ExpiredOrder order:lockedOrders){
+            var keys=jdbc.query("""
+                    SELECT warehouse_id,sku_id FROM sales_order_item_reservation
+                    WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
+                    """,(r,n)->new WarehouseStockLocks.StockKey(r.getLong(1),r.getLong(2)),order.merchantId(),order.orderId());
+            for(var key:keys){
+                warehouseIds.computeIfAbsent(order.merchantId(),m->new java.util.TreeSet<>()).add(key.warehouse());
+                stockKeys.computeIfAbsent(order.merchantId(),m->new java.util.HashSet<>()).add(key);
+            }
+        }
+        warehouseIds.forEach((m,ids)->WarehouseStockLocks.warehouses(jdbc,m,ids));
+        stockKeys.forEach((m,keys)->WarehouseStockLocks.stockRows(jdbc,m,keys));
+        int closedCount=0;
+        for(ExpiredOrder order:lockedOrders)if(closeExpiredOrderInternal(order))closedCount++;
         return closedCount;
     }
 
@@ -474,24 +504,24 @@ public class ConsumerOrderService {
      * Closes one expired order after the payment layer has confirmed that the
      * corresponding remote payment can no longer succeed.
      */
-    @Transactional
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
     public boolean closeExpiredOrder(long orderId) {
-        List<ExpiredOrder> rows = jdbc.query("""
-                SELECT id, merchant_id
-                FROM sales_order
-                WHERE id=? AND order_status='PENDING_PAYMENT'
-                  AND payment_deadline_at<=NOW(3)
-                FOR UPDATE
-                """, (rs, rowNum) -> new ExpiredOrder(
-                rs.getLong("id"), rs.getLong("merchant_id")), orderId);
-        return !rows.isEmpty() && closeExpiredOrderInternal(rows.get(0));
+        ExpiryCandidate candidate=jdbc.query("SELECT id,merchant_id,order_no FROM sales_order WHERE id=?",
+                rs->rs.next()?new ExpiryCandidate(rs.getLong(1),rs.getLong(2),rs.getString(3)):null,orderId);
+        if(candidate==null)return false;
+        ExpiredOrder order=SalesOrderLock.byNumber(jdbc,candidate.merchantId(),candidate.orderNo(),
+                "id,merchant_id,order_status,payment_deadline_at<=NOW(3)",
+                rs->rs.next()&&rs.getLong(1)==candidate.orderId()
+                        &&"PENDING_PAYMENT".equals(rs.getString(3))&&rs.getBoolean(4)
+                        ?new ExpiredOrder(rs.getLong(1),rs.getLong(2)):null);
+        return order!=null&&closeExpiredOrderInternal(order);
     }
 
     private boolean closeExpiredOrderInternal(ExpiredOrder order) {
         // The order row is already locked. All attempts, not just the latest,
         // must be terminal and unpaid before inventory may be released.
         List<String> states = jdbc.query("""
-                SELECT status FROM payment_transaction WHERE merchant_id=? AND order_id=? FOR UPDATE
+                SELECT status FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
                 """, (rs,n)->rs.getString(1),order.merchantId(),order.orderId());
         if (states.stream().anyMatch(s -> !"CLOSED".equals(s) && !"FAILED".equals(s))) return false;
         if (!OrderReservationIntegrity.matches(jdbc,order.merchantId(),order.orderId(),"RESERVED"))
@@ -510,6 +540,9 @@ public class ConsumerOrderService {
                 .reservedAggregates(jdbc,order.merchantId(),order.orderId()).stream()
                 .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
 
+        WarehouseStockLocks.warehouses(jdbc,order.merchantId(),reservations.stream().map(ReservationAggregate::warehouseId).toList());
+        WarehouseStockLocks.stockRows(jdbc,order.merchantId(),reservations.stream()
+                .map(r->new WarehouseStockLocks.StockKey(r.warehouseId(),r.skuId())).toList());
         for (ReservationAggregate reservation : reservations) {
             int released = jdbc.update("""
                     UPDATE inventory
@@ -604,7 +637,7 @@ public class ConsumerOrderService {
     }
 
     private StockSnapshot stockSnapshot(
-            long merchantId, List<CartLine> lines, boolean lock) {
+            long merchantId, List<CartLine> lines, List<WarehouseStockLocks.Warehouse> lockedWarehouses) {
         Map<Long, Long> required = aggregateQuantity(lines);
         if (required.isEmpty()) {
             return new StockSnapshot(null, null, false, Map.of(), false, List.of());
@@ -623,9 +656,29 @@ public class ConsumerOrderService {
                 WHERE w.merchant_id=? AND w.status=1 AND i.sku_id IN (""" + placeholders + """
                 )
                 ORDER BY w.is_default DESC, w.sort_order ASC, w.id ASC, i.sku_id
-                """ + (lock ? " FOR UPDATE" : "");
+                """;
 
-        List<WarehouseStockRow> rows = jdbc.query(sql, (rs, rowNum) -> {
+        List<WarehouseStockRow> rows;
+        if(lockedWarehouses!=null){
+            // Current point reads in warehouse/SKU order; restore configured priority only
+            // after acquiring the locks, so fulfillment policy is unchanged.
+            Map<Long,List<WarehouseStockRow>> lockedRows=new HashMap<>();
+            for(var w:lockedWarehouses){
+                List<WarehouseStockRow> current=new ArrayList<>();
+                for(long sku:skuIds){
+                    WarehouseStockRow row=WarehouseStockLocks.stock(jdbc,merchantId,w.id(),sku,
+                            "on_hand_qty,reserved_qty",r->r.next()?new WarehouseStockRow(
+                                    w.id(),w.name(),sku,Math.max(0L,r.getLong(1)-r.getLong(2))):null);
+                    if(row!=null)current.add(row);
+                }
+                lockedRows.put(w.id(),current);
+            }
+            rows=lockedWarehouses.stream().sorted(java.util.Comparator
+                    .comparing(WarehouseStockLocks.Warehouse::preferred).reversed()
+                    .thenComparingInt(WarehouseStockLocks.Warehouse::sortOrder)
+                    .thenComparingLong(WarehouseStockLocks.Warehouse::id))
+                    .flatMap(w->lockedRows.get(w.id()).stream()).toList();
+        }else rows = jdbc.query(sql, (rs, rowNum) -> {
             long onHand = rs.getLong("on_hand_qty");
             long reserved = rs.getLong("reserved_qty");
             return new WarehouseStockRow(
@@ -742,6 +795,9 @@ public class ConsumerOrderService {
         if (principal == null || principal.customerId() < 1 || principal.merchantId() < 1) {
             throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录后创建订单");
         }
+        if(lock&&jdbc.query("SELECT id FROM customer WHERE merchant_id=? AND id=? AND status=1 FOR UPDATE",
+                r->r.next()?r.getLong(1):null,principal.merchantId(),principal.customerId())==null)
+            throw BusinessException.forbidden("CUSTOMER_ACCOUNT_UNAVAILABLE","当前客户账户不可用");
         Integer count = jdbc.queryForObject("""
                 SELECT COUNT(*)
                 FROM customer c
@@ -752,13 +808,7 @@ public class ConsumerOrderService {
         if (count == null || count != 1) {
             throw BusinessException.forbidden("CUSTOMER_ACCOUNT_UNAVAILABLE", "当前客户账户不可用");
         }
-        if (lock) {
-            jdbc.queryForObject("""
-                    SELECT id FROM customer
-                    WHERE merchant_id=? AND id=? AND status=1
-                    FOR UPDATE
-                    """, Long.class, principal.merchantId(), principal.customerId());
-        }
+
     }
 
     private void validateIdempotencyKey(String key) {
@@ -937,6 +987,7 @@ public class ConsumerOrderService {
             List<WarehouseAllocationPlanner.Allocation> allocations) {}
 
     private record ExpiredOrder(long orderId, long merchantId) {}
+    private record ExpiryCandidate(long orderId,long merchantId,String orderNo) {}
 
     private record ReservationAggregate(long warehouseId, long skuId, long quantity) {}
 

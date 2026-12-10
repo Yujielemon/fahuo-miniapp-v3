@@ -4,6 +4,7 @@ import com.jiejie.fahuo.system.service.OperationLogService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -12,7 +13,15 @@ import java.util.*;
 @Service
 public class AdminRefundRestockService {
     private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final AdminWarehouseService warehouse;private final OperationLogService logs;
-    public AdminRefundRestockService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.warehouse=warehouse;this.logs=logs;}
+    public AdminRefundRestockService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
+        this.jdbc=jdbc;
+        this.tx=new TransactionTemplate(manager);
+        // The request-key lookup may precede the order lock. READ_COMMITTED prevents that
+        // lookup from pinning a stale REPEATABLE READ snapshot while waiting for the order.
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.warehouse=warehouse;
+        this.logs=logs;
+    }
     private static final String SELECT="""
         SELECT r.id,r.order_id,o.order_no,r.reason,r.status,r.created_by,r.reviewed_by,r.review_note,r.created_at
         FROM refund_restock r JOIN sales_order o ON o.merchant_id=r.merchant_id AND o.id=r.order_id
@@ -29,7 +38,7 @@ public class AdminRefundRestockService {
         String reason=note(c.reason());
         return tx.execute(s->{
             Order o=lockOrder(m,c.orderNo());
-            Restock existing=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.request_key=? FOR UPDATE",r->r.next()?map(r):null,m,c.requestKey());
+            Restock existing=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.request_key=? FOR UPDATE OF r",r->r.next()?map(r):null,m,c.requestKey());
             if(existing!=null){if(existing.orderId()==o.id()&&existing.createdBy()==actor&&existing.reason().equals(reason))return existing;bad("RESTOCK_KEY","请求编号已使用");}
             if(!jdbc.query("SELECT id FROM refund_restock WHERE merchant_id=? AND order_id=? AND status IN ('PENDING','APPROVED') FOR UPDATE",(r,n)->r.getLong(1),m,o.id()).isEmpty())bad("RESTOCK_EXISTS","已有库存恢复记录");
             validate(m,o);
@@ -42,6 +51,9 @@ public class AdminRefundRestockService {
         String n=note(note);
         if(approve&&!physicalChecked)bad("RESTOCK_PHYSICAL","复核人须确认全部实物已回到原仓且可售");
         return tx.execute(s->{
+            // Lock sales_order first, then this refund_restock row, then fulfillment
+            // tasks/packages and inventory rows. Package writers also lock sales_order first.
+            // READ_COMMITTED keeps the preliminary non-locking lookup from pinning a stale snapshot.
             Restock before=require(m,id,false);Order o=lockOrder(m,before.orderNo());Restock r=require(m,id,true);
             if(r.createdBy()==actor)bad("RESTOCK_SELF_REVIEW","提交人与复核人不能相同");
             String result=approve?"APPROVED":"REJECTED";
@@ -49,6 +61,13 @@ public class AdminRefundRestockService {
             if(approve){
                 Map<StockKey,Long> quantities=validate(m,o);
                 if("MULTI".equals(o.fulfillmentMode()))cancelMultiFulfillmentTasks(m,o.id(),actor,id);
+                // All warehouses before any stock; original allocations are ordered by warehouse/SKU.
+                var warehouseIds=WarehouseStockLocks.orderedIds(quantities.keySet().stream().map(StockKey::warehouseId).toList());
+                var locked=WarehouseStockLocks.warehouses(jdbc,m,warehouseIds);
+                if(locked.size()!=warehouseIds.size())bad("WAREHOUSE_NOT_FOUND","原仓库不存在");
+                if(locked.stream().anyMatch(w->w.status()!=1))bad("WAREHOUSE_DISABLED","原仓库已停用");
+                WarehouseStockLocks.stockRows(jdbc,m,quantities.keySet().stream()
+                        .map(k->new WarehouseStockLocks.StockKey(k.warehouseId(),k.skuId())).toList());
                 for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,item.getKey().warehouseId(),item.getKey().skuId(),item.getValue(),id);
                 // Preserve historical PAID amount/status; order business status records refund closure.
                 if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED')",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
@@ -110,7 +129,8 @@ public class AdminRefundRestockService {
         for(Item i:items){if(counts.getOrDefault(i.id(),0L)!=i.qty())bad("RESTOCK_ITEMS","库存扣减数量不匹配");}
         var deductions=jdbc.query("""
             SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta FROM inventory_txn
-            WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT' FOR UPDATE
+            WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT'
+            ORDER BY warehouse_id,sku_id
             """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),m,o.id());
         Map<StockKey,Long> deducted=new HashMap<>();
         for(Deduction d:deductions){
@@ -157,10 +177,10 @@ public class AdminRefundRestockService {
         }
     }
     private Order lockOrder(long m,String no){
-        Order o=jdbc.query("SELECT id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode FROM sales_order WHERE merchant_id=? AND order_no=? FOR UPDATE",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9)):null,m,no);
+        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9)):null);
         if(o==null)missing();return o;
     }
-    private Restock require(long m,long id,boolean lock){Restock r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.id=?"+(lock?" FOR UPDATE":""),rs->rs.next()?map(rs):null,m,id);if(r==null)missing();return r;}
+    private Restock require(long m,long id,boolean lock){Restock r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.id=?"+(lock?" FOR UPDATE OF r":""),rs->rs.next()?map(rs):null,m,id);if(r==null)missing();return r;}
     private Restock map(java.sql.ResultSet r)throws java.sql.SQLException{return new Restock(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getLong(6),r.getObject(7,Long.class),r.getString(8),r.getObject(9,LocalDateTime.class));}
     private String note(String s){if(s==null||s.isBlank()||s.length()>255)bad("RESTOCK_NOTE","请输入实物核实凭证及说明（1至255字）");return s.trim();}
     private void log(long m,long actor,String action,long id){logs.record(m,actor,"AFTERSALE",action,"REFUND_RESTOCK",id,"全额退款库存恢复复核",null,null);}

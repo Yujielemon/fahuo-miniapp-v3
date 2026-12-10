@@ -16,6 +16,7 @@ public class AdminWarehouseService {
     private final OperationLogService logs;
     public AdminWarehouseService(JdbcTemplate jdbc,PlatformTransactionManager manager,OperationLogService logs){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;
+        this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
     private static final long MAX_QTY=1_000_000_000L;
     public List<Warehouse> warehouses(long m){
@@ -33,12 +34,15 @@ public class AdminWarehouseService {
             // Serialize warehouse configuration and default selection for one merchant.
             Long merchant=jdbc.query("SELECT id FROM sys_merchant WHERE id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m);
             if(merchant==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","商家不存在");
+            // Default changes touch multiple warehouse rows: lock them before the update.
+            if(c.isDefault())WarehouseStockLocks.warehouses(jdbc,m,jdbc.queryForList(
+                    "SELECT id FROM warehouse WHERE merchant_id=?",Long.class,m));
             if(id!=null)lockWarehouse(m,id,false);
             Long duplicate=jdbc.queryForObject("SELECT COUNT(*) FROM warehouse WHERE merchant_id=? AND warehouse_code=? AND (? IS NULL OR id<>?)",Long.class,m,c.code(),id,id);
             if(duplicate!=null&&duplicate>0)throw BusinessException.conflict("WAREHOUSE_CODE_EXISTS","仓库编码已存在");
             if(id!=null&&c.status()==0){
                 // Current reads under warehouse lock. A paid but unshipped order also prevents deactivation.
-                var stock=jdbc.query("SELECT id FROM inventory WHERE merchant_id=? AND warehouse_id=? AND (on_hand_qty>0 OR reserved_qty>0) FOR UPDATE",(r,n)->r.getLong(1),m,id);
+                var stock=jdbc.query("SELECT id FROM inventory FORCE INDEX (uk_inventory_warehouse_sku) WHERE merchant_id=? AND warehouse_id=? AND (on_hand_qty>0 OR reserved_qty>0) ORDER BY sku_id FOR UPDATE",(r,n)->r.getLong(1),m,id);
                 // Do not lock order rows here: checkout locks inventory and may lock warehouse rows.
                 // The warehouse lock prevents new allocations; existing orders are conservatively checked.
                 Long active=jdbc.queryForObject("""
@@ -74,7 +78,8 @@ public class AdminWarehouseService {
         });
     }
     private void lockWarehouse(long m,long id,boolean active){
-        Integer status=jdbc.query("SELECT status FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getInt(1):null,m,id);
+        var row=WarehouseStockLocks.warehouse(jdbc,m,id);
+        Integer status=row==null?null:row.status();
         if(status==null)throw BusinessException.notFound("WAREHOUSE_NOT_FOUND","仓库不存在");
         if(active&&status!=1)throw BusinessException.conflict("WAREHOUSE_DISABLED","仓库已停用");
     }
@@ -170,6 +175,7 @@ public class AdminWarehouseService {
     public Operation review(long m,long id,long actor,boolean approve,String note,boolean allowSelfReview){
         if(note==null||note.isBlank()||note.length()>255)throw BusinessException.badRequest("INVENTORY_NOTE_INVALID","请输入审批说明");
         return tx.execute(s->{
+            WarehouseStockLocks.merchantShared(jdbc,m);
             Operation o=requireOperation(m,id,true);
             if(o.submitterId()==actor&&!allowSelfReview)throw BusinessException.forbidden("INVENTORY_SELF_REVIEW","当前账号不能审批自己提交的库存单");
             if(!"PENDING".equals(o.status())){
@@ -182,6 +188,9 @@ public class AdminWarehouseService {
                     case "INBOUND" -> change(m,o.warehouseId(),o.skuId(),o.quantity(),"INBOUND",o.id());
                     case "OUTBOUND" -> change(m,o.warehouseId(),o.skuId(),-o.quantity(),"OUTBOUND",o.id());
                     case "TRANSFER" -> {
+                        WarehouseStockLocks.stockRows(jdbc,m,List.of(
+                                new WarehouseStockLocks.StockKey(o.warehouseId(),o.skuId()),
+                                new WarehouseStockLocks.StockKey(o.targetWarehouseId(),o.skuId())));
                         change(m,o.warehouseId(),o.skuId(),-o.quantity(),"TRANSFER_OUT",o.id());
                         change(m,o.targetWarehouseId(),o.skuId(),o.quantity(),"TRANSFER_IN",o.id());
                     }
@@ -210,8 +219,8 @@ public class AdminWarehouseService {
             throw BusinessException.notFound("INVENTORY_SKU_NOT_FOUND","SKU不存在");
     }
     private Balance balance(long m,long warehouse,long sku){
-        return jdbc.query("SELECT on_hand_qty,reserved_qty,updated_at FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
-                r->r.next()?new Balance(r.getLong(1),r.getLong(2),r.getObject(3,LocalDateTime.class)):null,m,warehouse,sku);
+        return WarehouseStockLocks.stock(jdbc,m,warehouse,sku,"on_hand_qty,reserved_qty,updated_at",
+                r->r.next()?new Balance(r.getLong(1),r.getLong(2),r.getObject(3,LocalDateTime.class)):null);
     }
     private long lastFlowId(long m,long warehouse,long sku){
         Long id=jdbc.query("""

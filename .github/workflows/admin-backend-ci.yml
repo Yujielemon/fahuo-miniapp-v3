@@ -15,6 +15,7 @@ on:
       - feature/consumer-profile-customer-no
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
+      - fix/v40-2a-transaction-lock-order
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -29,6 +30,7 @@ on:
       - feature/kuaidi100-electronic-waybill
       - fix/v40-1a-idempotent-package-backfill
       - test/v40-1b-db-concurrency-faults
+      - fix/v40-1c-package-write-service
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -110,6 +112,11 @@ jobs:
                   2,
                   "V40-1A migration recovery suite",
               ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml",
+                  6,
+                  "V40-2A-R4 real business concurrency pressure suite",
+              ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
@@ -132,6 +139,53 @@ jobs:
                   )
               print(f"{label} passed: {tests} executed, 0 skipped.")
           PY
+      - name: Require MySQL lock diagnostics self-test evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("fahuo-app/target/mysql-lock-diagnostics/V40DatabaseConcurrencyTest")
+          graph = root / "mysqlDeadlockVictimRollsBackItsWholeTransaction-expected-deadlock.txt"
+          timeout = root / "lockWaitTimeoutDoesNotLeavePartialPackageWrites-expected-timeout.txt"
+          for path, required in [
+              (graph, ["new_deadlock=true", "WE ROLL BACK TRANSACTION", "WAITING FOR THIS LOCK TO BE GRANTED", "index="]),
+              (timeout, ["mysql_error_codes=[1205]"]),
+          ]:
+              if not path.is_file() or not all(v in path.read_text(encoding="utf-8") for v in required):
+                  raise SystemExit(f"Missing or invalid diagnostic evidence: {path}")
+              print(f"Diagnostic evidence accepted: {path.name}")
+          PY
+      - name: Require R4 zero unexpected deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("fahuo-app/target/mysql-lock-diagnostics")
+          suite = root / "V40R4BusinessPressureTest"
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 6:
+              raise SystemExit(f"Expected 6 R4 pressure acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected deadlock/timeout or unavailable counter: {file.name}")
+              print(f"R4 accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
+          unexpected = list(root.glob("**/*-unexpected-deadlock-counter.txt"))
+          if unexpected:
+              raise SystemExit("Unexpected MySQL deadlock evidence in test suites: " + ", ".join(p.name for p in unexpected))
+          PY
+      - name: Upload MySQL lock diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mysql-lock-diagnostics-${{ github.sha }}
+          path: fahuo-backend/fahuo-app/target/mysql-lock-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
       - name: Upload backend test reports
         if: always()
         uses: actions/upload-artifact@v4

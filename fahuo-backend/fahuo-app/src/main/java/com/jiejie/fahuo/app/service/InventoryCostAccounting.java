@@ -15,9 +15,8 @@ final class InventoryCostAccounting {
         long flow=Objects.requireNonNull(jdbc.queryForObject("""
             SELECT id FROM inventory_txn WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND reference_type=? AND reference_id=? AND txn_type=?
             """,Long.class,m,warehouse,sku,reference,referenceId,type));
-        Balance b=jdbc.query("""
-            SELECT on_hand_qty,cost_qty,cost_value FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE
-            """,r->r.next()?new Balance(r.getLong(1),r.getObject(2,Long.class),r.getBigDecimal(3)):null,m,warehouse,sku);
+        Balance b=WarehouseStockLocks.stock(jdbc,m,warehouse,sku,"on_hand_qty,cost_qty,cost_value",
+            r->r.next()?new Balance(r.getLong(1),r.getObject(2,Long.class),r.getBigDecimal(3)):null);
         if(b==null)throw new IllegalStateException("库存成本记录缺失");
         long before=Math.subtractExact(b.qty(),delta);
         if(before<0)throw new IllegalStateException("库存成本数量异常");

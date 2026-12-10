@@ -16,11 +16,8 @@ final class OrderReservationIntegrity {
     static boolean matches(JdbcTemplate jdbc, long merchantId, long orderId, String expectedStatus) {
         if (!TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("库存预占校验必须在业务事务内执行");
-        OrderScope scope = jdbc.query("""
-                SELECT warehouse_id,fulfillment_mode FROM sales_order
-                WHERE merchant_id=? AND id=? FOR UPDATE
-                """, r -> r.next() ? new OrderScope(r.getLong(1), r.getString(2)) : null,
-                merchantId, orderId);
+        OrderScope scope = SalesOrderLock.byId(jdbc,merchantId,orderId,"warehouse_id,fulfillment_mode",
+                r -> r.next() ? new OrderScope(r.getLong(1), r.getString(2)) : null);
         if (scope == null) return false;
         List<Item> items = jdbc.query("""
                 SELECT id,sku_id,quantity FROM sales_order_item

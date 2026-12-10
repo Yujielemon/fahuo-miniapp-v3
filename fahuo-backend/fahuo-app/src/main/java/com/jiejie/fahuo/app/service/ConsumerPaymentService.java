@@ -55,6 +55,7 @@ public class ConsumerPaymentService {
         this.orders = orders;
         this.objectMapper = objectMapper;
         this.transactions = new TransactionTemplate(transactionManager);
+        this.transactions.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.merchantCode = merchantCode;
     }
 
@@ -674,16 +675,14 @@ public class ConsumerPaymentService {
     }
 
     private boolean inventoryCanBeDeducted(long merchantId, List<ReservationAggregate> reservations) {
+        var warehouseIds=WarehouseStockLocks.orderedIds(reservations.stream()
+                .map(ReservationAggregate::warehouseId).toList());
+        if(WarehouseStockLocks.warehouses(jdbc,merchantId,warehouseIds).size()!=warehouseIds.size())return false;
         for (ReservationAggregate reservation : reservations) {
-            List<Long> available = jdbc.query("""
-                    SELECT id FROM inventory
-                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
-                      AND on_hand_qty>=? AND reserved_qty>=?
-                    FOR UPDATE
-                    """, (rs, rowNum) -> rs.getLong(1), merchantId,
-                    reservation.warehouseId(), reservation.skuId(),
-                    reservation.quantity(), reservation.quantity());
-            if (available.isEmpty()) return false;
+            Boolean available=WarehouseStockLocks.stock(jdbc,merchantId,reservation.warehouseId(),reservation.skuId(),
+                    "on_hand_qty,reserved_qty",r->r.next()&&r.getLong(1)>=reservation.quantity()
+                            &&r.getLong(2)>=reservation.quantity());
+            if(!Boolean.TRUE.equals(available))return false;
         }
         return true;
     }
@@ -801,15 +800,9 @@ public class ConsumerPaymentService {
     }
 
     private OrderPaymentRow findOrderForUpdate(ConsumerPrincipal principal, String orderNo) {
-        return jdbc.query("""
-                SELECT id, merchant_id, customer_id, order_status, payment_status,
-                       payable_amount, paid_amount, payment_deadline_at, paid_at,
-                       payment_review_reason
-                FROM sales_order
-                WHERE merchant_id=? AND customer_id=? AND order_no=?
-                FOR UPDATE
-                """, rs -> rs.next() ? mapOrder(rs) : null,
-                principal.merchantId(), principal.customerId(), orderNo);
+        return SalesOrderLock.byCustomerNumber(jdbc,principal.merchantId(),principal.customerId(),orderNo,
+                "id, merchant_id, customer_id, order_status, payment_status, payable_amount, paid_amount, payment_deadline_at, paid_at, payment_review_reason",
+                rs -> rs.next() ? mapOrder(rs) : null);
     }
 
     private OrderPaymentRow findOrderById(long merchantId, long orderId) {
@@ -822,12 +815,9 @@ public class ConsumerPaymentService {
     }
 
     private OrderPaymentRow findOrderByIdForUpdate(long merchantId, long orderId) {
-        return jdbc.query("""
-                SELECT id, merchant_id, customer_id, order_status, payment_status,
-                       payable_amount, paid_amount, payment_deadline_at, paid_at,
-                       payment_review_reason
-                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """, rs -> rs.next() ? mapOrder(rs) : null, merchantId, orderId);
+        return SalesOrderLock.byId(jdbc,merchantId,orderId,
+                "id, merchant_id, customer_id, order_status, payment_status, payable_amount, paid_amount, payment_deadline_at, paid_at, payment_review_reason",
+                rs -> rs.next() ? mapOrder(rs) : null);
     }
 
     private OrderPaymentRow mapOrder(java.sql.ResultSet rs) throws java.sql.SQLException {

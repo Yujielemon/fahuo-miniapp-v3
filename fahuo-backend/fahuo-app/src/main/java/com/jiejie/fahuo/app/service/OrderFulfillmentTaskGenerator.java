@@ -17,11 +17,9 @@ final class OrderFulfillmentTaskGenerator {
         if (!TransactionSynchronizationManager.isActualTransactionActive())
             throw new IllegalStateException("自动生成履约任务必须与支付结算处于同一事务");
 
-        Order order=jdbc.query("""
-                SELECT fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason
-                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)):null,
-                merchantId,orderId);
+        Order order=SalesOrderLock.byId(jdbc,merchantId,orderId,
+                "fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason",
+                r->r.next()?new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)):null);
         if(order==null)throw new IllegalStateException("支付订单不存在");
         if(!"MULTI".equals(order.mode()))return 0;
         // Duplicate payment callbacks may arrive after fulfillment has advanced.
@@ -48,7 +46,7 @@ final class OrderFulfillmentTaskGenerator {
                 SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta
                 FROM inventory_txn
                 WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT'
-                ORDER BY warehouse_id,sku_id FOR UPDATE
+                ORDER BY warehouse_id,sku_id
                 """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),merchantId,orderId);
         java.util.Map<StockKey,Long> deductedByStock=new java.util.HashMap<>();
         for(Deduction deduction:deductions) {

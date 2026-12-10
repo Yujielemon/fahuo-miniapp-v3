@@ -5,6 +5,7 @@ import com.jiejie.fahuo.system.service.OperationLogService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -27,6 +28,9 @@ public class AdminFulfillmentService {
                                    AdminOrderService orders,OperationLogService logs) {
         this.jdbc=jdbc;
         this.tx=new TransactionTemplate(manager);
+        // Each statement must see the latest committed state after waiting for the order lock.
+        // READ_COMMITTED avoids retaining a snapshot created by the initial task-to-order lookup.
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.orders=orders;
         this.logs=logs;
     }
@@ -378,11 +382,9 @@ public class AdminFulfillmentService {
                                                       long excludePackageId,Map<Long,Long> requested) {
         Map<Long,Long> allocated=new HashMap<>();
         for(TaskItem item:expected)allocated.put(item.orderItemId(),(long)item.quantity());
-        // Use a locking/current read here. lockTask() has already performed a
-        // consistent read to discover order_id; under MySQL REPEATABLE READ that
-        // snapshot can predate waiting for the order lock. A plain aggregate SELECT
-        // would then miss package rows committed by the transaction we waited for,
-        // allowing concurrent requests to over-allocate the same order item.
+        // Use a locking/current read and deterministic row order. The task lock
+        // serializes package writes for this fulfillment; READ_COMMITTED ensures any
+        // non-locking reads made after waiting for the order lock also see committed state.
         List<PackageItemCommand> assignedLines=jdbc.query("""
                 SELECT pi.order_item_id,pi.quantity
                 FROM logistics_package_item pi
@@ -510,27 +512,40 @@ public class AdminFulfillmentService {
     }
 
     private LockedTask lockTask(long merchantId,long fulfillmentId) {
-        // Start with a locking read. A plain read here would establish a REPEATABLE READ
-        // snapshot before waiting for the order lock; later allocation SUM queries could
-        // then miss a package committed by the transaction that held that lock.
-        LockedTask task=jdbc.query("""
-                SELECT f.id,f.order_id,f.warehouse_id,f.status,o.order_no
+        // Resolve immutable order identifiers without locking. READ_COMMITTED prevents
+        // this lookup from pinning a snapshot while the transaction waits for the order.
+        TaskLocator locator=jdbc.query("""
+                SELECT f.order_id,o.order_no
                 FROM order_fulfillment f
                 JOIN sales_order o
                   ON o.merchant_id=f.merchant_id AND o.id=f.order_id
                 WHERE f.merchant_id=? AND f.id=?
-                FOR UPDATE
-                """,r->r.next()?new LockedTask(r.getLong("id"),r.getLong("order_id"),
-                        r.getLong("warehouse_id"),r.getString("status"),r.getString("order_no")):null,
+                """,r->r.next()?new TaskLocator(r.getLong("order_id"),r.getString("order_no")):null,
                 merchantId,fulfillmentId);
-        if(task==null)throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
+        if(locator==null)
+            throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
+
+        // Use uk_sales_order_merchant_no, the same merchant + order_no unique index
+        // as AdminOrderService and AdminRefundRestockService. Locking by id first would
+        // invert primary/secondary index acquisition when the shared guard later locks by order_no.
+        Long lockedOrderId=SalesOrderLock.idByNumber(jdbc,merchantId,locator.orderNo());
+        if(lockedOrderId==null||lockedOrderId.longValue()!=locator.orderId())
+            throw new IllegalStateException("仓库履约任务关联的订单不存在或已变化");
+
+        LockedTask task=jdbc.query("""
+                SELECT id,order_id,warehouse_id,status
+                FROM order_fulfillment
+                WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
+                """,r->r.next()?new LockedTask(r.getLong("id"),r.getLong("order_id"),
+                        r.getLong("warehouse_id"),r.getString("status"),locator.orderNo()):null,
+                merchantId,fulfillmentId,locator.orderId());
+        if(task==null)
+            throw BusinessException.notFound("FULFILLMENT_NOT_FOUND","仓库履约任务不存在");
         return task;
     }
 
     private void requireWarehouseExists(long merchantId,long warehouseId) {
-        Long existing=jdbc.query("""
-                SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE
-                """,r->r.next()?r.getLong(1):null,merchantId,warehouseId);
+        var existing=WarehouseStockLocks.warehouse(jdbc,merchantId,warehouseId);
         // Disabling a warehouse prevents new allocations; it must not strand
         // already-paid orders whose inventory was deducted from this warehouse.
         if(existing==null)bad("FULFILLMENT_WAREHOUSE_MISSING","原分配仓库不存在，需管理员核实履约数据");
@@ -580,6 +595,7 @@ public class AdminFulfillmentService {
 
     private void bad(String code,String message) { throw BusinessException.conflict(code,message); }
 
+    private record TaskLocator(long orderId,String orderNo) {}
     private record LockedTask(long id,long orderId,long warehouseId,String status,String orderNo) {}
     public record TaskRow(long fulfillmentId,long orderId,String orderNo,long warehouseId,String warehouseName,
             String orderStatus,String paymentStatus,String orderFulfillmentStatus,String status,
