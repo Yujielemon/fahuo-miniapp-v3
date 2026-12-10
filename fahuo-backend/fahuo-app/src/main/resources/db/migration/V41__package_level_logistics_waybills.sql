@@ -73,6 +73,7 @@ CREATE TABLE logistics_package_waybill (
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='ACTIVE' THEN 1 ELSE NULL END) STORED,
     PRIMARY KEY(id),
+    UNIQUE KEY uk_package_waybill_merchant_id(merchant_id,id),
     UNIQUE KEY uk_package_waybill_active(merchant_id,package_id,active_slot),
     UNIQUE KEY uk_package_waybill_provider_order(merchant_id,provider_order_no),
     UNIQUE KEY uk_package_waybill_tracking(merchant_id,carrier_code,tracking_no),
