@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.service;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -56,16 +57,37 @@ public class AdminFinanceCenterService {
         String reason=note(c.reason());
         return tx.execute(s->{
             merchant(m);
-            RecordView existing=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR UPDATE",r->r.next()?record(r):null,m,c.voucherNo());
-            if(existing!=null){
-                if(existing.createdBy()==actor&&existing.type().equals(c.type())&&Objects.equals(existing.purchaseId(),c.purchaseId())&&existing.amount().compareTo(c.amount())==0&&existing.occurredOn().equals(c.occurredOn())&&existing.reason().equals(reason))return existing;
-                bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
+            RecordView existing=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=?",r->r.next()?record(r):null,m,c.voucherNo());
+            if(existing!=null)return validateExistingVoucher(require(m,existing.id(),true),actor,c,reason);
+            if(c.purchaseId()!=null){
+                lockPurchase(m,c.purchaseId());
+                // Same-purchase requests serialize on the purchase row. Recheck the voucher
+                // after that lock so a retry returns the winning record before capacity checks.
+                RecordView afterPurchaseLock=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR SHARE",
+                        r->r.next()?record(r):null,m,c.voucherNo());
+                if(afterPurchaseLock!=null)return validateExistingVoucher(afterPurchaseLock,actor,c,reason);
+                validateCapacity(m,c.purchaseId(),c.type(),c.amount());
             }
-            if(c.purchaseId()!=null){lockPurchase(m,c.purchaseId());validateCapacity(m,c.purchaseId(),c.type(),c.amount());}
-            jdbc.update("INSERT INTO finance_record(merchant_id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,c.type(),c.purchaseId(),c.voucherNo(),c.amount(),c.occurredOn(),reason,actor);
+            try{
+                jdbc.update("INSERT INTO finance_record(merchant_id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,c.type(),c.purchaseId(),c.voucherNo(),c.amount(),c.occurredOn(),reason,actor);
+            }catch(DuplicateKeyException duplicateKey){
+                RecordView raced=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR SHARE",
+                        r->r.next()?record(r):null,m,c.voucherNo());
+                if(raced==null)throw duplicateKey;
+                return validateExistingVoucher(raced,actor,c,reason);
+            }
             long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             log(m,actor,"SUBMIT",id);return require(m,id,false);
         });
+    }
+    private RecordView validateExistingVoucher(RecordView existing,long actor,Command c,String reason){
+        if(existing.createdBy()==actor&&existing.type().equals(c.type())
+                &&Objects.equals(existing.purchaseId(),c.purchaseId())
+                &&existing.amount().compareTo(c.amount())==0
+                &&existing.occurredOn().equals(c.occurredOn())&&existing.reason().equals(reason))
+            return existing;
+        bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
+        return existing;
     }
     public RecordView review(long m,long id,long actor,boolean approve,String note){
         String n=note(note);
@@ -91,7 +113,7 @@ public class AdminFinanceCenterService {
         if(!Set.of("APPROVED","CLOSED").contains(status))bad("FINANCE_PURCHASE_STATE","采购单尚未通过审批");
     }
     // Purchase receipt/return approval also acquires the merchant lock first.
-    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR UPDATE",r->r.next()?r.getLong(1):null,m)==null)missing();}
+    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR SHARE",r->r.next()?r.getLong(1):null,m)==null)missing();}
     private RecordView require(long m,long id,boolean lock){RecordView r=jdbc.query(RECORD+" WHERE merchant_id=? AND id=?"+(lock?" FOR UPDATE":""),rs->rs.next()?record(rs):null,m,id);if(r==null)missing();return r;}
     private RecordView record(java.sql.ResultSet r)throws java.sql.SQLException{return new RecordView(r.getLong(1),r.getString(2),r.getObject(3,Long.class),r.getString(4),r.getBigDecimal(5),r.getObject(6,LocalDate.class),r.getString(7),r.getString(8),r.getLong(9),r.getObject(10,Long.class),r.getString(11),r.getObject(12,LocalDateTime.class));}
     private Settlement settlement(java.sql.ResultSet r)throws java.sql.SQLException{

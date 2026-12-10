@@ -33,6 +33,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -109,7 +110,7 @@ class V40FinalWaybillStateRaceTest {
     ) {}
 
     private Fixture fixture(String suffix) {
-        String merchantCode = "v40-final-" + suffix + "-" + (++serial);
+        String merchantCode = "vf" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES(?,?)",
                 merchantCode, "V40 FINAL " + suffix);
         long merchantId = id("SELECT id FROM sys_merchant WHERE merchant_code=?", merchantCode);
@@ -472,6 +473,84 @@ class V40FinalWaybillStateRaceTest {
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
     }
 
+
+    @Test
+    void simultaneousWaybillCancellationAndShipmentHaveOneConsistentWinner() throws Exception {
+        Fixture f=fixture("cancel-ship-simultaneous");
+        OrderData order=paidPackedOrder(f);
+        Kuaidi100LabelService.LabelView waybill=createLabel(f,order);
+        jdbc.update("UPDATE logistics_waybill SET print_status='SUCCESS' WHERE merchant_id=? AND id=?",
+                f.merchantId(),waybill.id());
+        f.client().blockCancel();
+
+        ExecutorService executor=Executors.newFixedThreadPool(2);
+        CountDownLatch ready=new CountDownLatch(2);
+        CountDownLatch start=new CountDownLatch(1);
+        Future<String> cancelling=executor.submit(()->{
+            ready.countDown();
+            if(!start.await(15,TimeUnit.SECONDS))throw new IllegalStateException("cancel start barrier timeout");
+            try {
+                Kuaidi100LabelService.LabelView result=
+                        f.labels().cancel(f.merchantId(),f.actor(),waybill.id(),"同步并发取消测试");
+                assertEquals("VOID",result.status());
+                assertEquals("SUCCESS",result.cancelStatus());
+                return "CANCELLED";
+            } catch(BusinessException ex) {
+                return ex.getCode();
+            }
+        });
+        Future<String> shipping=executor.submit(()->{
+            ready.countDown();
+            if(!start.await(15,TimeUnit.SECONDS))throw new IllegalStateException("ship start barrier timeout");
+            try {
+                f.shipping().ship(f.merchantId(),order.orderNo(),f.actor(),
+                        new AdminShippingService.ShipCommand("shunfeng","SFV40FINAL0001"));
+                return "SHIPPED";
+            } catch(BusinessException ex) {
+                return ex.getCode();
+            }
+        });
+
+        try {
+            assertTrue(ready.await(10,TimeUnit.SECONDS),"cancel and ship workers should be ready together");
+            start.countDown();
+            // Keep the provider call outside database locks while the competing shipment runs.
+            f.client().awaitCancel(5,TimeUnit.SECONDS);
+            f.client().releaseCancel();
+
+            String cancelResult=cancelling.get(30,TimeUnit.SECONDS);
+            String shipResult=shipping.get(30,TimeUnit.SECONDS);
+            if("CANCELLED".equals(cancelResult)) {
+                assertTrue(List.of("SHIPPING_LABEL_CANCEL_IN_PROGRESS","SHIPPING_WAYBILL_DUPLICATE").contains(shipResult),
+                        "a successful cancellation must prevent shipment with the cancelled tracking number");
+                assertEquals("VOID",state("SELECT status FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                        f.merchantId(),waybill.id()));
+                assertEquals("SUCCESS",state("SELECT cancel_status FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                        f.merchantId(),waybill.id()));
+                assertEquals("PACKED",state("SELECT status FROM shipping_task WHERE merchant_id=? AND id=?",
+                        f.merchantId(),order.taskId()));
+                assertEquals("UNFULFILLED",state("SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                        f.merchantId(),order.id()));
+            } else {
+                assertEquals("KUAIDI100_CANCEL_SHIPPED",cancelResult,
+                        "if shipment wins the order lock, the provider cancellation must not be sent");
+                assertEquals("SHIPPED",shipResult);
+                assertEquals("ACTIVE",state("SELECT status FROM logistics_waybill WHERE merchant_id=? AND id=?",
+                        f.merchantId(),waybill.id()));
+                assertEquals("SHIPPED",state("SELECT status FROM shipping_task WHERE merchant_id=? AND id=?",
+                        f.merchantId(),order.taskId()));
+                assertEquals("SHIPPED",state("SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                        f.merchantId(),order.id()));
+            }
+        } finally {
+            start.countDown();
+            f.client().releaseCancel();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(10,TimeUnit.SECONDS),"simultaneous cancel/ship workers should stop");
+        }
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
     private static <T> List<T> runTogether(List<Callable<T>> tasks) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
         CountDownLatch ready = new CountDownLatch(tasks.size());
@@ -533,7 +612,11 @@ class V40FinalWaybillStateRaceTest {
         }
 
         boolean awaitCancel() throws InterruptedException {
-            return cancelEntered.await(15, TimeUnit.SECONDS);
+            return awaitCancel(15, TimeUnit.SECONDS);
+        }
+
+        boolean awaitCancel(long timeout, TimeUnit unit) throws InterruptedException {
+            return cancelEntered.await(timeout, unit);
         }
 
         void releaseCancel() {

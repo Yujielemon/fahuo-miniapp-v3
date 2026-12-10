@@ -677,7 +677,7 @@ public class ConsumerPaymentService {
     private boolean inventoryCanBeDeducted(long merchantId, List<ReservationAggregate> reservations) {
         var warehouseIds=WarehouseStockLocks.orderedIds(reservations.stream()
                 .map(ReservationAggregate::warehouseId).toList());
-        if(WarehouseStockLocks.warehouses(jdbc,merchantId,warehouseIds).size()!=warehouseIds.size())return false;
+        if(WarehouseStockLocks.warehousesShared(jdbc,merchantId,warehouseIds).size()!=warehouseIds.size())return false;
         for (ReservationAggregate reservation : reservations) {
             Boolean available=WarehouseStockLocks.stock(jdbc,merchantId,reservation.warehouseId(),reservation.skuId(),
                     "on_hand_qty,reserved_qty",r->r.next()&&r.getLong(1)>=reservation.quantity()

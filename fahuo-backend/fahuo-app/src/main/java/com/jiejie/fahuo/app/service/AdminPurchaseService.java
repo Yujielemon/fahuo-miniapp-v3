@@ -2,6 +2,7 @@ package com.jiejie.fahuo.app.service;
 
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -14,10 +15,13 @@ import java.util.*;
 public class AdminPurchaseService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final TransactionTemplate requestTx;
     private final AdminWarehouseService warehouse;
     private final OperationLogService logs;
     public AdminPurchaseService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.warehouse=warehouse;this.logs=logs;
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.requestTx=new TransactionTemplate(manager);
+        this.requestTx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.warehouse=warehouse;this.logs=logs;
     }
     private static final String SUP="SELECT id,supplier_code,supplier_name,status,created_at,CASE WHEN contact_phone IS NULL OR contact_phone='' THEN NULL WHEN CHAR_LENGTH(contact_phone)<=4 THEN '****' ELSE CONCAT('****',RIGHT(contact_phone,4)) END AS masked_phone FROM supplier";
     private static final String ORD="""
@@ -44,10 +48,14 @@ public class AdminPurchaseService {
             if(id!=null)requireSupplier(m,id);
             if(count("SELECT COUNT(*) FROM supplier WHERE merchant_id=? AND supplier_code=? AND (? IS NULL OR id<>?)",Arrays.asList(m,c.code(),id,id))>0)bad("SUPPLIER_CODE_EXISTS","供应商编码已存在");
             long key;
-            if(id==null){
-                jdbc.update("INSERT INTO supplier(merchant_id,supplier_code,supplier_name,contact_name,contact_phone,address,remark,status) VALUES(?,?,?,?,?,?,?,?)",m,c.code(),c.name().trim(),clean(c.contactName()),clean(c.phone()),clean(c.address()),clean(c.remark()),c.status());key=lastId();
-            }else{
-                jdbc.update("UPDATE supplier SET supplier_code=?,supplier_name=?,contact_name=?,contact_phone=?,address=?,remark=?,status=? WHERE merchant_id=? AND id=?",c.code(),c.name().trim(),clean(c.contactName()),clean(c.phone()),clean(c.address()),clean(c.remark()),c.status(),m,id);key=id;
+            try{
+                if(id==null){
+                    jdbc.update("INSERT INTO supplier(merchant_id,supplier_code,supplier_name,contact_name,contact_phone,address,remark,status) VALUES(?,?,?,?,?,?,?,?)",m,c.code(),c.name().trim(),clean(c.contactName()),clean(c.phone()),clean(c.address()),clean(c.remark()),c.status());key=lastId();
+                }else{
+                    jdbc.update("UPDATE supplier SET supplier_code=?,supplier_name=?,contact_name=?,contact_phone=?,address=?,remark=?,status=? WHERE merchant_id=? AND id=?",c.code(),c.name().trim(),clean(c.contactName()),clean(c.phone()),clean(c.address()),clean(c.remark()),c.status(),m,id);key=id;
+                }
+            }catch(DuplicateKeyException duplicateKey){
+                throw BusinessException.conflict("SUPPLIER_CODE_EXISTS","供应商编码已存在");
             }
             log(m,actor,"SUPPLIER_SAVE","SUPPLIER",key);
             return requireSupplier(m,key);
@@ -83,16 +91,11 @@ public class AdminPurchaseService {
         }
         if(total.compareTo(new BigDecimal("99999999999999.99"))>0)bad("PURCHASE_AMOUNT","采购金额超过上限");
         BigDecimal amount=total;
-        return tx.execute(s->{
+        return requestTx.execute(s->{
             merchant(m);
-            Long existing=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,c.requestKey());
-            if(existing!=null){
-                Order o=requireOrder(m,existing);List<Item> previous=items(m,existing);
-                if(o.createdBy()!=actor||o.supplierId()!=c.supplierId()||o.warehouseId()!=c.warehouseId()||!Objects.equals(o.remark(),clean(c.remark()))||previous.size()!=lines.size())bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");
-                for(Item i:previous){Line l=lines.get(i.skuId());if(l==null||i.quantity()!=l.quantity()||i.unitCost().compareTo(l.unitCost())!=0)bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");}
-                return o;
-            }
-            Supplier supplier=requireSupplier(m,c.supplierId());if(supplier.status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");
+            Long existing=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=?",r->r.next()?r.getLong(1):null,m,c.requestKey());
+            if(existing!=null)return existingPurchaseRequest(m,actor,c,lines,existing);
+            Supplier supplier=lockSupplier(m,c.supplierId());if(supplier.status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");
             activeWarehouse(m,c.warehouseId());
             Map<Long,Sku> skus=new HashMap<>();
             for(Long sku:lines.keySet()){
@@ -103,7 +106,14 @@ public class AdminPurchaseService {
                 if(v==null)bad("PURCHASE_SKU","SKU不存在或商品已删除");skus.put(sku,v);
             }
             String no="PO"+UUID.randomUUID().toString().replace("-","").substring(0,30);
-            jdbc.update("INSERT INTO purchase_order(merchant_id,request_key,purchase_no,supplier_id,supplier_name_snapshot,warehouse_id,ordered_amount,remark,created_by) VALUES(?,?,?,?,?,?,?,?,?)",m,c.requestKey(),no,c.supplierId(),supplier.name(),c.warehouseId(),amount,clean(c.remark()),actor);
+            try{
+                jdbc.update("INSERT INTO purchase_order(merchant_id,request_key,purchase_no,supplier_id,supplier_name_snapshot,warehouse_id,ordered_amount,remark,created_by) VALUES(?,?,?,?,?,?,?,?,?)",m,c.requestKey(),no,c.supplierId(),supplier.name(),c.warehouseId(),amount,clean(c.remark()),actor);
+            }catch(DuplicateKeyException duplicateKey){
+                Long raced=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=? FOR UPDATE",
+                        r->r.next()?r.getLong(1):null,m,c.requestKey());
+                if(raced==null)throw duplicateKey;
+                return existingPurchaseRequest(m,actor,c,lines,raced);
+            }
             long id=lastId();
             for(Line l:lines.values()){
                 Sku v=skus.get(l.skuId());
@@ -111,6 +121,21 @@ public class AdminPurchaseService {
             }
             log(m,actor,"ORDER_SUBMIT","PURCHASE_ORDER",id);return requireOrder(m,id);
         });
+    }
+    private Order existingPurchaseRequest(long m,long actor,Create c,TreeMap<Long,Line> lines,long existingId){
+        // The initial request-key lookup is deliberately non-locking to avoid gap locks.
+        // Once a row exists, lock that exact order before reading its current state and items.
+        lockOrder(m,existingId);
+        Order o=requireOrder(m,existingId);List<Item> previous=items(m,existingId);
+        if(o.createdBy()!=actor||o.supplierId()!=c.supplierId()||o.warehouseId()!=c.warehouseId()
+                ||!Objects.equals(o.remark(),clean(c.remark()))||previous.size()!=lines.size())
+            bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");
+        for(Item i:previous){
+            Line line=lines.get(i.skuId());
+            if(line==null||i.quantity()!=line.quantity()||i.unitCost().compareTo(line.unitCost())!=0)
+                bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");
+        }
+        return o;
     }
     public Order reviewOrder(long m,long id,long actor,boolean approve,String note){
         String n=note(note);
@@ -122,7 +147,7 @@ public class AdminPurchaseService {
                 if(result.equals(o.status())&&Objects.equals(o.reviewedBy(),actor)&&n.equals(o.reviewNote()))return o;
                 bad("PURCHASE_STATE","采购单已处理");
             }
-            if(approve){activeWarehouse(m,o.warehouseId());if(requireSupplier(m,o.supplierId()).status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");}
+            if(approve){activeWarehouse(m,o.warehouseId());if(lockSupplier(m,o.supplierId()).status()!=1)bad("SUPPLIER_DISABLED","供应商已停用");}
             jdbc.update("UPDATE purchase_order SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND id=?",result,actor,n,m,id);
             log(m,actor,approve?"ORDER_APPROVE":"ORDER_REJECT","PURCHASE_ORDER",id);return requireOrder(m,id);
         });
@@ -143,10 +168,20 @@ public class AdminPurchaseService {
         String reason=note(c.reason());
         return tx.execute(s->{
             merchant(m);lockOrder(m,id);Order o=requireOrder(m,id);
-            Movement existing=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=? FOR UPDATE",r->r.next()?movement(r):null,m,c.requestKey());
+            Movement existing=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=?",r->r.next()?movement(r):null,m,c.requestKey());
             if(existing!=null){if(existing.orderId()==id&&existing.itemId()==c.itemId()&&existing.createdBy()==actor&&existing.type().equals(c.type())&&existing.quantity()==c.quantity()&&existing.reason().equals(reason))return existing;bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");}
             allowed(o,c.type());activeWarehouse(m,o.warehouseId());Item i=lockItem(m,id,c.itemId());capacity(i,c.type(),c.quantity());
-            jdbc.update("INSERT INTO purchase_movement(merchant_id,order_id,item_id,request_key,movement_type,quantity,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,id,c.itemId(),c.requestKey(),c.type(),c.quantity(),reason,actor);
+            try{
+                jdbc.update("INSERT INTO purchase_movement(merchant_id,order_id,item_id,request_key,movement_type,quantity,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,id,c.itemId(),c.requestKey(),c.type(),c.quantity(),reason,actor);
+            }catch(DuplicateKeyException duplicateKey){
+                Movement raced=jdbc.query(MOV+" WHERE merchant_id=? AND request_key=? FOR SHARE",
+                        r->r.next()?movement(r):null,m,c.requestKey());
+                if(raced==null)throw duplicateKey;
+                if(raced.orderId()==id&&raced.itemId()==c.itemId()&&raced.createdBy()==actor
+                        &&raced.type().equals(c.type())&&raced.quantity()==c.quantity()&&raced.reason().equals(reason))
+                    return raced;
+                bad("PURCHASE_REQUEST_CONFLICT","请求编号已使用");
+            }
             long key=lastId();log(m,actor,"MOVE_SUBMIT","PURCHASE_MOVEMENT",key);return requireMove(m,id,key,false);
         });
     }
@@ -177,10 +212,14 @@ public class AdminPurchaseService {
     }
     private void allowed(Order o,String type){if(!"APPROVED".equals(o.status())&&!("CLOSED".equals(o.status())&&"RETURN".equals(type)))bad("PURCHASE_STATE","采购单状态不允许收退货");}
     private void capacity(Item i,String type,long qty){long max="RECEIVE".equals(type)?i.quantity()-i.receivedQty():i.receivedQty()-i.returnedQty();if(qty>max)bad("PURCHASE_CAPACITY","超过未到货或可退数量");}
-    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR UPDATE",r->r.next()?r.getLong(1):null,m)==null)missing();}
+    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR SHARE",r->r.next()?r.getLong(1):null,m)==null)missing();}
     private void activeWarehouse(long m,long wh){if(!Objects.equals(warehouseStatus(m,wh),1))bad("PURCHASE_WAREHOUSE","仓库不存在或已停用");}
-    private Integer warehouseStatus(long m,long wh){var row=WarehouseStockLocks.warehouse(jdbc,m,wh);return row==null?null:row.status();}
+    private Integer warehouseStatus(long m,long wh){var row=WarehouseStockLocks.warehouseShared(jdbc,m,wh);return row==null?null:row.status();}
     private void lockOrder(long m,long id){if(jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,id)==null)missing();}
+    private Supplier lockSupplier(long m,long id){
+        Supplier v=jdbc.query(SUP+" WHERE merchant_id=? AND id=? FOR SHARE",r->r.next()?supplier(r):null,m,id);
+        if(v==null)missing();return v;
+    }
     private Supplier requireSupplier(long m,long id){Supplier v=jdbc.query(SUP+" WHERE merchant_id=? AND id=?",r->r.next()?supplier(r):null,m,id);if(v==null)missing();return v;}
     private Order requireOrder(long m,long id){Order v=jdbc.query(ORD+" WHERE o.merchant_id=? AND o.id=?",r->r.next()?order(r):null,m,id);if(v==null)missing();return v;}
     private List<Item> items(long m,long id){return jdbc.query("SELECT id,sku_id,sku_code_snapshot,product_name_snapshot,quantity,unit_cost,received_qty,returned_qty FROM purchase_item WHERE merchant_id=? AND order_id=? ORDER BY id",(r,n)->item(r),m,id);}
