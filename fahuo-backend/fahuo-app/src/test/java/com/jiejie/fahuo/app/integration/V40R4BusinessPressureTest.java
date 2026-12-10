@@ -190,7 +190,7 @@ class V40R4BusinessPressureTest {
                 t.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).minusMinutes(1).toString());paidOrders.add(o);
                 calls.add(()->{f.payments.handleVerifiedNotification(t);return true;});
                 calls.add(()->{f.payments.handleVerifiedNotification(t);return true;});
-                calls.add(()->{assertFalse(tx.execute(s->f.orders.closeExpiredOrder(o.orderId())));return true;});
+                calls.add(()->{assertTrue(Boolean.FALSE.equals(tx.execute(s->f.orders.closeExpiredOrder(o.orderId()))));return true;});
                 Buyer unpaid=buyer(f,1);var u=checkout(f,unpaid,key("expiry"));expire(u);expired.add(u);
                 calls.add(()->tx.execute(s->f.orders.closeExpiredOrder(u.orderId())));
                 calls.add(()->tx.execute(s->f.orders.closeExpiredOrder(u.orderId())));
