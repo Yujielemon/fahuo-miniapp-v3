@@ -195,7 +195,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mysql-lock-diagnostics-${{ github.sha }}
+          name: mysql-lock-diagnostics-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-backend/fahuo-app/target/mysql-lock-diagnostics/
           if-no-files-found: warn
           retention-days: 7
@@ -203,14 +203,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: backend-test-reports-${{ github.sha }}
+          name: backend-test-reports-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-backend/**/target/surefire-reports/
           if-no-files-found: warn
           retention-days: 7
       - name: Upload backend JAR
         uses: actions/upload-artifact@v4
         with:
-          name: fahuo-backend-${{ github.sha }}
+          name: fahuo-backend-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-backend/fahuo-app/target/fahuo-app-1.0.0-SNAPSHOT.jar
           if-no-files-found: error
           retention-days: 7
@@ -251,7 +251,7 @@ jobs:
       - name: Upload admin distribution
         uses: actions/upload-artifact@v4
         with:
-          name: fahuo-admin-${{ github.sha }}
+          name: fahuo-admin-${{ github.sha }}-attempt-${{ github.run_attempt }}
           path: fahuo-admin/dist/
           if-no-files-found: error
           retention-days: 7
