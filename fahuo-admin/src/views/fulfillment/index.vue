@@ -488,7 +488,7 @@ onMounted(async()=>{
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="primary" @click="openPackageEditor(row)">编辑</el-button>
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="success" :loading="busy" @click="packPackage(row)">完成打包</el-button>
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="danger" :loading="busy" @click="cancelPackage(row)">取消草稿</el-button>
-              <el-button v-if="['PACKED','SHIPPED'].includes(row.status)&&auth.hasPermission('SHIPPING_READ')" link type="primary" @click="openWaybillManager(row)">面单 / 物流</el-button>
+              <el-button v-if="['PACKED','SHIPPED','SIGNED'].includes(row.status)&&auth.hasPermission('SHIPPING_READ')" link type="primary" @click="openWaybillManager(row)">面单 / 物流</el-button>
               <el-button v-if="row.status==='PACKED'&&auth.hasPermission('SHIPPING_READ')&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="success" @click="shipPackage(row)">确认发货</el-button>
             </template>
           </el-table-column>
@@ -563,7 +563,7 @@ onMounted(async()=>{
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus==='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="warning" @click="openWaybillResolution(row,'CANCEL')">核对取消结果</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&row.printStatus!=='UNKNOWN'&&!(['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus==='PENDING')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='SHIPPED'&&row.subscriptionStatus==='DEAD'&&row.syncStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&['SHIPPED','SIGNED'].includes(activeParcel.status)&&row.subscriptionStatus==='DEAD'&&row.syncStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
             </template>
           </el-table-column>
         </el-table>
