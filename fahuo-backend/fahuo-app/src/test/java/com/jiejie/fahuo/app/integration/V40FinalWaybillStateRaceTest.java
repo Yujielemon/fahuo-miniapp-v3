@@ -109,7 +109,7 @@ class V40FinalWaybillStateRaceTest {
     ) {}
 
     private Fixture fixture(String suffix) {
-        String merchantCode = "v40-final-" + suffix + "-" + (++serial);
+        String merchantCode = "vf" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES(?,?)",
                 merchantCode, "V40 FINAL " + suffix);
         long merchantId = id("SELECT id FROM sys_merchant WHERE merchant_code=?", merchantCode);
