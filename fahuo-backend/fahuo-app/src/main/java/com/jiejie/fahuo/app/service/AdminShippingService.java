@@ -149,6 +149,12 @@ public class AdminShippingService {
             Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
             if("CANCELLED".equals(t.status()))return row(m,no);
             if(!"UNFULFILLED".equals(o.fulfillment())||"SHIPPED".equals(t.status()))bad("SHIPPING_STATE","已发货任务不可取消");
+            Integer unresolvedLabels=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM logistics_label_order
+                    WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN')
+                    """,Integer.class,m,t.id());
+            if(unresolvedLabels!=null&&unresolvedLabels>0)
+                bad("SHIPPING_LABEL_RESULT_UNKNOWN","电子面单申请仍在处理中或结果未知，必须先核对快递100结果后才能取消发货任务");
             if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())
                 bad("SHIPPING_WAYBILL_ACTIVE","先核实外部运单取消并作废登记");
             jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",m,t.id());
@@ -185,10 +191,20 @@ public class AdminShippingService {
                         """,r->r.next()?r.getInt(1):0,m,t.id());
                 if(unresolvedLabelOrders!=null&&unresolvedLabelOrders>0)
                     bad("SHIPPING_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，请先核对/刷新申请结果，禁止直接换单发货");
-                var label=jdbc.query("SELECT carrier_code,tracking_no FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
-                    r->r.next()?List.of(r.getString(1),r.getString(2)):null,m,t.id());
-                String labelCarrier=label==null?null:com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label.get(0));
-                if(label!=null&&(!Objects.equals(labelCarrier,carrierCode)||!label.get(1).equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
+                var label=jdbc.query("""
+                        SELECT w.carrier_code,w.tracking_no,w.cancel_status,lo.status
+                        FROM logistics_waybill w
+                        LEFT JOIN logistics_label_order lo
+                          ON lo.merchant_id=w.merchant_id AND lo.order_id=w.provider_order_no
+                        WHERE w.merchant_id=? AND w.task_id=? AND w.status='ACTIVE'
+                        ORDER BY w.id DESC LIMIT 1 FOR UPDATE
+                        """,r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3),r.getString(4)}:null,m,t.id());
+                if(label!=null&&Set.of("PENDING","UNKNOWN").contains(label[2]))
+                    bad("SHIPPING_LABEL_CANCEL_IN_PROGRESS","电子面单取消处理中或结果未知，禁止确认发货");
+                if(label!=null&&Set.of("PENDING","UNKNOWN").contains(label[3]))
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","电子面单申请结果未知，禁止确认发货");
+                String labelCarrier=label==null?null:com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(label[0]);
+                if(label!=null&&(!Objects.equals(labelCarrier,carrierCode)||!label[1].equals(tracking)))bad("SHIPPING_WAYBILL_MISMATCH","发货单号须匹配有效面单");
                 if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND carrier_code IN (?,?) AND tracking_no=? AND (task_id<>? OR status='VOID') FOR UPDATE",(r,n)->r.getLong(1),m,carrierCode,legacyCarrierCode,tracking,t.id()).isEmpty())
                     bad("SHIPPING_WAYBILL_DUPLICATE","物流单号已登记在其他运单或已作废");
                 if(!jdbc.query("""
