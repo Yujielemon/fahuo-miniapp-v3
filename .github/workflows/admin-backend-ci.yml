@@ -126,8 +126,8 @@ jobs:
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml",
-                  8,
-                  "V40-2A-R4 plus cross-SKU/cross-warehouse concurrency suite",
+                  9,
+                  "V40-2A-R4 + first-inbound + cross-SKU/cross-warehouse concurrency suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
@@ -185,8 +185,8 @@ jobs:
           root = Path("fahuo-app/target/mysql-lock-diagnostics")
           suite = root / "V40R4BusinessPressureTest"
           files = sorted(suite.glob("*-pressure-accepted.txt"))
-          if len(files) != 8:
-              raise SystemExit(f"Expected 8 R4 pressure acceptance files, found {len(files)}")
+          if len(files) != 9:
+              raise SystemExit(f"Expected 9 R4 pressure acceptance files, found {len(files)}")
           for file in files:
               values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
               before = int(values["innodb_deadlocks_before"])

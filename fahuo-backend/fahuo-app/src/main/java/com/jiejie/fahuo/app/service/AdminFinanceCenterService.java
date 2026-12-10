@@ -58,7 +58,7 @@ public class AdminFinanceCenterService {
         return tx.execute(s->{
             merchant(m);
             RecordView existing=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=?",r->r.next()?record(r):null,m,c.voucherNo());
-            if(existing!=null)return validateExistingVoucher(existing,actor,c,reason);
+            if(existing!=null)return validateExistingVoucher(require(m,existing.id(),true),actor,c,reason);
             if(c.purchaseId()!=null){
                 lockPurchase(m,c.purchaseId());
                 // Same-purchase requests serialize on the purchase row. Recheck the voucher

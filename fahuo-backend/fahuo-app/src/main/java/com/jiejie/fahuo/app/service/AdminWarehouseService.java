@@ -275,11 +275,20 @@ public class AdminWarehouseService {
         change(m,warehouse,sku,qty,"REFUND_RESTOCK","REFUND_RESTOCK",restock,"全额退款未发货商品经实物复核恢复库存");
     }
     private void change(long m,long warehouse,long sku,long delta,String type,String reference,long operation,String remark){
+        // Positive movements may be the first stock row for this warehouse/SKU.
+        // Upsert first so concurrent first-inbound transactions serialize on the unique
+        // inventory key instead of both taking a missing-row read and racing to INSERT.
+        if(delta>0){
+            jdbc.update("""
+                INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty)
+                VALUES(?,?,?,0,0)
+                ON DUPLICATE KEY UPDATE id=id
+                """,m,warehouse,sku);
+        }
         Balance b=balance(m,warehouse,sku);
         if(b==null){
             if(delta<=0)throw BusinessException.conflict("INVENTORY_INSUFFICIENT","没有可用库存");
-            jdbc.update("INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty) VALUES(?,?,?,0,0)",m,warehouse,sku);
-            b=balance(m,warehouse,sku);
+            throw new IllegalStateException("库存初始化后仍不存在库存记录");
         }
         long next=Math.addExact(b.onHand(),delta);
         if(next<b.reserved()||next<0||next>MAX_QTY)throw BusinessException.conflict("INVENTORY_INSUFFICIENT","库存不足、存在订单预占或超过数量上限");
