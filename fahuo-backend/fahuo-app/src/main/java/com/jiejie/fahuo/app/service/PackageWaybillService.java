@@ -454,7 +454,7 @@ public class PackageWaybillService {
                     ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())
                     ||!Set.of("CLOUD","ORDERFIRST").contains(row.printType())||!StringUtils.hasText(row.taskId()))
                 bad("PACKAGE_REPRINT_SCOPE","仅未发货且支持云打印/先下单后打印的包裹运单允许平台复打");
-            if(Set.of("PENDING","UNKNOWN").contains(row.printStatus()))
+            if("PENDING".equals(row.printStatus())||"UNKNOWN".equals(row.printStatus()))
                 bad("PACKAGE_REPRINT_UNKNOWN","已有打印任务处理中或结果未知，请先核对");
             jdbc.update("UPDATE logistics_package_waybill SET print_status='PENDING' WHERE merchant_id=? AND id=?",
                     merchantId,waybillId);
@@ -486,7 +486,7 @@ public class PackageWaybillService {
                     FROM logistics_package_label_order l
                     WHERE l.merchant_id=? AND l.fulfillment_id=? AND l.package_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new Reconcile(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
-                    r.getString(5),r.getObject(6,LocalDateTime.class),r.getString(7),r.getLong(8)):null,
+                    r.getString(5),r.getObject(6,LocalDateTime.class),r.getString(7),r.getLong(8),null):null,
                     merchantId,fulfillmentId,packageId,labelOrderId);
             if(row==null)throw BusinessException.notFound("PACKAGE_LABEL_ORDER_NOT_FOUND","包裹面单申请记录不存在");
             if(!Set.of("PENDING","UNKNOWN","SUCCESS").contains(row.status()))
