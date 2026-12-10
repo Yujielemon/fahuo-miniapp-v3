@@ -446,13 +446,13 @@ public class Kuaidi100LabelService {
                 bad("KUAIDI100_REPRINT_LABEL_ORDER_STATE","电子面单申请尚未确认成功，不能复打");
             ReprintContext row=jdbc.query("""
                     SELECT l.id,l.kuaidi100_task_id,l.account_id,l.carrier_code,l.status,t.status,l.print_status,
-                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid')),l.cancel_status
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid')),l.cancel_status,l.provider
                     FROM logistics_waybill l
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                     WHERE l.merchant_id=? AND l.id=? AND l.task_id=? FOR UPDATE
                     """,r->r.next()?new ReprintContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
-                    r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9)):null,
+                    r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10)):null,
                     merchantId,waybillId,locator.taskId());
             if(row==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
             if(!"KUAIDI100".equals(row.provider())||!"ACTIVE".equals(row.waybillStatus()))
@@ -955,7 +955,7 @@ public class Kuaidi100LabelService {
             String providerTaskId,String carrierOrderNo,String carrierCode,String trackingNo,String waybillStatus,
             String cancelStatus,String printStatus,String taskStatus,long warehouseId,String orderNo) {}
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
-            String taskStatus,String printStatus,String siid,String cancelStatus) {}
+            String taskStatus,String printStatus,String siid,String cancelStatus,String provider) {}
     private record LocalPrintContext(String provider,String waybillStatus,String labelOrderStatus,String labelUrl,
             String printStatus,String printType,boolean supportsLabelTemplate,String taskStatus,String cancelStatus) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
