@@ -320,16 +320,17 @@ class V40ParentRowLockScopeTest {
     }
 
     @Test
-    void checkoutCandidateDiscoveryExcludesWarehousesWithoutCartSkuInventory() {
+    void checkoutCandidateDiscoveryExcludesWarehousesWithoutAvailableCartSkuStock() {
         List<Long> candidates = jdbc.queryForList("""
                 SELECT DISTINCT i.warehouse_id
                 FROM inventory i FORCE INDEX (idx_inventory_sku)
                 JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id
                 WHERE i.merchant_id=1 AND i.sku_id IN (100,101) AND w.status=1
+                  AND i.on_hand_qty>i.reserved_qty
                 ORDER BY i.warehouse_id
                 """, Long.class);
         assertEquals(List.of(10L, 11L), candidates,
-                "checkout should not parent-lock warehouses unrelated to the selected cart SKUs");
+                "checkout should not parent-lock warehouses where selected cart SKUs have no available stock");
     }
 
     private void lockMerchantShared() {
