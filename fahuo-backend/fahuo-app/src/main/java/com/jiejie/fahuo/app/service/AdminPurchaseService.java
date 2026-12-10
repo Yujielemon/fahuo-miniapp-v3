@@ -15,10 +15,13 @@ import java.util.*;
 public class AdminPurchaseService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final TransactionTemplate requestTx;
     private final AdminWarehouseService warehouse;
     private final OperationLogService logs;
     public AdminPurchaseService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);this.warehouse=warehouse;this.logs=logs;
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.requestTx=new TransactionTemplate(manager);
+        this.requestTx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.warehouse=warehouse;this.logs=logs;
     }
     private static final String SUP="SELECT id,supplier_code,supplier_name,status,created_at,CASE WHEN contact_phone IS NULL OR contact_phone='' THEN NULL WHEN CHAR_LENGTH(contact_phone)<=4 THEN '****' ELSE CONCAT('****',RIGHT(contact_phone,4)) END AS masked_phone FROM supplier";
     private static final String ORD="""
@@ -88,7 +91,7 @@ public class AdminPurchaseService {
         }
         if(total.compareTo(new BigDecimal("99999999999999.99"))>0)bad("PURCHASE_AMOUNT","采购金额超过上限");
         BigDecimal amount=total;
-        return tx.execute(s->{
+        return requestTx.execute(s->{
             merchant(m);
             Long existing=jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND request_key=?",r->r.next()?r.getLong(1):null,m,c.requestKey());
             if(existing!=null)return existingPurchaseRequest(m,actor,c,lines,existing);
