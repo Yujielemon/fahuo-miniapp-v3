@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.web;
 
 import com.jiejie.fahuo.app.service.PackageWaybillService;
+import com.jiejie.fahuo.app.logistics.PackageKuaidi100SubscriptionWorker;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -14,9 +15,10 @@ import java.util.List;
 @PreAuthorize("hasAuthority('SHIPPING_READ')")
 public class PackageWaybillController {
     private final PackageWaybillService service;
+    private final PackageKuaidi100SubscriptionWorker subscriptions;
 
-    public PackageWaybillController(PackageWaybillService service) {
-        this.service=service;
+    public PackageWaybillController(PackageWaybillService service,PackageKuaidi100SubscriptionWorker subscriptions) {
+        this.service=service;this.subscriptions=subscriptions;
     }
 
     @PostMapping("/waybill")
@@ -82,6 +84,13 @@ public class PackageWaybillController {
             @AuthenticationPrincipal StaffPrincipal p,
             @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId) {
         return ApiResponse.success(service.reprint(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId));
+    }
+
+    @PostMapping("/waybills/{waybillId}/subscription-retry")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_SYNC')")
+    public ApiResponse<PackageKuaidi100SubscriptionWorker.JobView> retrySubscription(
+            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long waybillId) {
+        return ApiResponse.success(subscriptions.retry(p.merchantId(),p.staffId(),waybillId));
     }
 
     @PostMapping("/ship")
