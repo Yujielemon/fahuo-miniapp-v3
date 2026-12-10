@@ -62,6 +62,28 @@ public class PackageWaybillController {
                 note==null?null:note.note()));
     }
 
+    @PostMapping("/waybills/{waybillId}/cancel/reconcile")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_CANCEL')")
+    public ApiResponse<PackageWaybillService.WaybillView> reconcileCancel(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId,
+            @RequestBody ResolutionEvidence evidence) {
+        return ApiResponse.success(service.reconcileCancel(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId,
+                evidence==null?null:evidence.decision(),evidence==null?null:evidence.evidenceReference(),
+                evidence==null?null:evidence.note()));
+    }
+
+    @PostMapping("/waybills/{waybillId}/print/reconcile")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_PRINT')")
+    public ApiResponse<PackageWaybillService.WaybillView> reconcilePrint(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId,
+            @RequestBody ResolutionEvidence evidence) {
+        return ApiResponse.success(service.reconcilePrint(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId,
+                evidence==null?null:evidence.decision(),evidence==null?null:evidence.evidenceReference(),
+                evidence==null?null:evidence.note()));
+    }
+
     @PostMapping("/waybills/{waybillId}/print/local")
     @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_PRINT')")
     public ApiResponse<PackageWaybillService.WaybillView> confirmLocalPrint(
@@ -104,4 +126,5 @@ public class PackageWaybillController {
     }
 
     public record Note(String note) {}
+    public record ResolutionEvidence(String decision,String evidenceReference,String note) {}
 }
