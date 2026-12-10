@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.app.logistics.Kuaidi100CredentialCipher;
 import com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient;
+import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,6 +35,7 @@ public class PackageWaybillService {
     private final AdminOrderService orders;
     private final Kuaidi100AccountService accounts;
     private final Kuaidi100ElectronicWaybillClient client;
+    private final Kuaidi100LogisticsGateway logisticsGateway;
     private final Kuaidi100CredentialCipher cipher;
     private final OperationLogService logs;
     private final ObjectMapper json;
@@ -43,8 +45,8 @@ public class PackageWaybillService {
 
     public PackageWaybillService(JdbcTemplate jdbc, PlatformTransactionManager manager,
             AdminOrderService orders, Kuaidi100AccountService accounts,
-            Kuaidi100ElectronicWaybillClient client, Kuaidi100CredentialCipher cipher,
-            OperationLogService logs, ObjectMapper json,
+            Kuaidi100ElectronicWaybillClient client, Kuaidi100LogisticsGateway logisticsGateway,
+            Kuaidi100CredentialCipher cipher, OperationLogService logs, ObjectMapper json,
             @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String callbackUrl,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode) {
@@ -54,6 +56,7 @@ public class PackageWaybillService {
         this.orders=orders;
         this.accounts=accounts;
         this.client=client;
+        this.logisticsGateway=logisticsGateway;
         this.cipher=cipher;
         this.logs=logs;
         this.json=json==null?new ObjectMapper():json;
@@ -578,6 +581,13 @@ public class PackageWaybillService {
                     UPDATE order_fulfillment SET status=?
                     WHERE merchant_id=? AND id=? AND status IN ('PACKED','PARTIALLY_SHIPPED')
                     """,taskStatus,merchantId,fulfillmentId);
+            if(logisticsGateway!=null&&logisticsGateway.subscriptionEnabled()) {
+                jdbc.update("""
+                        INSERT IGNORE INTO logistics_package_provider_job
+                        (merchant_id,package_waybill_id,job_type,status,next_attempt_at)
+                        VALUES(?,?,'TRACK_SUBSCRIBE','PENDING',NOW(3))
+                        """,merchantId,shipment.id());
+            }
             Integer orderRemaining=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM logistics_package p
                     JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
