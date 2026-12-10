@@ -26,7 +26,7 @@ checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他�
 安全边界：
 - 下单事务仍先取得 sys_merchant 共享锁。
 - 仓库配置写操作通过商家父行排他锁与下单共享锁互斥，因此下单期间启用仓库集合保持稳定。
-- 实际库存仍按确定顺序，对 (merchant_id, warehouse_id, sku_id) 唯一索引逐行 FOR UPDATE。
+- 实际库存仍按确定顺序，仅对本次订单涉及的 SKU 在候选仓库中的库存唯一索引行逐行 FOR UPDATE。
 - 跨仓库存行继续按 warehouse_id、sku_id 升序锁定；库存预占仍使用带可用量条件的原子 UPDATE。
 
 ### 2. 运费配置读取
