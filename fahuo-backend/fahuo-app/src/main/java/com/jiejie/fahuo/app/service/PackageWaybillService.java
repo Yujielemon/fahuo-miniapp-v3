@@ -572,10 +572,11 @@ public class PackageWaybillService {
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='PACKED'
                     """,merchantId,fulfillmentId,packageId);
             if(changed!=1)bad("PACKAGE_SHIP_STATE_CHANGED","包裹状态已变化，发货未生效");
+            boolean trackingEnabled=logisticsGateway!=null&&logisticsGateway.subscriptionEnabled();
             jdbc.update("""
-                    UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3),sync_status='PENDING'
+                    UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3),sync_status=?
                     WHERE merchant_id=? AND id=? AND status='ACTIVE'
-                    """,actor,merchantId,shipment.id());
+                    """,actor,trackingEnabled?"PENDING":null,merchantId,shipment.id());
             Integer remaining=jdbc.queryForObject("""
                     SELECT COUNT(*) FROM logistics_package
                     WHERE merchant_id=? AND fulfillment_id=? AND status NOT IN ('SHIPPED','SIGNED','CANCELLED')
@@ -585,7 +586,7 @@ public class PackageWaybillService {
                     UPDATE order_fulfillment SET status=?
                     WHERE merchant_id=? AND id=? AND status IN ('PACKED','PARTIALLY_SHIPPED')
                     """,taskStatus,merchantId,fulfillmentId);
-            if(logisticsGateway!=null&&logisticsGateway.subscriptionEnabled()) {
+            if(trackingEnabled) {
                 jdbc.update("""
                         INSERT IGNORE INTO logistics_package_provider_job
                         (merchant_id,package_waybill_id,job_type,status,next_attempt_at)
