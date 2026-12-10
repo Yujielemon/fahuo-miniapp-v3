@@ -1,0 +1,89 @@
+package com.jiejie.fahuo.app.web;
+
+import com.jiejie.fahuo.app.service.PackageWaybillService;
+import com.jiejie.fahuo.auth.model.StaffPrincipal;
+import com.jiejie.fahuo.common.api.ApiResponse;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
+
+@RestController
+@RequestMapping("/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}")
+@PreAuthorize("hasAuthority('SHIPPING_READ')")
+public class PackageWaybillController {
+    private final PackageWaybillService service;
+
+    public PackageWaybillController(PackageWaybillService service) {
+        this.service=service;
+    }
+
+    @PostMapping("/waybill")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_CREATE')")
+    public ApiResponse<PackageWaybillService.WaybillView> create(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,
+            @RequestBody PackageWaybillService.CreateCommand command) {
+        return ApiResponse.success(service.createLabel(p.merchantId(),p.staffId(),fulfillmentId,packageId,command));
+    }
+
+    @GetMapping("/waybills")
+    public ApiResponse<List<PackageWaybillService.WaybillView>> list(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId) {
+        return ApiResponse.success(service.list(p.merchantId(),fulfillmentId,packageId));
+    }
+
+    @PostMapping("/label-orders/{labelOrderId}/reconcile")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_CREATE')")
+    public ApiResponse<PackageWaybillService.WaybillView> reconcile(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long labelOrderId) {
+        return ApiResponse.success(service.reconcile(p.merchantId(),p.staffId(),fulfillmentId,packageId,labelOrderId));
+    }
+
+    @PostMapping("/waybills/{waybillId}/cancel")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_CANCEL')")
+    public ApiResponse<PackageWaybillService.WaybillView> cancel(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId,
+            @RequestBody Note note) {
+        return ApiResponse.success(service.cancel(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId,
+                note==null?null:note.note()));
+    }
+
+    @PostMapping("/waybills/{waybillId}/print/local")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_PRINT')")
+    public ApiResponse<PackageWaybillService.WaybillView> confirmLocalPrint(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId) {
+        return ApiResponse.success(service.confirmPrint(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId,false));
+    }
+
+    @PostMapping("/waybills/{waybillId}/print/provider")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_PRINT')")
+    public ApiResponse<PackageWaybillService.WaybillView> confirmProviderPrint(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId) {
+        return ApiResponse.success(service.confirmPrint(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId,true));
+    }
+
+    @PostMapping("/waybills/{waybillId}/print/reprint")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_LABEL_PRINT')")
+    public ApiResponse<PackageWaybillService.WaybillView> reprint(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId,@PathVariable long waybillId) {
+        return ApiResponse.success(service.reprint(p.merchantId(),p.staffId(),fulfillmentId,packageId,waybillId));
+    }
+
+    @PostMapping("/ship")
+    @PreAuthorize("hasAuthority('SHIPPING_READ') and hasAuthority('LOGISTICS_PACKAGE_SHIP')")
+    public ApiResponse<PackageWaybillService.WaybillView> ship(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId) {
+        return ApiResponse.success(service.confirmShipped(p.merchantId(),p.staffId(),fulfillmentId,packageId));
+    }
+
+    public record Note(String note) {}
+}
