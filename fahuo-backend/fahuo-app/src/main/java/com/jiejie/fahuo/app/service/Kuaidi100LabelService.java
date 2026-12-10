@@ -129,6 +129,10 @@ public class Kuaidi100LabelService {
             if(task.warehouseId()!=order.warehouseId())bad("KUAIDI100_WAREHOUSE_MISMATCH","发货任务仓库与订单仓库不一致");
             orders.requireFulfillable(merchantId,command.orderNo());
 
+            String[] labelRequest=jdbc.query("""
+                    SELECT id,status FROM logistics_label_order WHERE merchant_id=? AND task_id=?
+                    AND status IN ('PENDING','UNKNOWN','SUCCESS') ORDER BY id DESC LIMIT 1 FOR UPDATE
+                    """,r->r.next()?new String[]{r.getString(1),r.getString(2)}:null,merchantId,task.id());
             String[] active=jdbc.query("""
                     SELECT id,provider,carrier_code,cancel_status FROM logistics_waybill
                     WHERE merchant_id=? AND task_id=? AND status='ACTIVE' ORDER BY id FOR UPDATE
@@ -138,6 +142,8 @@ public class Kuaidi100LabelService {
                 if("PENDING".equals(active[3])||"UNKNOWN".equals(active[3])||"SUCCESS".equals(active[3]))
                     bad("KUAIDI100_CANCEL_UNRESOLVED","当前运单正在取消、取消结果未知或状态不一致，请先核对");
                 if("KUAIDI100".equals(active[1])){
+                    if(labelRequest==null||!"SUCCESS".equals(labelRequest[1]))
+                        bad("KUAIDI100_LABEL_REQUEST_STATE","已有快递100运单但申请记录未确认成功，请先核对");
                     if(command.carrierCode()!=null&&!command.carrierCode().isBlank()
                             &&!candidate.carrierCode().equals(active[2]))
                         bad("KUAIDI100_ACTIVE_CARRIER_MISMATCH","该订单已有其他快递公司的有效电子面单，请先取消原面单");
@@ -145,12 +151,8 @@ public class Kuaidi100LabelService {
                 }
                 bad("KUAIDI100_ACTIVE_WAYBILL","当前发货任务已有外部有效运单，请先核实并取消旧单");
             }
-
-            Long pending=jdbc.query("""
-                    SELECT id FROM logistics_label_order WHERE merchant_id=? AND task_id=?
-                    AND status IN ('PENDING','UNKNOWN','SUCCESS') ORDER BY id DESC LIMIT 1 FOR UPDATE
-                    """,r->r.next()?r.getLong(1):null,merchantId,task.id());
-            if(pending!=null)bad("KUAIDI100_LABEL_IN_PROGRESS","该发货任务已有处理中、结果未知或尚未关联有效运单的电子面单，请先核对");
+            if(labelRequest!=null)
+                bad("KUAIDI100_LABEL_IN_PROGRESS","该发货任务已有处理中、结果未知或尚未关联有效运单的电子面单，请先核对");
 
             Long policy=jdbc.query("""
                     SELECT id FROM warehouse_logistics_policy
