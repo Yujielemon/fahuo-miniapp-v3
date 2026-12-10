@@ -2757,7 +2757,7 @@ class Stage0MysqlIntegrationTest {
                   AND column_name='track_json' AND data_type='json'
                 """,Integer.class));
         assertEquals(1,jdbc.queryForObject("""
-                SELECT COUNT(*) FROM information_schema.statistics
+                SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics
                 WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
                   AND index_name='uk_package_waybill_active' AND non_unique=0
                 """,Integer.class));
