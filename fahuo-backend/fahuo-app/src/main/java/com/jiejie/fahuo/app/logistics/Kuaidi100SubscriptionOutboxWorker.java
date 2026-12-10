@@ -20,12 +20,15 @@ public class Kuaidi100SubscriptionOutboxWorker {
     private final TransactionTemplate tx;
     private final Kuaidi100LogisticsGateway gateway;
     private final boolean workerEnabled;
+    private final int stuckProcessingMinutes;
     private final OperationLogService logs;
 
     public Kuaidi100SubscriptionOutboxWorker(JdbcTemplate jdbc,PlatformTransactionManager manager,
             Kuaidi100LogisticsGateway gateway,OperationLogService logs,
-            @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled) {
+            @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled,
+            @Value("${fahuo.logistics.kuaidi100.outbox-stuck-processing-minutes:10}") int stuckProcessingMinutes) {
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.gateway=gateway;this.logs=logs;this.workerEnabled=workerEnabled;
+        this.stuckProcessingMinutes=Math.max(1,stuckProcessingMinutes);
     }
 
     public JobView retry(long merchantId,long actor,long waybillId) {
@@ -79,6 +82,22 @@ public class Kuaidi100SubscriptionOutboxWorker {
     public void processDueJobs() {
         if(!workerEnabled||gateway==null||!gateway.subscriptionEnabled())return;
         List<Job> jobs=tx.execute(status -> {
+            // V47 crash recovery: a worker that dies between claiming a job
+            // (PROCESSING) and finishing it leaves the row stuck forever, because
+            // only PENDING/RETRY rows are picked up. Reclaim rows that have been
+            // PROCESSING longer than the configured threshold back to RETRY so the
+            // next run retries them; attempt_count is kept so max_attempts still bounds
+            // total tries. Subscribe is idempotent for the same carrier/tracking, so
+            // a job reclaimed while the crashed worker was actually still alive is safe.
+            // Default threshold is 10 minutes (fahuo.logistics.kuaidi100.outbox-stuck-processing-minutes).
+            int reclaimed=jdbc.update("""
+                    UPDATE logistics_provider_job
+                    SET status='RETRY',last_error='订阅处理超时未完成，已回收重试',
+                        next_attempt_at=NOW(3),updated_at=NOW(3)
+                    WHERE status='PROCESSING'
+                      AND updated_at<DATE_SUB(NOW(3),INTERVAL ? MINUTE)
+                    """,stuckProcessingMinutes);
+            if(reclaimed>0)log.warn("Reclaimed {} stuck Kuaidi100 subscription jobs to RETRY",reclaimed);
             List<Job> due=jdbc.query("""
                     SELECT id,merchant_id,waybill_id,attempt_count,max_attempts
                     FROM logistics_provider_job

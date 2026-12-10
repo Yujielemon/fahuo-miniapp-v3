@@ -279,7 +279,10 @@ public class Kuaidi100LabelService {
                 String labelState=jdbc.query("SELECT status FROM logistics_label_order WHERE merchant_id=? AND id=? FOR UPDATE",
                         r->r.next()?r.getString(1):null,merchantId,prepared.labelOrderId());
                 if(order==null||task==null||task.id()!=prepared.taskId()||!"PACKED".equals(task.status())
-                        ||!"PENDING".equals(labelState)
+                        // V47: reconcile() replays an UNKNOWN attempt, so its label order
+                        // legitimately arrives here as UNKNOWN, not only as PENDING.
+                        // FAILED/CANCELLED attempts are still rejected below.
+                        ||!Set.of("PENDING","UNKNOWN").contains(labelState)
                         ||!"PAID".equals(order.paymentStatus())||!"UNFULFILLED".equals(order.fulfillmentStatus())) {
                     jdbc.update("""
                             UPDATE logistics_label_order SET status='UNKNOWN',tracking_no=?,kuaidi100_task_id=?,
@@ -330,7 +333,7 @@ public class Kuaidi100LabelService {
                 int labelUpdated=jdbc.update("""
                         UPDATE logistics_label_order SET status='SUCCESS',tracking_no=?,kuaidi100_task_id=?,
                         kd_com_order_num=?,label_url=?,provider_code=?,provider_message=?,response_snapshot=CAST(? AS JSON)
-                        WHERE merchant_id=? AND id=? AND status='PENDING'
+                        WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
                         """,response.trackingNo(),response.taskId(),response.carrierOrderNo(),response.labelUrl(),
                         response.providerCode(),response.providerMessage(),responseJson,merchantId,prepared.labelOrderId());
                 if(labelUpdated!=1)throw new IllegalStateException("电子面单申请状态已变化，禁止覆盖");
@@ -778,7 +781,9 @@ public class Kuaidi100LabelService {
             return getWaybill(merchantId,waybillId);
         }
         Kuaidi100AccountService.ResolvedPolicy policy=new Kuaidi100AccountService.ResolvedPolicy(
-                0,context.carrierCode(),context.accountId(),1,null,null,null,null,null,null,null,"服装",null,Map.of(),"reconcile");
+                // V47: carry the original print type into the replayed attempt — persistSuccess
+                // derives the waybill print_status from it, and a null printType NPEs there.
+                0,context.carrierCode(),context.accountId(),1,null,null,context.printType(),null,null,null,null,"服装",null,Map.of(),"reconcile");
         PreparedAttempt prepared=new PreparedAttempt(context.id(),context.taskId(),0,context.orderNo(),
                 context.warehouseId(),null,null,null,null,policy,Map.of(),context.orderId(),null);
         return persistSuccess(merchantId,actor,prepared,response);

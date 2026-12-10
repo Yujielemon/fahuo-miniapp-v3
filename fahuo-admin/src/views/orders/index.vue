@@ -12,11 +12,13 @@ interface Payment {outTradeNo:string;attemptNo:number;amount:number;status:strin
 interface Refund {outRefundNo:string;outTradeNo:string;amount:number;status:string;createdAt:string}
 interface Detail {order:Order;items:Item[];payments:Payment[];refunds:Refund[];fulfillmentBlockReason:string|null}
 interface Page {items:Order[];total:number}
+interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
 interface Address {recipientName:string;phone:string;province:string;city:string;district:string;detailAddress:string;postalCode?:string}
 const auth=useAuthStore()
 const rows=ref<Order[]>([]), total=ref(0), page=ref(1), loading=ref(false), busy=ref(false)
 const orderNo=ref(''),orderStatus=ref(''),paymentStatus=ref(''),fulfillmentStatus=ref(''),warehouseId=ref<number>(),customerId=ref<number>(),dates=ref<string[]>([])
 const visible=ref(false), detail=ref<Detail|null>(null),address=ref<Address|null>(null),remark=ref('')
+const warehouses=ref<Warehouse[]>([]), assignWarehouseId=ref<number>()
 let generation=0, detailGeneration=0
 const states:Record<string,string>={PENDING_PAYMENT:'待付款',PAID:'已付款',CLOSED:'已关闭',REFUNDED:'已全额退款并恢复库存',PAYMENT_REVIEW:'支付待核实',UNPAID:'未付款',UNFULFILLED:'未发货',SHIPPED:'已发货'}
 const label=(s:string)=>states[s]||s
@@ -30,11 +32,30 @@ async function load(){
 }
 function search(){page.value=1;void load()}
 async function open(no:string){
-  const n=++detailGeneration;visible.value=true;detail.value=null;address.value=null
+  const n=++detailGeneration;visible.value=true;detail.value=null;address.value=null;warehouses.value=[];assignWarehouseId.value=undefined
   try{const {data}=await http.get<ApiResponse<Detail>>('/v1/admin/orders/'+encodeURIComponent(no))
     if(data.code!=='SUCCESS')throw new Error(data.message)
-    if(n===detailGeneration){detail.value=data.data;remark.value=data.data.order.merchantRemark||''}
+    if(n===detailGeneration){detail.value=data.data;remark.value=data.data.order.merchantRemark||'';void loadWarehousesForAssign()}
   }catch(e){if(n===detailGeneration)ElMessage.error(getErrorMessage(e))}
+}
+async function loadWarehousesForAssign(){
+  const o=detail.value?.order
+  if(!o||o.orderStatus!=='PENDING_PAYMENT'||o.paymentStatus!=='UNPAID'||!auth.hasPermission('ORDER_WAREHOUSE_ASSIGN'))return
+  try{const {data}=await http.get<ApiResponse<Warehouse[]>>('/v1/admin/warehouse')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    warehouses.value=(data.data||[]).filter(w=>w.status===1);assignWarehouseId.value=o.warehouseId
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+}
+async function assignWarehouse(){
+  const no=detail.value?.order.orderNo;if(!no||busy.value||!assignWarehouseId.value)return
+  if(assignWarehouseId.value===detail.value?.order.warehouseId){ElMessage.info('已是当前发货仓库');return}
+  busy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Order>>('/v1/admin/orders/'+encodeURIComponent(no)+'/assign-warehouse',{warehouseId:assignWarehouseId.value})
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('已指定发货仓库');await load();if(visible.value&&detail.value?.order.orderNo===no)await open(no)
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{busy.value=false}
 }
 async function showAddress(){
   const no=detail.value?.order.orderNo;if(!no||busy.value)return
@@ -88,7 +109,7 @@ onMounted(()=>{
       <el-table-column label="操作" width="100"><template #default="{row}"><el-button link type="primary" @click="open(row.orderNo)">详情</el-button></template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" @current-change="load"/>
-    <el-dialog v-model="visible" title="订单详情" width="min(1050px, 96vw)" @closed="detailGeneration++;detail=null;address=null">
+    <el-dialog v-model="visible" title="订单详情" width="min(1050px, 96vw)" @closed="detailGeneration++;detail=null;address=null;warehouses=[];assignWarehouseId=undefined">
       <template v-if="detail">
         <el-alert :title="detail.fulfillmentBlockReason||'当前基础履约校验通过（尚未开放发货接口）'" :type="detail.fulfillmentBlockReason?'warning':'success'" :closable="false"/>
         <el-descriptions :column="2" border style="margin-top:12px">
@@ -112,6 +133,15 @@ onMounted(()=>{
         <el-table :data="detail.items"><el-table-column prop="productName" label="商品" min-width="140"/><el-table-column prop="styleCode" label="款号"/><el-table-column prop="skuCode" label="规格号"/><el-table-column label="颜色/尺码"><template #default="{row}">{{row.specification?.colorName}} / {{row.specification?.sizeName}}</template></el-table-column><el-table-column prop="unitPrice" label="单价"/><el-table-column prop="quantity" label="数量"/><el-table-column prop="lineAmount" label="小计"/><el-table-column prop="priceSource" label="价格来源" min-width="125"/></el-table>
         <h3>支付记录</h3><el-table :data="detail.payments"><el-table-column prop="outTradeNo" label="支付单号" min-width="240"/><el-table-column prop="amount" label="金额"/><el-table-column prop="status" label="状态"/><el-table-column prop="successTime" label="成功时间" min-width="180"/></el-table>
         <h3>退款记录</h3><el-table :data="detail.refunds"><el-table-column prop="outRefundNo" label="退款单号" min-width="240"/><el-table-column prop="amount" label="申请金额"/><el-table-column prop="status" label="状态"/></el-table>
+        <h3>指定发货仓库</h3>
+        <div v-if="auth.hasPermission('ORDER_WAREHOUSE_ASSIGN')&&detail.order.orderStatus==='PENDING_PAYMENT'&&detail.order.paymentStatus==='UNPAID'">
+          <el-alert title="仅未付款订单可以指定仓库，目标仓库必须能满足整单全部商品，否则会被拒绝。" type="info" :closable="false" style="margin-bottom:8px"/>
+          <el-select v-model="assignWarehouseId" placeholder="选择发货仓库" style="width:220px">
+            <el-option v-for="w in warehouses" :key="w.id" :label="w.name+(w.isDefault?'（默认仓）':'')" :value="w.id"/>
+          </el-select>
+          <el-button type="primary" :loading="busy" :disabled="!assignWarehouseId||assignWarehouseId===detail.order.warehouseId" @click="assignWarehouse" style="margin-left:8px">指定发货仓库</el-button>
+        </div>
+        <div v-else-if="detail.order.orderStatus!=='PENDING_PAYMENT'||detail.order.paymentStatus!=='UNPAID'">仅未付款订单可以指定发货仓库。</div>
         <h3>商家内部备注</h3>
         <el-input v-model="remark" type="textarea" maxlength="500" show-word-limit :disabled="!auth.hasPermission('ORDER_REMARK')" />
         <el-button v-if="auth.hasPermission('ORDER_REMARK')" :loading="busy" @click="update('remark')">保存备注</el-button>
