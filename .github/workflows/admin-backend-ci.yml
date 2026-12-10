@@ -1,5 +1,11 @@
 name: Admin and Backend CI
 
+# Push and pull_request events for the same source branch share one slot.
+# A newer commit supersedes stale queued/in-progress builds for that branch.
+concurrency:
+  group: admin-backend-ci-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
