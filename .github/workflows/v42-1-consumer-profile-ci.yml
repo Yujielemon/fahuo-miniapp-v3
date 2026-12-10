@@ -1,5 +1,7 @@
 name: V42-1 Consumer Profile Consent CI
 
+run-name: V42-1 CI FIX · ${{ github.event_name }} · ${{ github.sha }}
+
 on:
   push:
     branches:
@@ -26,76 +28,121 @@ concurrency:
   group: v42-1-consumer-profile-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: false
 
+# All checks run serially on one runner: no two-slot requirement.
 jobs:
-  backend:
-    name: V42-1 Backend Maven verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  v42-1-verify:
+    name: Runner preflight + Backend + Mini Program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Initialize durable diagnostics
+        id: init
+        run: |
+          mkdir -p "$RUNNER_TEMP/v42-1-diagnostics"
+          echo "DIAG_DIR=$RUNNER_TEMP/v42-1-diagnostics" >> "$GITHUB_ENV"
+          {
+            echo "V42-1 CI diagnostic start"
+            date -u +"UTC=%Y-%m-%dT%H:%M:%SZ"
+            echo "event=$GITHUB_EVENT_NAME"
+            echo "ref=$GITHUB_REF"
+            echo "sha=$GITHUB_SHA"
+            echo "runner_name=$RUNNER_NAME"
+            echo "runner_os=$RUNNER_OS"
+            echo "runner_arch=$RUNNER_ARCH"
+            echo "github_workspace=$GITHUB_WORKSPACE"
+            uname -a
+            df -h
+            free -h || true
+          } 2>&1 | tee "$RUNNER_TEMP/v42-1-diagnostics/00-runner-preflight.log"
+
       - name: Checkout exact tested revision
+        id: checkout
         uses: actions/checkout@v4
+        continue-on-error: true
+
+      - name: Capture checkout and network environment
+        id: environment
+        if: always()
+        continue-on-error: true
+        run: |
+          {
+            echo "=== checkout ==="
+            git rev-parse HEAD
+            git status --short
+            echo "=== tool availability before setup ==="
+            for tool in java mvn node npm python3; do command -v "$tool" || true; done
+            echo "=== DNS/network ==="
+            getent hosts github.com || true
+            getent hosts repo.maven.apache.org || true
+            echo "=== workspace ==="
+            du -sh "$GITHUB_WORKSPACE" 2>/dev/null || true
+          } 2>&1 | tee "$DIAG_DIR/01-environment.log"
+
       - name: Set up Java 21
+        id: java
         uses: actions/setup-java@v4
+        continue-on-error: true
         with:
           distribution: temurin
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
-      - name: Record toolchain
-        run: |
-          java -version
-          mvn -version
-      - name: Maven clean verify with persistent log
-        shell: bash
-        run: |
-          set -o pipefail
-          mvn -B -ntp -f fahuo-backend/pom.xml clean verify 2>&1 | tee v42-1-maven-verify.log
-      - name: Upload Maven diagnostics and test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: v42-1-backend-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
-          if-no-files-found: warn
-          retention-days: 14
-          path: |
-            v42-1-maven-verify.log
-            fahuo-backend/**/target/surefire-reports/**
-            fahuo-backend/**/target/failsafe-reports/**
-            fahuo-backend/**/target/*.dump
-            fahuo-backend/**/target/*.dumpstream
 
-  mini-program:
-    name: V42-1 Mini Program static checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout exact tested revision
-        uses: actions/checkout@v4
       - name: Set up Node.js 24
+        id: node
         uses: actions/setup-node@v4
+        continue-on-error: true
         with:
           node-version: "24"
+
       - name: Set up Python 3.12
+        id: python
         uses: actions/setup-python@v5
+        continue-on-error: true
         with:
           python-version: "3.12"
-      - name: Record toolchain
+
+      - name: Record installed toolchains
+        id: toolchains
+        if: always()
+        continue-on-error: true
         run: |
-          node --version
-          npm --version
-          python --version
-      - name: Check JavaScript syntax
-        shell: bash
+          {
+            java -version
+            mvn -version
+            node --version
+            npm --version
+            python --version
+          } 2>&1 | tee "$DIAG_DIR/02-toolchains.log"
+
+      - name: Backend Maven clean verify
+        id: backend
+        if: steps.checkout.outcome == 'success' && steps.java.outcome == 'success'
+        continue-on-error: true
         run: |
           set -o pipefail
-          find miniprogram -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check 2>&1 | tee v42-1-js-check.log
-      - name: Validate mini-program JSON
-        shell: bash
+          mvn -B -ntp -f fahuo-backend/pom.xml clean verify 2>&1 | tee "$DIAG_DIR/03-maven-verify.log"
+
+      - name: Mini Program JavaScript syntax
+        id: js
+        if: steps.checkout.outcome == 'success' && steps.node.outcome == 'success'
+        continue-on-error: true
         run: |
-          python - <<'PY' 2>&1 | tee v42-1-json-check.log
+          set -o pipefail
+          find miniprogram -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check 2>&1 | tee "$DIAG_DIR/04-js-check.log"
+
+      - name: Mini Program JSON validation
+        id: json
+        if: steps.checkout.outcome == 'success' && steps.python.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python - <<'PY' 2>&1 | tee "$DIAG_DIR/05-json-check.log"
           import json
           from pathlib import Path
-
           files = [
               Path("miniprogram/app.json"),
               Path("miniprogram/project.config.json"),
@@ -106,25 +153,83 @@ jobs:
               json.loads(file.read_text(encoding="utf-8"))
               print(f"JSON OK: {file}")
           PY
-      - name: Validate UI foundation contracts
-        shell: bash
+
+      - name: Mini Program UI foundation contracts
+        id: ui
+        if: steps.checkout.outcome == 'success' && steps.python.outcome == 'success'
+        continue-on-error: true
         run: |
           set -o pipefail
-          python scripts/check-miniapp-ui.py 2>&1 | tee v42-1-ui-contract.log
-      - name: Test catalog and search page behavior
-        shell: bash
+          python scripts/check-miniapp-ui.py 2>&1 | tee "$DIAG_DIR/06-ui-contract.log"
+
+      - name: Mini Program catalog and search tests
+        id: mini_tests
+        if: steps.checkout.outcome == 'success' && steps.node.outcome == 'success'
+        continue-on-error: true
         run: |
           set -o pipefail
-          node --test scripts/test-miniapp-catalog.cjs 2>&1 | tee v42-1-miniapp-tests.log
-      - name: Upload mini-program diagnostics
+          node --test scripts/test-miniapp-catalog.cjs 2>&1 | tee "$DIAG_DIR/07-miniapp-tests.log"
+
+      - name: Write step outcome summary
+        id: summary
+        if: always()
+        run: |
+          {
+            echo "## V42-1 CI diagnostic summary"
+            echo
+            echo "| Stage | Outcome |"
+            echo "|---|---|"
+            echo "| Runner preflight | ${{ steps.init.outcome }} |"
+            echo "| Checkout | ${{ steps.checkout.outcome }} |"
+            echo "| Environment capture | ${{ steps.environment.outcome }} |"
+            echo "| Java setup | ${{ steps.java.outcome }} |"
+            echo "| Node setup | ${{ steps.node.outcome }} |"
+            echo "| Python setup | ${{ steps.python.outcome }} |"
+            echo "| Toolchains | ${{ steps.toolchains.outcome }} |"
+            echo "| Maven verify | ${{ steps.backend.outcome }} |"
+            echo "| JS syntax | ${{ steps.js.outcome }} |"
+            echo "| JSON validation | ${{ steps.json.outcome }} |"
+            echo "| UI contracts | ${{ steps.ui.outcome }} |"
+            echo "| Mini Program tests | ${{ steps.mini_tests.outcome }} |"
+            echo
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Run attempt: $GITHUB_RUN_ATTEMPT"
+            echo "Commit: $GITHUB_SHA"
+          } | tee "$DIAG_DIR/08-summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload all diagnostics and test reports
+        id: artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: v42-1-mini-program-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          name: v42-1-ci-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
           retention-days: 14
           path: |
-            v42-1-js-check.log
-            v42-1-json-check.log
-            v42-1-ui-contract.log
-            v42-1-miniapp-tests.log
+            ${{ runner.temp }}/v42-1-diagnostics/**
+            fahuo-backend/**/target/surefire-reports/**
+            fahuo-backend/**/target/failsafe-reports/**
+            fahuo-backend/**/target/*.dump
+            fahuo-backend/**/target/*.dumpstream
+
+      - name: Enforce final verification gate
+        if: always()
+        run: |
+          failed=0
+          for outcome in \
+            "${{ steps.checkout.outcome }}" \
+            "${{ steps.java.outcome }}" \
+            "${{ steps.node.outcome }}" \
+            "${{ steps.python.outcome }}" \
+            "${{ steps.toolchains.outcome }}" \
+            "${{ steps.backend.outcome }}" \
+            "${{ steps.js.outcome }}" \
+            "${{ steps.json.outcome }}" \
+            "${{ steps.ui.outcome }}" \
+            "${{ steps.mini_tests.outcome }}"; do
+            if [[ "$outcome" != "success" ]]; then
+              echo "Verification stage failed or was skipped: $outcome"
+              failed=1
+            fi
+          done
+          exit "$failed"
