@@ -177,9 +177,9 @@ public class AdminPurchaseService {
     }
     private void allowed(Order o,String type){if(!"APPROVED".equals(o.status())&&!("CLOSED".equals(o.status())&&"RETURN".equals(type)))bad("PURCHASE_STATE","采购单状态不允许收退货");}
     private void capacity(Item i,String type,long qty){long max="RECEIVE".equals(type)?i.quantity()-i.receivedQty():i.receivedQty()-i.returnedQty();if(qty>max)bad("PURCHASE_CAPACITY","超过未到货或可退数量");}
-    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR UPDATE",r->r.next()?r.getLong(1):null,m)==null)missing();}
+    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR SHARE",r->r.next()?r.getLong(1):null,m)==null)missing();}
     private void activeWarehouse(long m,long wh){if(!Objects.equals(warehouseStatus(m,wh),1))bad("PURCHASE_WAREHOUSE","仓库不存在或已停用");}
-    private Integer warehouseStatus(long m,long wh){var row=WarehouseStockLocks.warehouse(jdbc,m,wh);return row==null?null:row.status();}
+    private Integer warehouseStatus(long m,long wh){var row=WarehouseStockLocks.warehouseShared(jdbc,m,wh);return row==null?null:row.status();}
     private void lockOrder(long m,long id){if(jdbc.query("SELECT id FROM purchase_order WHERE merchant_id=? AND id=? FOR UPDATE",r->r.next()?r.getLong(1):null,m,id)==null)missing();}
     private Supplier requireSupplier(long m,long id){Supplier v=jdbc.query(SUP+" WHERE merchant_id=? AND id=?",r->r.next()?supplier(r):null,m,id);if(v==null)missing();return v;}
     private Order requireOrder(long m,long id){Order v=jdbc.query(ORD+" WHERE o.merchant_id=? AND o.id=?",r->r.next()?order(r):null,m,id);if(v==null)missing();return v;}
