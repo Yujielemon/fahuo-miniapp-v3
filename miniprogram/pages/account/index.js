@@ -87,9 +87,9 @@ Page({
   try{
    const result=payload(await bindConsumerWechatPhone(detail.code))
    if(token!==getAccessToken()||this._hidden)return
-   this.setData({profile:{...this.data.profile,phoneMasked:result.phoneMasked||'已绑定',phoneBound:true}})
+   const profile={...this.data.profile,phoneMasked:result.phoneMasked||'已绑定',phoneBound:true}
+   this.setData({profile})
    wx.showToast({title:'手机号已绑定',icon:'success'})
-   const profile=this.data.profile
    if(profile.avatarUrl&&profile.displayName!=='微信用户')this.dismissProfileSetup()
   }catch(err){
    if(token===getAccessToken())this.setData({error:err.message||'手机号绑定失败，请稍后重试'})
