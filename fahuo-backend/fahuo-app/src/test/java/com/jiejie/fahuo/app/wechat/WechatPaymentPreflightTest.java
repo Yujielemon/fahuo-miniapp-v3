@@ -57,8 +57,15 @@ class WechatPaymentPreflightTest {
         assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed());
         env.setProperty(p+"api-v3-key","b".repeat(32));
         if(Files.getFileStore(privateFile).supportsFileAttributeView("posix")){
+            Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r-----"));
+            assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "A private key readable by its group must be rejected");
             Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r--r--"));
-            assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed());
+            assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "A private key readable by other users must be rejected");
+            Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("r--------"));
+            assertTrue(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "Owner-read-only private key permissions must be accepted");
         }
     }
 }
