@@ -216,22 +216,30 @@ public class ConsumerOrderService {
             return loadOrder(principal,prior.id());
         }
 
-        lockCart(principal);
-        List<CartLine> lines = findSelectedCartLines(principal, true);
-        if (lines.isEmpty()) {
-            throw BusinessException.badRequest("ORDER_CART_EMPTY", "购物车中没有已选商品");
-        }
-        if (lines.size() > MAX_ORDER_LINES) {
-            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED", "一次订单最多购买50种商品规格");
-        }
-        if (lines.stream().anyMatch(line -> !line.sellable())) {
-            throw BusinessException.conflict("SKU_UNAVAILABLE", "所选商品中存在已下架或停用规格，请返回购物车检查");
-        }
+        // Discover SKU IDs without row locks first, so the warehouse parent rows remain
+        // ahead of cart/product/SKU locks in the business lock order.
+        List<CartLine> candidateLines=findSelectedCartLines(principal,false);
+        if(candidateLines.isEmpty())
+            throw BusinessException.badRequest("ORDER_CART_EMPTY","购物车中没有已选商品");
+        if(candidateLines.size()>MAX_ORDER_LINES)
+            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED","一次订单最多购买50种商品规格");
+        List<Long> candidateSkuIds=candidateLines.stream().map(CartLine::skuId).distinct().sorted().toList();
 
-        // Fence only warehouses which currently hold inventory for this cart's SKUs.
+        // Fence only warehouses which currently hold inventory for the discovered cart SKUs.
         // Parent rows use FOR SHARE; the exact inventory rows below remain FOR UPDATE.
-        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId(),
-                lines.stream().map(CartLine::skuId).toList());
+        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId(),candidateSkuIds);
+
+        lockCart(principal);
+        List<CartLine> lines=findSelectedCartLines(principal,true);
+        if(lines.isEmpty())
+            throw BusinessException.badRequest("ORDER_CART_EMPTY","购物车中没有已选商品");
+        if(lines.size()>MAX_ORDER_LINES)
+            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED","一次订单最多购买50种商品规格");
+        if(lines.stream().anyMatch(line->!line.sellable()))
+            throw BusinessException.conflict("SKU_UNAVAILABLE","所选商品中存在已下架或停用规格，请返回购物车检查");
+        List<Long> lockedSkuIds=lines.stream().map(CartLine::skuId).distinct().sorted().toList();
+        if(!candidateSkuIds.equals(lockedSkuIds))
+            throw BusinessException.conflict("ORDER_CART_CHANGED","购物车商品已变化，请重新确认后再提交");
 
         AddressView address = findAndLockAddress(principal, addressId);
         Map<String, QuoteLine> quoteByScope = quoteLines(principal, lines);
