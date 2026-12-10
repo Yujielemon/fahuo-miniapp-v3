@@ -26,6 +26,7 @@ on:
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
       - fix/v40-2a-final-cross-warehouse-concurrency
+      - fix/v43-payment-center-hardening
       - integration/v40-2a-final-assembly
   pull_request:
     branches:
@@ -108,36 +109,12 @@ jobs:
           import xml.etree.ElementTree as ET
 
           reports = [
-              (
-                  "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
-                  24,
-                  "Existing MySQL integration suite",
-              ),
-              (
-                  "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
-                  12,
-                  "V40-1B database concurrency/fault suite",
-              ),
-              (
-                  "TEST-com.jiejie.fahuo.app.integration.V40MigrationRecoveryTest.xml",
-                  2,
-                  "V40-1A migration recovery suite",
-              ),
-              (
-                  "TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml",
-                  9,
-                  "V40-2A-R4 + first-inbound + cross-SKU/cross-warehouse concurrency suite",
-              ),
-              (
-                  "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
-                  5,
-                  "V40-2A-FINAL Kuaidi100 waybill state-race suite",
-              ),
-              (
-                  "TEST-com.jiejie.fahuo.app.integration.V40ParentRowLockScopeTest.xml",
-                  6,
-                  "V40-2A parent row lock scope concurrency suite",
-              ),
+              ("TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml", 24, "Existing MySQL integration suite"),
+              ("TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml", 12, "V40-1B database concurrency/fault suite"),
+              ("TEST-com.jiejie.fahuo.app.integration.V40MigrationRecoveryTest.xml", 2, "V40-1A migration recovery suite"),
+              ("TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml", 9, "V40-2A-R4 + first-inbound + cross-SKU/cross-warehouse concurrency suite"),
+              ("TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml", 5, "V40-2A-FINAL Kuaidi100 waybill state-race suite"),
+              ("TEST-com.jiejie.fahuo.app.integration.V40ParentRowLockScopeTest.xml", 6, "V40-2A parent row lock scope concurrency suite"),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
@@ -150,14 +127,9 @@ jobs:
               failures = int(suite.attrib.get("failures", "0"))
               errors = int(suite.attrib.get("errors", "0"))
               if tests == 0 or skipped > 0 or failures > 0 or errors > 0:
-                  raise SystemExit(
-                      f"{label} not accepted: tests={tests}, skipped={skipped}, "
-                      f"failures={failures}, errors={errors}"
-                  )
-              if expected_tests is not None and tests != expected_tests:
-                  raise SystemExit(
-                      f"{label} expected {expected_tests} tests but executed {tests}"
-                  )
+                  raise SystemExit(f"{label} not accepted: tests={tests}, skipped={skipped}, failures={failures}, errors={errors}")
+              if tests != expected_tests:
+                  raise SystemExit(f"{label} expected {expected_tests} tests but executed {tests}")
               print(f"{label} passed: {tests} executed, 0 skipped.")
           PY
       - name: Require MySQL lock diagnostics self-test evidence
