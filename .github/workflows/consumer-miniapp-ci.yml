@@ -7,6 +7,7 @@ on:
       - feature/stage0-integration
       - feature/stage1-price-center
       - feature/consumer-profile-customer-no
+      - feature/v42-1-consumer-wechat-profile-consent
   pull_request:
     branches:
       - main
