@@ -10,10 +10,13 @@ import java.util.Comparator;
 import java.util.ArrayList;
 
 /**
- * Lock all parent warehouse rows before any stock row, using exact unique keys.
- * Lock order is independent of business allocation priority or transfer direction.
- * The shared merchant fence precedes business row locks; configuration writers
- * already take its exclusive lock. No external API call belongs inside this scope.
+ * Shared helpers for warehouse configuration and stock locking.
+ * Warehouse/transfer mutations lock their exact parent warehouse rows before stock rows.
+ * Checkout reads the stable active-warehouse set under the merchant shared fence,
+ * then locks the candidate SKU inventory rows in deterministic warehouse/SKU order;
+ * it must not X-lock every warehouse for each order.
+ * Configuration writers take the merchant fence exclusively. No external API call
+ * belongs inside this database lock scope.
  */
 final class WarehouseStockLocks {
     private WarehouseStockLocks() {}
