@@ -506,19 +506,22 @@ public class Kuaidi100LabelService {
                 bad("KUAIDI100_LOCAL_PRINT_NOT_READY","电子面单申请状态尚未确认成功");
             LocalPrintContext context=jdbc.query("""
                     SELECT l.provider,l.status,l.label_order_status,l.label_url,l.print_status,
-                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template,t.status
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template,t.status,l.cancel_status
                     FROM logistics_waybill l
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                     JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                     WHERE l.merchant_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
-                    r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8)):null,merchantId,waybillId);
+                    r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8),r.getString(9)):null,merchantId,waybillId);
             if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
             if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus()))
                 bad("KUAIDI100_LOCAL_PRINT_SCOPE","仅快递100有效运单允许确认本地打印");
             if(!"PACKED".equals(context.taskStatus()))
                 bad("KUAIDI100_LOCAL_PRINT_STATE","仅未发货的已打包任务允许确认本地打印");
+            if("PENDING".equals(context.cancelStatus())||"UNKNOWN".equals(context.cancelStatus())
+                    ||"SUCCESS".equals(context.cancelStatus()))
+                bad("KUAIDI100_LOCAL_PRINT_CANCEL_UNRESOLVED","电子面单取消正在处理或结果未知，禁止确认打印");
             if(!"SUCCESS".equals(context.labelOrderStatus())||!StringUtils.hasText(context.labelUrl()))
                 bad("KUAIDI100_LOCAL_PRINT_NOT_READY","电子面单链接尚未生成，请先刷新面单");
             if(!Set.of("IMAGE","HTML").contains(context.printType()))
@@ -558,6 +561,9 @@ public class Kuaidi100LabelService {
             if(!"PACKED".equals(context.taskStatus())||!"SUCCESS".equals(context.labelOrderStatus())
                     ||!"NON".equals(context.printType()))
                 bad("KUAIDI100_PROVIDER_PRINT_STATE","当前运单不处于网点打印待确认状态");
+            if("PENDING".equals(context.cancelStatus())||"UNKNOWN".equals(context.cancelStatus())
+                    ||"SUCCESS".equals(context.cancelStatus()))
+                bad("KUAIDI100_PROVIDER_PRINT_CANCEL_UNRESOLVED","电子面单取消正在处理或结果未知，禁止确认网点打印");
             if("SUCCESS".equals(context.printStatus()))return getWaybill(merchantId,waybillId);
             if(context.printStatus()!=null&&!Set.of("PENDING","FAILED").contains(context.printStatus()))
                 bad("KUAIDI100_PROVIDER_PRINT_UNKNOWN","当前打印状态未知，请先核对网点打印结果");
@@ -742,7 +748,7 @@ public class Kuaidi100LabelService {
             }
             Long waybillId=jdbc.query("""
                     SELECT id FROM logistics_waybill
-                    WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100'
+                    WHERE merchant_id=? AND kuaidi100_task_id=? AND provider='KUAIDI100' AND status='ACTIVE'
                     LIMIT 1 FOR UPDATE
                     """,r->r.next()?r.getLong(1):null,merchantId,taskId);
             if(waybillId==null) {
@@ -951,7 +957,7 @@ public class Kuaidi100LabelService {
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
             String taskStatus,String printStatus,String siid,String cancelStatus) {}
     private record LocalPrintContext(String provider,String waybillStatus,String labelOrderStatus,String labelUrl,
-            String printStatus,String printType,boolean supportsLabelTemplate,String taskStatus) {}
+            String printStatus,String printType,boolean supportsLabelTemplate,String taskStatus,String cancelStatus) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}
     private record ReconcileContext(long id,long taskId,long salesOrderId,String orderId,String orderNo,long warehouseId,String taskStatus,
             String carrierCode,long accountId,String status,String requestPayloadCiphertext,String labelUrl,
