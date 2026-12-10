@@ -2412,11 +2412,12 @@ class Stage0MysqlIntegrationTest {
         assertEquals(3,sheet.split("<row r=", -1).length-1);
 
         // V40-2A final race regression: pack, label order, label cancel and ship share the order-first lock.
+        var labelTm=new DataSourceTransactionManager(jdbc.getDataSource());
         var labelCipher=new com.jiejie.fahuo.app.logistics.Kuaidi100CredentialCipher(
                 Base64.getEncoder().encodeToString(new byte[32]));
         var labelLogs=new com.jiejie.fahuo.system.service.OperationLogService(jdbc);
         var labelAccounts=new com.jiejie.fahuo.app.service.Kuaidi100AccountService(
-                jdbc,restockTm,labelLogs,labelCipher,new ObjectMapper());
+                jdbc,labelTm,labelLogs,labelCipher,new ObjectMapper());
         var labelAccount=labelAccounts.saveAccount(merchantId,actor,
                 new com.jiejie.fahuo.app.service.Kuaidi100AccountService.AccountCommand(
                         null,warehouseId,"shunfeng","并发测试顺丰账号",true,
@@ -2463,7 +2464,7 @@ class Stage0MysqlIntegrationTest {
             }
         };
         var labelService=new com.jiejie.fahuo.app.service.Kuaidi100LabelService(
-                jdbc,restockTm,adminOrders,labelAccounts,labelClient,labelCipher,labelLogs,new ObjectMapper(),
+                jdbc,labelTm,adminOrders,labelAccounts,labelClient,labelCipher,labelLogs,new ObjectMapper(),
                 "payment-test","","");
 
         jdbc.update("INSERT INTO consumer_cart_item(merchant_id,cart_id,sku_id,quantity,is_selected) VALUES(?,?,?,1,1)",
