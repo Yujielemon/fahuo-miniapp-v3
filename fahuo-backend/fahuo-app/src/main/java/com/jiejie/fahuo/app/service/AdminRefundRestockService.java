@@ -112,6 +112,16 @@ public class AdminRefundRestockService {
             for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
         }
         if(refunded.compareTo(o.payable())!=0)bad("RESTOCK_REFUND","须已核实全额退款成功");
+        // A provider order may already exist remotely while its response is still
+        // pending/unknown locally. Do not cancel the shipping task or restore stock
+        // until that external side effect has been reconciled.
+        Integer unresolvedLabels=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_label_order l
+                JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                WHERE l.merchant_id=? AND t.order_id=? AND l.status IN ('PENDING','UNKNOWN')
+                """,Integer.class,m,o.id());
+        if(unresolvedLabels!=null&&unresolvedLabels>0)
+            bad("RESTOCK_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，须先核对外部运单后再审批库存恢复");
         var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,n)->new Task(r.getLong(1),r.getString(2)),m,o.id());
         if(shipped&&tasks.size()!=1)bad("RESTOCK_SHIPPING","发货记录不完整");
         for(Task t:tasks){
