@@ -252,6 +252,14 @@ public class Kuaidi100LabelService {
 
     private LabelView persistSuccess(long merchantId,long actor,PreparedAttempt prepared,
             Kuaidi100ElectronicWaybillClient.LabelOrderResponse response) {
+        Map<String,Object> providerEvidence=new LinkedHashMap<>();
+        providerEvidence.put("trackingNo",response.trackingNo());
+        providerEvidence.put("taskId",response.taskId());
+        providerEvidence.put("carrierOrderNo",response.carrierOrderNo());
+        providerEvidence.put("labelUrl",response.labelUrl());
+        providerEvidence.put("providerCode",response.providerCode());
+        providerEvidence.put("providerMessage",response.providerMessage());
+        String responseJson=writeJson(providerEvidence);
         try {
             LabelView persisted=tx.execute(status -> {
                 // The provider call ran outside the database transaction. Re-enter the
@@ -274,10 +282,13 @@ public class Kuaidi100LabelService {
                         ||!"PENDING".equals(labelState)
                         ||!"PAID".equals(order.paymentStatus())||!"UNFULFILLED".equals(order.fulfillmentStatus())) {
                     jdbc.update("""
-                            UPDATE logistics_label_order SET status='UNKNOWN',provider_code='LOCAL_STATE_CHANGED',
-                            provider_message='快递100已返回申请结果，但订单或发货任务状态已变化；需人工核对并取消外部运单'
+                            UPDATE logistics_label_order SET status='UNKNOWN',tracking_no=?,kuaidi100_task_id=?,
+                            kd_com_order_num=?,label_url=?,provider_code='LOCAL_STATE_CHANGED',
+                            provider_message='快递100已返回申请结果，但订单或发货任务状态已变化；需人工核对并取消外部运单',
+                            response_snapshot=CAST(? AS JSON)
                             WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
-                            """,merchantId,prepared.labelOrderId());
+                            """,response.trackingNo(),response.taskId(),response.carrierOrderNo(),response.labelUrl(),
+                            responseJson,merchantId,prepared.labelOrderId());
                     return null;
                 }
                 try {
@@ -285,10 +296,13 @@ public class Kuaidi100LabelService {
                 } catch(BusinessException blocked) {
                     // A refund/aftersale/payment guard changed while the provider request was in flight.
                     jdbc.update("""
-                            UPDATE logistics_label_order SET status='UNKNOWN',provider_code='LOCAL_STATE_CHANGED',
-                            provider_message='快递100已返回申请结果，但本地履约条件已变化；须人工核对外部运单'
+                            UPDATE logistics_label_order SET status='UNKNOWN',tracking_no=?,kuaidi100_task_id=?,
+                            kd_com_order_num=?,label_url=?,provider_code='LOCAL_STATE_CHANGED',
+                            provider_message='快递100已返回申请结果，但本地履约条件已变化；须人工核对外部运单',
+                            response_snapshot=CAST(? AS JSON)
                             WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
-                            """,merchantId,prepared.labelOrderId());
+                            """,response.trackingNo(),response.taskId(),response.carrierOrderNo(),response.labelUrl(),
+                            responseJson,merchantId,prepared.labelOrderId());
                     return null;
                 }
                 if(existing!=null) {
@@ -306,11 +320,6 @@ public class Kuaidi100LabelService {
                         response.taskId(),response.carrierOrderNo(),prepared.policy().carrierCode(),response.trackingNo(),
                         actor,response.labelUrl(),Set.of("IMAGE","HTML","CLOUD").contains(prepared.policy().printType())?"PENDING":null);
                 long waybillId=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
-                String responseJson=writeJson(Map.of("trackingNo",response.trackingNo(),
-                        "taskId",response.taskId()==null?"":response.taskId(),
-                        "carrierOrderNo",response.carrierOrderNo()==null?"":response.carrierOrderNo(),
-                        "labelUrl",response.labelUrl()==null?"":response.labelUrl(),
-                        "providerCode",response.providerCode()));
                 int labelUpdated=jdbc.update("""
                         UPDATE logistics_label_order SET status='SUCCESS',tracking_no=?,kuaidi100_task_id=?,
                         kd_com_order_num=?,label_url=?,provider_code=?,provider_message=?,response_snapshot=CAST(? AS JSON)
