@@ -58,6 +58,12 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
+      - name: Set up Maven 3.9.9
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.9.9
+      - name: Verify Maven installation
+        run: mvn -version
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
