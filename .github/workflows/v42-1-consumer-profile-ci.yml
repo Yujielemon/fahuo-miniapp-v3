@@ -10,6 +10,7 @@ on:
       - "miniprogram/**"
       - "fahuo-backend/**"
       - "scripts/**"
+      - "docs/**"
       - ".github/workflows/v42-1-consumer-profile-ci.yml"
   pull_request:
     branches:
