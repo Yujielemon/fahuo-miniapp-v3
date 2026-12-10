@@ -324,7 +324,7 @@ public class AdminLogisticsService {
                     JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
                     JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
                     WHERE w.merchant_id=? AND w.carrier_code IN (?,?) AND w.tracking_no=?
-                      AND w.status='ACTIVE' AND p.status='SHIPPED'
+                      AND w.status='ACTIVE' AND p.status IN ('SHIPPED','SIGNED')
                     LIMIT 1
                     """,r->r.next()?new PackageTrackLocator(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getLong(5)):null,
                     merchantId,payload.carrierCode(),canonical,payload.trackingNo());
