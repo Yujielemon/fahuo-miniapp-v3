@@ -58,6 +58,12 @@ const waybillVisible=ref(false),waybillBusy=ref(false),activeParcel=ref<PackageR
 const carriers=ref<Carrier[]>([]),waybills=ref<Waybill[]>([]),labelAttempts=ref<LabelAttempt[]>([])
 const selectedCarrier=ref(''),labelWeight=ref<number|undefined>(undefined),labelCargo=ref('服装'),labelRemark=ref('')
 const labelRequestKey=ref('')
+type ResolutionIssue='CANCEL'|'PRINT'
+const resolutionVisible=ref(false),resolutionBusy=ref(false)
+const resolutionIssue=ref<ResolutionIssue>('CANCEL')
+const resolutionDecision=ref('CONFIRMED_CANCELLED')
+const resolutionWaybill=ref<Waybill|null>(null)
+const resolutionEvidence=ref(''),resolutionNote=ref('')
 let requestSeq=0,detailSeq=0
 
 const statusLabels:Record<string,string>={
@@ -273,6 +279,36 @@ async function cancelPackageWaybill(row:Waybill){
     ElMessage.error(getErrorMessage(e))
   }
   finally{waybillBusy.value=false}
+}
+function openWaybillResolution(row:Waybill,issue:ResolutionIssue){
+  resolutionWaybill.value=row
+  resolutionIssue.value=issue
+  resolutionDecision.value=issue==='CANCEL'?'CONFIRMED_CANCELLED':'CONFIRMED_PRINTED'
+  resolutionEvidence.value=''
+  resolutionNote.value=''
+  resolutionVisible.value=true
+}
+async function submitWaybillResolution(){
+  const task=detail.value?.task,parcel=activeParcel.value,row=resolutionWaybill.value
+  if(!task||!parcel||!row||resolutionBusy.value)return
+  if(resolutionEvidence.value.trim().length<6||resolutionNote.value.trim().length<8){
+    ElMessage.warning('请填写至少6位外部凭证编号和8字核实说明')
+    return
+  }
+  resolutionBusy.value=true
+  try{
+    const endpoint=resolutionIssue.value==='CANCEL'?'cancel/reconcile':'print/reconcile'
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/'+endpoint,
+      {decision:resolutionDecision.value,evidenceReference:resolutionEvidence.value.trim(),note:resolutionNote.value.trim()}
+    )
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('人工核对结果已记录')
+    resolutionVisible.value=false
+    resolutionWaybill.value=null
+    await refreshWaybillData()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{resolutionBusy.value=false}
 }
 async function confirmPackagePrint(row:Waybill,provider:boolean){
   const task=detail.value?.task,parcel=activeParcel.value
@@ -520,11 +556,13 @@ onMounted(async()=>{
           </el-table-column>
           <el-table-column label="操作" min-width="310">
             <template #default="{row}">
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['IMAGE','HTML'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType==='NON'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['IMAGE','HTML'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus!=='SUCCESS'&&row.printStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType==='NON'&&row.printStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&!['PENDING','UNKNOWN'].includes(row.printStatus??'')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&(row.printStatus==='UNKNOWN'||(['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus==='PENDING'))&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="warning" @click="openWaybillResolution(row,'PRINT')">核对打印结果</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus==='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="warning" @click="openWaybillResolution(row,'CANCEL')">核对取消结果</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&row.printStatus!=='UNKNOWN'&&!(['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus==='PENDING')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='SHIPPED'&&row.subscriptionStatus==='DEAD'&&row.syncStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
             </template>
           </el-table-column>
@@ -532,6 +570,34 @@ onMounted(async()=>{
         <el-alert title="申请结果未知时必须核对原请求；面单未打印确认成功前不能确认发货。一个包裹只允许有一个有效运单。" type="info" :closable="false" style="margin-top:12px"/>
       </template>
       <template #footer><el-button @click="waybillVisible=false">关闭</el-button></template>
+    </el-dialog>
+
+    <el-dialog v-model="resolutionVisible" :title="resolutionIssue==='CANCEL'?'人工核对面单取消结果':'人工核对面单打印结果'" width="min(560px,94vw)" append-to-body>
+      <el-alert title="必须先在快递100后台或实际打印设备核实结果，再录入外部凭证。系统会记录操作人、核对结论和说明；不得凭猜测解除未知状态。" type="warning" :closable="false"/>
+      <el-form label-width="105px" style="margin-top:16px">
+        <el-form-item label="核对结论">
+          <el-select v-model="resolutionDecision" style="width:100%">
+            <template v-if="resolutionIssue==='CANCEL'">
+              <el-option label="快递100确认已取消" value="CONFIRMED_CANCELLED"/>
+              <el-option label="快递100确认仍有效" value="CONFIRMED_ACTIVE"/>
+            </template>
+            <template v-else>
+              <el-option label="确认已经打印成功" value="CONFIRMED_PRINTED"/>
+              <el-option label="确认尚未打印成功" value="CONFIRMED_NOT_PRINTED"/>
+            </template>
+          </el-select>
+        </el-form-item>
+        <el-form-item label="外部凭证编号">
+          <el-input v-model="resolutionEvidence" maxlength="128" placeholder="填写快递100后台记录编号或工单号"/>
+        </el-form-item>
+        <el-form-item label="核实说明">
+          <el-input v-model="resolutionNote" type="textarea" :rows="3" maxlength="255" show-word-limit placeholder="说明核对来源、结果和操作依据，至少8个字"/>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="resolutionVisible=false">取消</el-button>
+        <el-button type="primary" :loading="resolutionBusy" :disabled="resolutionEvidence.trim().length<6||resolutionNote.trim().length<8" @click="submitWaybillResolution">提交核对结果</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="packageEditorVisible" :title="editingPackageId===null?'新增包裹草稿':'编辑包裹草稿'" width="min(850px,94vw)" append-to-body>
