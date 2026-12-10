@@ -2,12 +2,14 @@ package com.jiejie.fahuo.app.logistics;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import com.jiejie.fahuo.app.service.Kuaidi100SmsService;
 import com.jiejie.fahuo.system.service.OperationLogService;
 import com.jiejie.fahuo.common.exception.BusinessException;
 
@@ -22,13 +24,36 @@ public class Kuaidi100SubscriptionOutboxWorker {
     private final boolean workerEnabled;
     private final int stuckProcessingMinutes;
     private final OperationLogService logs;
+    private final Kuaidi100SmsService smsService;
+
+    public Kuaidi100SubscriptionOutboxWorker(JdbcTemplate jdbc,PlatformTransactionManager manager,
+            Kuaidi100LogisticsGateway gateway,OperationLogService logs,
+            @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled) {
+        this(jdbc,manager,gateway,logs,workerEnabled,10,null);
+    }
 
     public Kuaidi100SubscriptionOutboxWorker(JdbcTemplate jdbc,PlatformTransactionManager manager,
             Kuaidi100LogisticsGateway gateway,OperationLogService logs,
             @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled,
             @Value("${fahuo.logistics.kuaidi100.outbox-stuck-processing-minutes:10}") int stuckProcessingMinutes) {
+        this(jdbc,manager,gateway,logs,workerEnabled,stuckProcessingMinutes,null);
+    }
+
+    public Kuaidi100SubscriptionOutboxWorker(JdbcTemplate jdbc,PlatformTransactionManager manager,
+            Kuaidi100LogisticsGateway gateway,OperationLogService logs,
+            @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled,
+            Kuaidi100SmsService smsService) {
+        this(jdbc,manager,gateway,logs,workerEnabled,10,smsService);
+    }
+
+    @Autowired
+    public Kuaidi100SubscriptionOutboxWorker(JdbcTemplate jdbc,PlatformTransactionManager manager,
+            Kuaidi100LogisticsGateway gateway,OperationLogService logs,
+            @Value("${fahuo.logistics.kuaidi100.outbox-worker-enabled:true}") boolean workerEnabled,
+            @Value("${fahuo.logistics.kuaidi100.outbox-stuck-processing-minutes:10}") int stuckProcessingMinutes,
+            Kuaidi100SmsService smsService) {
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.gateway=gateway;this.logs=logs;this.workerEnabled=workerEnabled;
-        this.stuckProcessingMinutes=Math.max(1,stuckProcessingMinutes);
+        this.stuckProcessingMinutes=Math.max(1,stuckProcessingMinutes);this.smsService=smsService;
     }
 
     public JobView retry(long merchantId,long actor,long waybillId) {
@@ -80,7 +105,10 @@ public class Kuaidi100SubscriptionOutboxWorker {
 
     @Scheduled(fixedDelayString="${fahuo.logistics.kuaidi100.outbox-worker-ms:5000}")
     public void processDueJobs() {
-        if(!workerEnabled||gateway==null||!gateway.subscriptionEnabled())return;
+        if(!workerEnabled)return;
+        boolean canSubscribe=gateway!=null&&gateway.subscriptionEnabled();
+        boolean canSms=smsService!=null&&smsService.enabled();
+        if(!canSubscribe&&!canSms)return;
         List<Job> jobs=tx.execute(status -> {
             // V47 crash recovery: a worker that dies between claiming a job
             // (PROCESSING) and finishing it leaves the row stuck forever, because
@@ -99,22 +127,37 @@ public class Kuaidi100SubscriptionOutboxWorker {
                     """,stuckProcessingMinutes);
             if(reclaimed>0)log.warn("Reclaimed {} stuck Kuaidi100 subscription jobs to RETRY",reclaimed);
             List<Job> due=jdbc.query("""
-                    SELECT id,merchant_id,waybill_id,attempt_count,max_attempts
+                    SELECT id,merchant_id,waybill_id,job_type,attempt_count,max_attempts
                     FROM logistics_provider_job
                     WHERE status IN ('PENDING','RETRY') AND next_attempt_at<=NOW(3)
                     ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED
-                    """,(r,n)->new Job(r.getLong(1),r.getLong(2),r.getLong(3),r.getInt(4)+1,r.getInt(5)));
-            for(Job job:due)jdbc.update("""
+                    """,(r,n)->new Job(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getInt(5)+1,r.getInt(6)));
+            // Only claim jobs this worker can actually process right now; a
+            // TRACK_SUBSCRIBE job waits when the subscription is disabled,
+            // and an SMS job waits when SMS is disabled.
+            List<Job> claimable=due.stream().filter(job ->
+                    ("TRACK_SUBSCRIBE".equals(job.jobType())&&canSubscribe)
+                    || (("SMS_SHIPPED".equals(job.jobType())||"SMS_SIGNED".equals(job.jobType()))&&canSms))
+                    .toList();
+            for(Job job:claimable)jdbc.update("""
                     UPDATE logistics_provider_job SET status='PROCESSING',attempt_count=?,updated_at=NOW(3)
                     WHERE id=? AND status IN ('PENDING','RETRY')
                     """,job.attempt(),job.id());
-            return due;
+            return claimable;
         });
         if(jobs==null||jobs.isEmpty())return;
         for(Job job:jobs)process(job);
     }
 
     private void process(Job job) {
+        if("SMS_SHIPPED".equals(job.jobType())||"SMS_SIGNED".equals(job.jobType())) {
+            processSms(job);
+            return;
+        }
+        if(!"TRACK_SUBSCRIBE".equals(job.jobType())) {
+            finish(job.id(),"DEAD","未知任务类型："+job.jobType());
+            return;
+        }
         try {
             Subscription subscription=jdbc.query("""
                     SELECT l.carrier_code,l.tracking_no,o.recipient_phone_snapshot
@@ -151,6 +194,40 @@ public class Kuaidi100SubscriptionOutboxWorker {
         }
     }
 
+    /**
+     * V49: sends an SMS outbox job. A definitive configuration/provider
+     * rejection is permanent (DEAD); network failures retry with the same
+     * backoff as subscription jobs.
+     */
+    private void processSms(Job job) {
+        try {
+            if(smsService==null) {
+                finish(job.id(),"DEAD","短信服务未配置");
+                return;
+            }
+            smsService.sendSmsJob(job.merchantId(),job.waybillId(),job.jobType());
+            finish(job.id(),"SUCCEEDED",null);
+        } catch(IllegalArgumentException ex) {
+            String message=sanitize(ex.getMessage());
+            finish(job.id(),"DEAD",message);
+            log.error("Kuaidi100 SMS job {} has a permanent input/configuration error",job.id(),ex);
+        } catch(RuntimeException ex) {
+            String message=sanitize(ex.getMessage());
+            if(job.attempt()>=job.maxAttempts()) {
+                finish(job.id(),"DEAD",message);
+                log.error("Kuaidi100 SMS job {} exhausted retries",job.id(),ex);
+            } else {
+                long delaySeconds=Math.min(3600L,15L << Math.min(8,Math.max(0,job.attempt()-1)));
+                tx.executeWithoutResult(status -> jdbc.update("""
+                        UPDATE logistics_provider_job SET status='RETRY',last_error=?,
+                        next_attempt_at=DATE_ADD(NOW(3),INTERVAL ? SECOND),updated_at=NOW(3)
+                        WHERE id=? AND status='PROCESSING'
+                        """,message,delaySeconds,job.id()));
+                log.warn("Kuaidi100 SMS job {} will retry in {} seconds",job.id(),delaySeconds);
+            }
+        }
+    }
+
     private void finish(long id,String state,String error) {
         tx.executeWithoutResult(status -> jdbc.update("""
                 UPDATE logistics_provider_job SET status=?,last_error=?,updated_at=NOW(3)
@@ -164,7 +241,7 @@ public class Kuaidi100SubscriptionOutboxWorker {
         return safe.length()>200?safe.substring(0,200):safe;
     }
 
-    private record Job(long id,long merchantId,long waybillId,int attempt,int maxAttempts) {}
+    private record Job(long id,long merchantId,long waybillId,String jobType,int attempt,int maxAttempts) {}
     private record Subscription(String carrierCode,String trackingNo,String recipientPhone) {}
     private record WaybillState(String provider,String waybillStatus,String taskStatus) {}
     public record JobView(long id,String status,int attemptCount,int maxAttempts) {}

@@ -16,9 +16,21 @@ interface BatchResult {orderNo:string;success:boolean;code:string}
 interface Address {recipientName:string;phone:string;province:string;city:string;district:string;detailAddress:string}
 interface LabelView {id:number;orderNo:string;carrierCode:string;trackingNo:string;labelUrl:string|null;labelOrderStatus:string;printStatus:string|null;printType:string|null}
 interface LabelOrderSummary {id:number;carrierCode:string;status:string;trackingNo:string|null;labelUrl:string|null;providerCode:string|null;providerMessage:string|null;printType:string|null;printStatus:string|null;createdAt:string;supportsLabelTemplate:boolean;waybillId:number|null}
+interface CarrierCandidate {carrierCode:string;kuaidi100Code:string;carrierName:string|null}
+interface EtaView {arrivalTime:string|null;deliveryExpendTimeDays:string|null;totalTimeHours:string|null;remainTimeHours:string|null;fromName:string|null;toName:string|null;mode:string;predictedRoute:unknown}
+interface MapNode {time:number;description:string;location:string|null;lng:number|null;lat:number|null}
+interface MapTrackView {trailUrl:string|null;nodes:MapNode[];fromCache:boolean;queriedAt:string|null}
+interface AttachmentFile {fileType:string|null;fileName:string|null;fileUrl:string}
+interface InterceptView {id:number;waybillId:number;orderNo:string;carrierCode:string;trackingNo:string;interceptType:string;status:string;providerCode:string|null;providerMessage:string|null;interceptResult:number|null;interceptResultDesc:string|null;returnTrackingNo:string|null;createdAt:string;updatedAt:string}
+interface QuoteRow {carrierCode:string;carrierName:string|null;reachable:boolean|null;reachableReason:string|null;price:number|null;expType:string|null;priceNote:string|null}
+interface PrintJobView {id:number;waybillId:number;orderNo:string;printType:string;templateId:string;providerTaskId:string|null;labelUrl:string|null;status:string;providerCode:string|null;providerMessage:string|null;createdAt:string}
+interface WaybillRow {id:number;taskId:number;orderNo:string;provider:string;providerOrderNo:string;carrierCode:string;trackingNo:string;status:string}
 const rows=ref<Row[]>([]),total=ref(0),page=ref(1),state=ref('WAITING'),no=ref(''),warehouseId=ref<number>(),loading=ref(false),busy=ref(false)
 const carriers=ref<Record<string,string>>({}),selected=ref<Row[]>([]),visible=ref(false),detail=ref<Detail|null>(null),checks=ref<Record<number,number>>({}),carrier=ref(''),tracking=ref(''),address=ref<Address|null>(null)
 const batchVisible=ref(false),batchRows=ref<BatchItem[]>([]),batchResults=ref<BatchResult[]>([]),labelUrl=ref<string|null>(null),labelAttempts=ref<LabelOrderSummary[]>([])
+const detectNote=ref(''),etaInfo=ref<EtaView|null>(null),mapTrackInfo=ref<MapTrackView|null>(null),attachmentFiles=ref<AttachmentFile[]>([]),interceptList=ref<InterceptView[]>([]),quoteRows=ref<QuoteRow[]>([]),printJobList=ref<PrintJobView[]>([]),logisticsWaybillId=ref<number|null>(null)
+const interceptType=ref('RETURN_SEND_STATION'),interceptReason=ref(''),newRecName=ref(''),newRecMobile=ref(''),newRecAddr=ref('')
+const waybillId=computed(()=>latestSuccessfulLabel.value?.waybillId||logisticsWaybillId.value||null)
 const latestSuccessfulLabel=computed(()=>labelAttempts.value.find(x=>x.status==='SUCCESS')||null)
 const labelOrderUnresolved=computed(()=>labelAttempts.value.some(x=>['PENDING','UNKNOWN'].includes(x.status)))
 const labelPrintReady=computed(()=>{
@@ -50,7 +62,8 @@ async function loadLabelAttempts(orderNo:string){
 }
 async function open(orderNo:string){
   const n=++detailSeq;visible.value=true;detail.value=null;address.value=null;checks.value={};carrier.value='';tracking.value='';labelUrl.value=null;labelAttempts.value=[]
-  try{const {data}=await http.get<ApiResponse<Detail>>(base+'/tasks/'+encodeURIComponent(orderNo));if(data.code!=='SUCCESS')throw new Error(data.message);if(n===detailSeq){detail.value=data.data;carrier.value=data.data.order.carrierCode||'';tracking.value=data.data.order.trackingNo||'';await loadLabelAttempts(orderNo)}}
+  detectNote.value='';etaInfo.value=null;mapTrackInfo.value=null;attachmentFiles.value=[];interceptList.value=[];quoteRows.value=[];printJobList.value=[];logisticsWaybillId.value=null
+  try{const {data}=await http.get<ApiResponse<Detail>>(base+'/tasks/'+encodeURIComponent(orderNo));if(data.code!=='SUCCESS')throw new Error(data.message);if(n===detailSeq){detail.value=data.data;carrier.value=data.data.order.carrierCode||'';tracking.value=data.data.order.trackingNo||'';await loadLabelAttempts(orderNo);await loadLogisticsWaybill(orderNo);await loadIntercepts();await loadPrintJobs()}}
   catch(e){if(n===detailSeq)ElMessage.error(getErrorMessage(e))}
 }
 async function reveal(){
@@ -177,6 +190,79 @@ async function batchShip(){
   }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
 }
+async function loadLogisticsWaybill(orderNo:string){
+  logisticsWaybillId.value=null
+  try{
+    const {data}=await http.get<ApiResponse<{items:WaybillRow[]}>>('/v1/admin/logistics/waybills',{params:{orderNo,page:1,pageSize:1}})
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    logisticsWaybillId.value=data.data.items[0]?.id||null
+  }catch(e){/* waybill id is best-effort; label attempts already cover KUAIDI100 waybills */}
+}
+async function detectCarrier(){
+  if(carrier.value||!tracking.value||tracking.value.trim().length<5||detail.value?.order.taskStatus==='SHIPPED')return
+  detectNote.value=''
+  try{
+    const {data}=await http.get<ApiResponse<CarrierCandidate[]>>('/v1/admin/logistics/kuaidi100/detect',{params:{trackingNo:tracking.value.trim()}})
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    const first=data.data?.[0]
+    if(first){carrier.value=first.carrierCode;detectNote.value=`由快递100猜测：${first.carrierName||first.kuaidi100Code}，请核对后确认`}
+  }catch(e){ElMessage.warning('单号识别失败：'+getErrorMessage(e))}
+}
+const kuaidi100Base='/v1/admin/logistics/kuaidi100'
+async function loadEta(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{const {data}=await http.get<ApiResponse<EtaView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/eta');if(data.code!=='SUCCESS')throw new Error(data.message);etaInfo.value=data.data}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function loadMapTrack(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{const {data}=await http.get<ApiResponse<MapTrackView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/map-track');if(data.code!=='SUCCESS')throw new Error(data.message);mapTrackInfo.value=data.data}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function loadAttachments(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{const {data}=await http.get<ApiResponse<AttachmentFile[]>>(kuaidi100Base+'/waybills/'+waybillId.value+'/attachments');if(data.code!=='SUCCESS')throw new Error(data.message);attachmentFiles.value=data.data||[];if(!attachmentFiles.value.length)ElMessage.info('暂无回单附件')}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function loadIntercepts(){
+  if(!waybillId.value)return
+  try{const {data}=await http.get<ApiResponse<InterceptView[]>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercepts');if(data.code!=='SUCCESS')throw new Error(data.message);interceptList.value=data.data||[]}
+  catch(e){ElMessage.error(getErrorMessage(e))}
+}
+async function submitIntercept(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{
+    const payload:{interceptType:string;reason:string|null;newRecipientName:string|null;newRecipientMobile:string|null;newRecipientAddress:string|null;newRecipientCompany:string|null}={interceptType:interceptType.value,reason:interceptReason.value||null,newRecipientName:null,newRecipientMobile:null,newRecipientAddress:null,newRecipientCompany:null}
+    if(interceptType.value==='MODIFY_ADDR'){payload.newRecipientName=newRecName.value;payload.newRecipientMobile=newRecMobile.value;payload.newRecipientAddress=newRecAddr.value}
+    const {data}=await http.post<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercept',payload);if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('拦截申请已受理，最终结果以快递公司回调为准');await loadIntercepts()
+  }catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function refreshInterceptStatus(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{const {data}=await http.get<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercept-status');if(data.code!=='SUCCESS')throw new Error(data.message);await loadIntercepts();ElMessage.success('拦截状态：'+data.data.status)}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function cancelIntercept(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{const {data}=await http.post<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercept-cancel',{note:interceptReason.value||'取消拦截'});if(data.code!=='SUCCESS')throw new Error(data.message);ElMessage.success('拦截已取消');await loadIntercepts()}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function printPackingList(){
+  if(!waybillId.value||busy.value)return;busy.value=true
+  try{const {data}=await http.post<ApiResponse<PrintJobView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/print-packing-list');if(data.code!=='SUCCESS')throw new Error(data.message);ElMessage.success('发货单已提交打印');await loadPrintJobs()}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
+async function loadPrintJobs(){
+  if(!waybillId.value)return
+  try{const {data}=await http.get<ApiResponse<PrintJobView[]>>(kuaidi100Base+'/waybills/'+waybillId.value+'/print-jobs');if(data.code!=='SUCCESS')throw new Error(data.message);printJobList.value=data.data||[]}
+  catch(e){/* print jobs are best-effort */}
+}
+async function loadQuote(){
+  const orderNo=detail.value?.order.orderNo;if(!orderNo||busy.value)return;busy.value=true
+  try{const {data}=await http.post<ApiResponse<QuoteRow[]>>(kuaidi100Base+'/quote',{orderNo});if(data.code!=='SUCCESS')throw new Error(data.message);quoteRows.value=data.data||[]}
+  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+}
 onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,string>>>(base+'/carriers');if(data.code!=='SUCCESS')throw new Error(data.message);carriers.value=data.data}catch(e){ElMessage.error(getErrorMessage(e))}await load()})
 </script>
 <template>
@@ -204,7 +290,27 @@ onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,st
         <el-button v-if="(!detail.order.taskStatus||detail.order.taskStatus==='CANCELLED')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary"  :disabled="!!detail.fulfillmentBlockReason" @click="action('create')">生成拣货任务</el-button>
         <el-button v-if="detail.order.taskStatus==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" type="primary"  :disabled="!!detail.fulfillmentBlockReason" @click="action('pack')">确认核对并打包</el-button>
         <el-button v-if="['PICKING','PACKED'].includes(detail.order.taskStatus||'')&&auth.hasPermission('SHIPPING_PREPARE')" :loading="busy" @click="action('cancel')">取消任务</el-button>
-        <template v-if="detail.order.taskStatus==='PACKED'||detail.order.taskStatus==='SHIPPED'"><h3>物流信息</h3><div v-for="attempt in labelAttempts" :key="attempt.id" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0"><el-tag :type="attempt.status==='SUCCESS'?'success':attempt.status==='FAILED'?'danger':'warning'">{{attempt.carrierCode}} / {{attempt.status}}</el-tag><el-tag v-if="attempt.printStatus" type="info">打印：{{attempt.printStatus}}</el-tag><span v-if="attempt.providerMessage" style="color:#909399;font-size:12px">{{attempt.providerMessage}}</span><el-link v-if="attempt.labelUrl" :href="attempt.labelUrl" target="_blank" rel="noopener" type="primary">打开面单</el-link><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')&&attempt.status==='SUCCESS'&&attempt.waybillId&&attempt.printType==='NON'&&!attempt.supportsLabelTemplate&&attempt.printStatus!=='SUCCESS'" link type="warning" :loading="busy" @click="confirmProviderPrint(attempt)">确认网点打印已处理</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')&&attempt.status==='SUCCESS'&&attempt.waybillId&&['IMAGE','HTML'].includes(attempt.printType||'')&&attempt.labelUrl&&attempt.printStatus!=='SUCCESS'" link type="success" :loading="busy" @click="confirmLocalPrint(attempt)">确认本地打印完成</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')&&attempt.status==='SUCCESS'&&attempt.waybillId&&['IMAGE','CLOUD','ORDERFIRST'].includes(attempt.printType||'')&&!['PENDING','UNKNOWN'].includes(attempt.printStatus||'')" link type="primary" :loading="busy" @click="reprintLabel(attempt)">快递100复打</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&(attempt.status==='PENDING'||attempt.status==='UNKNOWN'||(attempt.status==='SUCCESS'&&!attempt.labelUrl))" link type="primary" :loading="busy" @click="reconcileLabel(attempt)">核对/刷新面单</el-button></div><el-form inline><el-form-item label="物流公司"><el-select v-model="carrier" :disabled="detail.order.taskStatus==='SHIPPED'" clearable placeholder="留空按仓库优先级自动选择" style="width:220px"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></el-form-item><el-form-item label="物流单号"><el-input v-model="tracking" maxlength="64" :disabled="detail.order.taskStatus==='SHIPPED'"/></el-form-item></el-form><div v-if="labelUrl" style="margin:8px 0"><el-link type="primary" :href="labelUrl" target="_blank" rel="noopener">打开快递100电子面单</el-link><span style="margin-left:8px;color:#909399">请核对收寄件信息和纸质面单</span></div><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&!tracking" type="success" :loading="busy" @click="createKuaidi100Label">申请快递100电子面单</el-button><el-alert v-if="labelOrderUnresolved" type="warning" :closable="false" title="快递100电子面单申请仍在处理中或结果未知，请先核对/刷新申请结果；不得直接改用其他运单发货，避免重复下单。"/><el-alert v-else-if="!labelPrintReady" type="warning" :closable="false" title="电子面单尚未打印确认：IMAGE/HTML请打开面单完成本地打印后确认；CLOUD等待打印回调；ORDERFIRST先提交复打并等待回调；网点打印型快递请确认网点已处理纸质面单。"/><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('SHIPPING_CONFIRM')" type="primary" :loading="busy" :disabled="!!detail.fulfillmentBlockReason||!carrier||!tracking||!labelPrintReady" @click="action('ship')">确认发货</el-button><el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" :loading="busy" @click="syncTrack">同步物流轨迹</el-button></template>
+        <template v-if="detail.order.taskStatus==='PACKED'||detail.order.taskStatus==='SHIPPED'"><h3>物流信息</h3><div v-for="attempt in labelAttempts" :key="attempt.id" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0"><el-tag :type="attempt.status==='SUCCESS'?'success':attempt.status==='FAILED'?'danger':'warning'">{{attempt.carrierCode}} / {{attempt.status}}</el-tag><el-tag v-if="attempt.printStatus" type="info">打印：{{attempt.printStatus}}</el-tag><span v-if="attempt.providerMessage" style="color:#909399;font-size:12px">{{attempt.providerMessage}}</span><el-link v-if="attempt.labelUrl" :href="attempt.labelUrl" target="_blank" rel="noopener" type="primary">打开面单</el-link><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')&&attempt.status==='SUCCESS'&&attempt.waybillId&&attempt.printType==='NON'&&!attempt.supportsLabelTemplate&&attempt.printStatus!=='SUCCESS'" link type="warning" :loading="busy" @click="confirmProviderPrint(attempt)">确认网点打印已处理</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')&&attempt.status==='SUCCESS'&&attempt.waybillId&&['IMAGE','HTML'].includes(attempt.printType||'')&&attempt.labelUrl&&attempt.printStatus!=='SUCCESS'" link type="success" :loading="busy" @click="confirmLocalPrint(attempt)">确认本地打印完成</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')&&attempt.status==='SUCCESS'&&attempt.waybillId&&['IMAGE','CLOUD','ORDERFIRST'].includes(attempt.printType||'')&&!['PENDING','UNKNOWN'].includes(attempt.printStatus||'')" link type="primary" :loading="busy" @click="reprintLabel(attempt)">快递100复打</el-button><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&(attempt.status==='PENDING'||attempt.status==='UNKNOWN'||(attempt.status==='SUCCESS'&&!attempt.labelUrl))" link type="primary" :loading="busy" @click="reconcileLabel(attempt)">核对/刷新面单</el-button></div><el-form inline><el-form-item label="物流公司"><el-select v-model="carrier" :disabled="detail.order.taskStatus==='SHIPPED'" clearable placeholder="留空按仓库优先级自动选择" style="width:220px"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></el-form-item><el-form-item label="物流单号"><el-input v-model="tracking" maxlength="64" :disabled="detail.order.taskStatus==='SHIPPED'" @blur="detectCarrier"/></el-form-item><span v-if="detectNote" style="color:#909399;font-size:12px">{{detectNote}}</span></el-form><div v-if="labelUrl" style="margin:8px 0"><el-link type="primary" :href="labelUrl" target="_blank" rel="noopener">打开快递100电子面单</el-link><span style="margin-left:8px;color:#909399">请核对收寄件信息和纸质面单</span></div><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')&&!tracking" type="success" :loading="busy" @click="createKuaidi100Label">申请快递100电子面单</el-button><el-alert v-if="labelOrderUnresolved" type="warning" :closable="false" title="快递100电子面单申请仍在处理中或结果未知，请先核对/刷新申请结果；不得直接改用其他运单发货，避免重复下单。"/><el-alert v-else-if="!labelPrintReady" type="warning" :closable="false" title="电子面单尚未打印确认：IMAGE/HTML请打开面单完成本地打印后确认；CLOUD等待打印回调；ORDERFIRST先提交复打并等待回调；网点打印型快递请确认网点已处理纸质面单。"/><el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('SHIPPING_CONFIRM')" type="primary" :loading="busy" :disabled="!!detail.fulfillmentBlockReason||!carrier||!tracking||!labelPrintReady" @click="action('ship')">确认发货</el-button><el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_SYNC')" :loading="busy" @click="syncTrack">同步物流轨迹</el-button>
+        <div v-if="waybillId" style="margin-top:12px;border-top:1px solid #ebeef5;padding-top:12px">
+          <h4>快递100增值服务</h4>
+          <el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_LABEL_PRINT')" :loading="busy" @click="printPackingList">打印发货单</el-button>
+          <el-button v-if="detail.order.taskStatus==='PACKED'&&auth.hasPermission('LOGISTICS_READ')" :loading="busy" @click="loadQuote">比价（可用性 + 价格）</el-button>
+          <el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_READ')" :loading="busy" @click="loadEta">预估送达</el-button>
+          <el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_READ')" :loading="busy" @click="loadMapTrack">查看地图轨迹</el-button>
+          <el-button v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_READ')" :loading="busy" @click="loadAttachments">查看回单</el-button>
+          <div v-if="etaInfo" style="margin:8px 0;color:#606266;font-size:13px">预计送达：{{etaInfo.arrivalTime||'—'}}（{{etaInfo.mode==='IN_TRANSIT'?'在途预估':'全程预估'}}，约 {{etaInfo.deliveryExpendTimeDays||'—'}} 天）</div>
+          <div v-if="mapTrackInfo" style="margin:8px 0"><el-link v-if="mapTrackInfo.trailUrl" :href="mapTrackInfo.trailUrl" target="_blank" rel="noopener" type="primary">打开地图轨迹</el-link><span style="margin-left:8px;color:#909399;font-size:12px">节点 {{mapTrackInfo.nodes.length}} 个{{mapTrackInfo.fromCache?'（30分钟内缓存）':''}}</span></div>
+          <div v-if="attachmentFiles.length" style="margin:8px 0"><span v-for="f in attachmentFiles" :key="f.fileUrl" style="margin-right:12px"><el-link :href="f.fileUrl" target="_blank" rel="noopener" type="primary">{{f.fileName||f.fileType||'回单'}}</el-link></span></div>
+          <div v-if="printJobList.length" style="margin:8px 0"><span v-for="j in printJobList" :key="j.id" style="margin-right:12px"><el-tag type="info">发货单 {{j.status}}</el-tag><el-link v-if="j.labelUrl" :href="j.labelUrl" target="_blank" rel="noopener" type="primary">打开</el-link></span></div>
+          <el-table v-if="quoteRows.length" :data="quoteRows" style="margin:8px 0"><el-table-column prop="carrierName" label="快递公司"/><el-table-column label="可达"><template #default="{row}">{{row.reachable===null?'—':row.reachable?'可达':'不可达'}}</template></el-table-column><el-table-column prop="price" label="预估价（元）"/><el-table-column prop="expType" label="产品类型"/><el-table-column label="备注"><template #default="{row}">{{row.reachableReason||row.priceNote||''}}</template></el-table-column></el-table>
+          <div v-if="detail.order.taskStatus==='SHIPPED'&&auth.hasPermission('LOGISTICS_LABEL_CREATE')" style="margin-top:8px">
+            <el-form inline><el-form-item label="拦截类型"><el-select v-model="interceptType" style="width:180px"><el-option value="RETURN_SEND_STATION" label="退回寄件网点"/><el-option value="RETURN_SEND_ADDR" label="退回寄件地址"/><el-option value="MODIFY_ADDR" label="修改收件地址"/></el-select></el-form-item><el-form-item label="原因"><el-input v-model="interceptReason" maxlength="255" style="width:200px"/></el-form-item></el-form>
+            <el-form v-if="interceptType==='MODIFY_ADDR'" inline><el-form-item label="新收件人"><el-input v-model="newRecName" maxlength="64" style="width:120px"/></el-form-item><el-form-item label="新手机号"><el-input v-model="newRecMobile" maxlength="20" style="width:140px"/></el-form-item><el-form-item label="新地址"><el-input v-model="newRecAddr" maxlength="255" style="width:260px"/></el-form-item></el-form>
+            <el-button type="warning" :loading="busy" @click="submitIntercept">发起拦截</el-button><el-button :loading="busy" @click="refreshInterceptStatus">查询拦截状态</el-button><el-button :loading="busy" @click="cancelIntercept">取消拦截</el-button>
+            <span style="margin-left:8px;color:#909399;font-size:12px">拦截结果以快递公司回调为准；仅运输中未签收快件可拦截。</span>
+          </div>
+          <div v-for="item in interceptList" :key="item.id" style="margin:6px 0"><el-tag :type="item.status==='SUCCESS'?'success':item.status==='FAILED'?'danger':'warning'">{{item.interceptType}} / {{item.status}}</el-tag><span v-if="item.interceptResultDesc" style="margin-left:8px;color:#909399;font-size:12px">{{item.interceptResultDesc}}</span><span v-if="item.returnTrackingNo" style="margin-left:8px;font-size:12px">退回单号：{{item.returnTrackingNo}}</span></div>
+        </div></template>
         <h3>发货操作记录</h3><el-table :data="detail.events"><el-table-column prop="operatorId" label="操作人"/><el-table-column prop="action" label="动作"/><el-table-column prop="note" label="说明" min-width="180"/><el-table-column prop="createdAt" label="时间" min-width="180"/></el-table>
       </template>
     </el-dialog>

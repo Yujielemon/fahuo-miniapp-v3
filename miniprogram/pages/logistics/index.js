@@ -1,9 +1,9 @@
 const {getOrder,refreshShipment}=require('../../api/order')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
-const {localTime,decorateTracks,providerLabel,syncLabel}=require('../../utils/shipment')
+const {localTime,decorateTracks,providerLabel,syncLabel,trackTime}=require('../../utils/shipment')
 Page({
- data:{loading:true,error:'',order:null,shipment:null,tracks:[],refreshing:false,refreshError:'',cooldown:0,providerText:'',syncText:''},
+ data:{loading:true,error:'',order:null,shipment:null,tracks:[],refreshing:false,refreshError:'',cooldown:0,providerText:'',syncText:'',eta:null,mapNodes:[]},
  onLoad(o){this.orderNo=o.orderNo||''},
  onShow(){this._hidden=false;return this.load(false)},
  onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._refreshSeq=(this._refreshSeq||0)+1;this.stopCountdown();this.setData({refreshing:false})},
@@ -39,6 +39,12 @@ Page({
   try{
    const result=payload(await refreshShipment(this.orderNo))
    if(this._hidden||refreshSeq!==this._refreshSeq||token!==getAccessToken())return
+   // V49: ETA + map-track nodes ride on the refresh response (best-effort;
+   // the backend returns them as null when the provider call fails).
+   if(result.eta||result.mapNodes){
+    const nodes=Array.isArray(result.mapNodes)?result.mapNodes.map((n,i)=>({key:'map-'+i,description:n.description||'',location:n.location||'',displayTime:trackTime(n.time)})):[]
+    this.setData({eta:result.eta||null,mapNodes:nodes})
+   }
    if(result.syncStatus!=='SUCCESS'){
     await this.load(true)
     throw Error(result.syncStatus==='SUPERSEDED'?'物流查询已被更新，请刷新页面':'物流平台暂未返回有效轨迹，请稍后重试')
