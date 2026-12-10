@@ -117,6 +117,12 @@ public class AdminRefundRestockService {
         for(Task t:tasks){
             if(shipped){if(!"SHIPPED".equals(t.status()))bad("RESTOCK_SHIPPING","发货记录不一致");continue;}
             if(!"CANCELLED".equals(t.status()))bad("RESTOCK_SHIPPING","须先取消未发货任务并核实实物");
+            if(!jdbc.query("""
+                    SELECT id FROM logistics_label_order
+                    WHERE merchant_id=? AND task_id=? AND status IN ('PENDING','UNKNOWN','SUCCESS')
+                    ORDER BY id FOR UPDATE
+                    """,(r,n)->r.getLong(1),m,t.id()).isEmpty())
+                bad("RESTOCK_LABEL_UNRESOLVED","存在未完成或结果未知的快递100电子面单，请先核对并取消面单后再审批库存恢复");
             if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())bad("RESTOCK_WAYBILL","仍有有效运单");
         }
         var items=jdbc.query("SELECT id,sku_id,quantity FROM sales_order_item WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Item(r.getLong(1),r.getLong(2),r.getLong(3)),m,o.id());
