@@ -28,6 +28,13 @@ public class PackageWaybillController {
         return ApiResponse.success(service.createLabel(p.merchantId(),p.staffId(),fulfillmentId,packageId,command));
     }
 
+    @GetMapping("/label-orders")
+    public ApiResponse<List<PackageWaybillService.LabelAttemptView>> labelOrders(
+            @AuthenticationPrincipal StaffPrincipal p,
+            @PathVariable long fulfillmentId,@PathVariable long packageId) {
+        return ApiResponse.success(service.labelOrders(p.merchantId(),fulfillmentId,packageId));
+    }
+
     @GetMapping("/waybills")
     public ApiResponse<List<PackageWaybillService.WaybillView>> list(
             @AuthenticationPrincipal StaffPrincipal p,
