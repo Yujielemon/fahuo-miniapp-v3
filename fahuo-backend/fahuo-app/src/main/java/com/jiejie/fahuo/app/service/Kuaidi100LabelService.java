@@ -674,7 +674,7 @@ public class Kuaidi100LabelService {
                     "核对结果仍未知，请稍后再试或到快递100后台核实",null);
             throw BusinessException.conflict("KUAIDI100_RECONCILE_UNKNOWN","快递100核对结果仍未知，未重复创建运单，请稍后再试");
         }
-        if("SUCCESS".equals(context.status())) {
+        if("SUCCESS".equals(context.status())&&context.waybillId()!=null) {
             if(!Objects.equals(context.trackingNo(),response.trackingNo()))
                 throw BusinessException.conflict("KUAIDI100_RECONCILE_TRACKING_MISMATCH","快递100返回单号与原单号不一致，已停止自动更新");
             Long waybillId=tx.execute(status -> {
