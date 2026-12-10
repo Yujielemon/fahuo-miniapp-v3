@@ -397,21 +397,24 @@ class V40R4BusinessPressureTest {
         CountDownLatch lockHeld=new CountDownLatch(1);
         CountDownLatch releaseLock=new CountDownLatch(1);
         ExecutorService pool=Executors.newFixedThreadPool(3);
-        Future<?> blocker=pool.submit(()->tx.execute(status->{
-            jdbc.queryForObject("SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",
-                    Long.class,f.m,f.a);
-            jdbc.queryForObject("SELECT id FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
-                    Long.class,f.m,f.a,f.sku);
-            lockHeld.countDown();
-            try {
-                if(!releaseLock.await(20,TimeUnit.SECONDS))
-                    throw new IllegalStateException("test warehouse/SKU lock was not released");
-            } catch(InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("test lock holder interrupted",ex);
-            }
+        Future<?> blocker=pool.submit(()->{
+            tx.execute(status->{
+                jdbc.queryForObject("SELECT id FROM warehouse WHERE merchant_id=? AND id=? FOR UPDATE",
+                        Long.class,f.m,f.a);
+                jdbc.queryForObject("SELECT id FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=? FOR UPDATE",
+                        Long.class,f.m,f.a,f.sku);
+                lockHeld.countDown();
+                try {
+                    if(!releaseLock.await(20,TimeUnit.SECONDS))
+                        throw new IllegalStateException("test warehouse/SKU lock was not released");
+                } catch(InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("test lock holder interrupted",ex);
+                }
+                return null;
+            });
             return null;
-        }));
+        });
 
         Future<ConsumerOrderService.OrderView> orderA=null;
         Future<ConsumerOrderService.OrderView> orderB=null;
