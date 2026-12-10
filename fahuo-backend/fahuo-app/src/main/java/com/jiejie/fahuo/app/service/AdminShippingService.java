@@ -155,7 +155,15 @@ public class AdminShippingService {
         if(note==null||note.isBlank()||note.length()>255)bad("SHIPPING_NOTE_INVALID","请填写取消原因");
         return tx.execute(s->{
             Locked o=lockOrder(m,no);Task t=requireTask(m,o.id());
-            if("CANCELLED".equals(t.status()))return row(m,no);
+            if("CANCELLED".equals(t.status())) {
+                requireNoUnresolvedLabelOrders(m,t.id());
+                if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",
+                        (r,n)->r.getLong(1),m,t.id()).isEmpty())
+                    bad("SHIPPING_WAYBILL_ACTIVE","已取消任务仍有关联有效运单，请先核实快递100取消结果");
+                if(hasSuccessfulLabelOrder(m,t.id()))
+                    bad("SHIPPING_LABEL_RESULT_UNKNOWN","已取消任务仍存在成功但未作废的电子面单记录，请先核对快递100");
+                return row(m,no);
+            }
             if(!"UNFULFILLED".equals(o.fulfillment())||"SHIPPED".equals(t.status()))bad("SHIPPING_STATE","已发货任务不可取消");
             requireNoUnresolvedLabelOrders(m,t.id());
             if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())
