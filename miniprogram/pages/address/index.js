@@ -1,10 +1,11 @@
 const api=require('../../api/address')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
+const {parseAddressText}=require('../../utils/addressParse')
 const empty=()=>({recipientName:'',phone:'',province:'',city:'',district:'',detailAddress:'',postalCode:'',isDefault:false})
 const limits={recipientName:64,phone:24,province:64,city:64,district:64,detailAddress:255,postalCode:16}
 Page({
- data:{loading:true,saving:false,error:'',addresses:[],formVisible:false,editingId:null,form:empty(),selectMode:false,loginRequired:false},
+ data:{loading:true,saving:false,error:'',addresses:[],formVisible:false,editingId:null,form:empty(),parseText:'',selectMode:false,loginRequired:false},
  onLoad(o){this.setData({selectMode:o?.select==='1'})},
  onShow(){this._hidden=false;this.loadAddresses()},
  onHide(){this._hidden=true;this._seq=(this._seq||0)+1},
@@ -24,18 +25,37 @@ Page({
   }catch(e){if(seq===this._seq)this.setData({loading:false,addresses:[],loginRequired:e.statusCode===401,error:e.message||'地址读取失败'})}
  },
  ready(){return !this.data.saving&&!this.data.loading&&!!getAccessToken()&&getAccessToken()===this._token&&!this._hidden},
- showCreateForm(){if(this.ready())this.setData({formVisible:true,editingId:null,form:empty(),error:''})},
- editAddress(e){if(!this.ready())return;const x=this.data.addresses.find(a=>String(a.id)===String(e.currentTarget.dataset.id));if(!x)return;const form=empty();Object.keys(form).forEach(k=>{form[k]=k==='isDefault'?!!x[k]:x[k]||''});this.setData({formVisible:true,editingId:x.id,form,error:''})},
+ showCreateForm(){if(this.ready())this.setData({formVisible:true,editingId:null,form:empty(),parseText:'',error:''})},
+ editAddress(e){if(!this.ready())return;const x=this.data.addresses.find(a=>String(a.id)===String(e.currentTarget.dataset.id));if(!x)return;const form=empty();Object.keys(form).forEach(k=>{form[k]=k==='isDefault'?!!x[k]:x[k]||''});this.setData({formVisible:true,editingId:x.id,form,parseText:'',error:''})},
  inputField(e){const k=e.currentTarget.dataset.field;if(!this.data.saving&&Object.prototype.hasOwnProperty.call(limits,k))this.setData({form:{...this.data.form,[k]:e.detail.value}})},
  pickRegion(e){if(this.data.saving)return;const a=e.detail.value;if(Array.isArray(a)&&a.length===3)this.setData({form:{...this.data.form,province:a[0],city:a[1],district:a[2]}})},
  toggleDefault(e){if(!this.data.saving)this.setData({form:{...this.data.form,isDefault:!!e.detail.value}})},
- cancelForm(){if(!this.data.saving)this.setData({formVisible:false,editingId:null,form:empty(),error:''})},
+ cancelForm(){if(!this.data.saving)this.setData({formVisible:false,editingId:null,form:empty(),parseText:'',error:''})},
+ inputParseText(e){if(!this.data.saving)this.setData({parseText:e.detail.value||''})},
+ parseAddress(){
+  if(this.data.saving)return
+  const text=(this.data.parseText||'').trim()
+  if(!text){wx.showToast({title:'请先粘贴地址文本',icon:'none'});return}
+  const r=parseAddressText(text)
+  const form={...this.data.form}
+  ;['recipientName','phone','province','city','district','detailAddress'].forEach(k=>{if(r[k])form[k]=r[k]})
+  this.setData({form})
+  const names={recipientName:'姓名',phone:'手机号',province:'省份',city:'城市',district:'区县',detailAddress:'详细地址'}
+  if(!r.missing.length)wx.showToast({title:'识别成功，请核对后保存',icon:'success'})
+  else wx.showToast({title:'只识别出部分信息，请补全'+r.missing.map(k=>names[k]).join('、'),icon:'none'})
+ },
  importWechat(){
   if(!this.ready())return
   if(typeof wx.chooseAddress!=='function'){wx.showToast({title:'当前微信版本不支持导入，请手动添加',icon:'none'});return}
   const token=this._token
   const choose=()=>wx.chooseAddress({success:r=>{
-   if(token!==getAccessToken()||!this.ready())return
+   // V48 根因修复：这里原来用 this.ready() 做守卫，但调起微信地址选择器会使本页触发
+   // onHide（_hidden=true），返回时 onShow 又触发 loadAddresses()（loading=true），
+   // 无论成功回调先于还是后于 onShow，ready() 在此时都为 false，预填被静默丢弃，
+   // 表现为“选完地址什么也没出现”。setData 在页面隐藏时仍可执行，数据会在页面
+   // 重新显示时渲染；且 loadAddresses 只在 token 变化时才重置表单（见 loadAddresses），
+   // 不会覆盖本次预填。所以这里只校验登录状态是否变化，不再要求 ready()。
+   if(token!==getAccessToken()){wx.showToast({title:'登录状态已变化，请重新导入',icon:'none'});return}
    this.setData({formVisible:true,editingId:null,error:'',form:{...empty(),recipientName:r.userName||'',phone:r.telNumber||'',province:r.provinceName||'',city:r.cityName||'',district:r.countyName||'',detailAddress:r.detailInfo||'',postalCode:r.postalCode||''}})
   },fail:()=>{wx.showToast({title:'未导入地址，可手动填写',icon:'none'})}})
   if(typeof wx.requirePrivacyAuthorize==='function')wx.requirePrivacyAuthorize({success:()=>{if(token===getAccessToken())choose()},fail:()=>wx.showToast({title:'未授权，可手动填写',icon:'none'})})
@@ -52,7 +72,7 @@ Page({
   try{
    const saved=payload(await(this.data.editingId?api.updateAddress(this.data.editingId,form):api.createAddress(form)))
    if(token!==getAccessToken()||this._hidden)return
-   this.setData({saving:false,formVisible:false,editingId:null,form:empty()})
+   this.setData({saving:false,formVisible:false,editingId:null,form:empty(),parseText:''})
    if(this.data.selectMode)this.returnAddress(saved);else{await this.loadAddresses();wx.showToast({title:'地址已保存',icon:'success'})}
   }catch(e){if(!this._hidden){
     if(!e.statusCode||e.statusCode>=500)this.setData({formVisible:false,editingId:null,form:empty(),addresses:[]})
