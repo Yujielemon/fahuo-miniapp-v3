@@ -1,7 +1,6 @@
 package com.jiejie.fahuo.app.wechat;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
@@ -21,21 +20,18 @@ import java.time.Duration;
 @Component
 public class WechatPhoneNumberHttpClient implements WechatPhoneNumberClient {
     private final RestClient client;
-    private final ObjectMapper mapper;
     private final String appId;
     private final String appSecret;
     private volatile CachedToken cachedToken;
 
     public WechatPhoneNumberHttpClient(
             RestClient.Builder builder,
-            ObjectMapper mapper,
             @Value("${fahuo.consumer.wechat.app-id:}") String appId,
             @Value("${fahuo.consumer.wechat.app-secret:}") String appSecret) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(Duration.ofSeconds(3));
         requestFactory.setReadTimeout(Duration.ofSeconds(5));
         this.client = builder.requestFactory(requestFactory).build();
-        this.mapper = mapper;
         this.appId = appId;
         this.appSecret = appSecret;
     }
