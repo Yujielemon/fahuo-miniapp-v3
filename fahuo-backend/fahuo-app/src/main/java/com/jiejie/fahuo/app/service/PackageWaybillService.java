@@ -407,6 +407,7 @@ public class PackageWaybillService {
             String decision,String evidenceReference,String note) {
         validateResolutionEvidence(decision,evidenceReference,note,
                 Set.of("CONFIRMED_CANCELLED","CONFIRMED_ACTIVE"));
+        decision=decision.trim();
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
@@ -461,6 +462,7 @@ public class PackageWaybillService {
             String decision,String evidenceReference,String note) {
         validateResolutionEvidence(decision,evidenceReference,note,
                 Set.of("CONFIRMED_PRINTED","CONFIRMED_NOT_PRINTED"));
+        decision=decision.trim();
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
@@ -966,7 +968,8 @@ public class PackageWaybillService {
         // "not yet confirmed", not an in-flight provider operation, so an unprinted
         // label may still be cancelled. CLOUD/ORDERFIRST must await provider callback.
         return "UNKNOWN".equals(printStatus)
-                ||("PENDING".equals(printStatus)&&Set.of("CLOUD","ORDERFIRST").contains(printType));
+                ||("PENDING".equals(printStatus)&&printType!=null
+                   &&Set.of("CLOUD","ORDERFIRST").contains(printType));
     }
     private static void bad(String code,String message){throw BusinessException.conflict(code,message);}
 
