@@ -69,6 +69,32 @@ Page({
   finally{this.setData({busy:false});if(!this._hidden&&getAccessToken())this.loadProfile()}
  },
  onNicknameInput(e){this.setData({nicknameDraft:e.detail.value||''})},
+ dismissProfileSetup(){
+  const no=this.data.profile?.customerNo
+  if(no)wx.setStorageSync('consumerProfileSetupDismissed:'+no,true)
+  this.setData({profileSetupVisible:false})
+ },
+ async onGetPhoneNumber(e){
+  if(this.data.phoneBinding||!this.data.loggedIn)return
+  const detail=e?.detail||{}
+  if(!detail.code){
+   const message=String(detail.errMsg||'').toLowerCase()
+   wx.showToast({title:message.includes('deny')||message.includes('cancel')?'你可以稍后再绑定手机号':'未取得手机号授权，请稍后重试',icon:'none'})
+   return
+  }
+  const token=getAccessToken()
+  this.setData({phoneBinding:true,error:''})
+  try{
+   const result=payload(await bindConsumerWechatPhone(detail.code))
+   if(token!==getAccessToken()||this._hidden)return
+   this.setData({profile:{...this.data.profile,phoneMasked:result.phoneMasked||'已绑定',phoneBound:true}})
+   wx.showToast({title:'手机号已绑定',icon:'success'})
+   const profile=this.data.profile
+   if(profile.avatarUrl&&profile.displayName!=='微信用户')this.dismissProfileSetup()
+  }catch(err){
+   if(token===getAccessToken())this.setData({error:err.message||'手机号绑定失败，请稍后重试'})
+  }finally{this.setData({phoneBinding:false})}
+ },
  async saveProfile(){
   if(!this.data.loggedIn||this.data.profileSaving||this.data.loading)return
   const displayName=String(this.data.nicknameDraft||'').trim()
