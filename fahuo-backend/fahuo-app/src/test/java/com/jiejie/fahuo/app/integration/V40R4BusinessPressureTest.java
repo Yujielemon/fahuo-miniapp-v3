@@ -76,7 +76,8 @@ class V40R4BusinessPressureTest {
         var warehouses=new AdminWarehouseService(jdbc,tm,logs);
         long a=warehouses.saveWarehouse(m,null,actor,new AdminWarehouseService.WarehouseCommand("A","A",null,1,true,0)).id();
         long b=warehouses.saveWarehouse(m,null,actor,new AdminWarehouseService.WarehouseCommand("B","B",null,1,false,1)).id();
-        jdbc.update("INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty) VALUES(?,?,?,?,0),(?,?,?,?,0)",m,a,sku,stockA,m,b,sku,stockB);
+        jdbc.update("INSERT INTO inventory(merchant_id,warehouse_id,sku_id,on_hand_qty,reserved_qty,cost_qty,cost_value) VALUES(?,?,?,?,0,?,?),(?,?,?,?,0,?,?)",
+                m,a,sku,stockA,stockA,BigDecimal.valueOf(stockA*20L),m,b,sku,stockB,stockB,BigDecimal.valueOf(stockB*20L));
         jdbc.update("INSERT INTO merchant_shipping_config(merchant_id,flat_shipping_fee,status) VALUES(?,0.00,1)",m);
         var addresses=new ConsumerAddressService(jdbc,merchant);
         var quotes=new ConsumerPriceQuoteService(jdbc,new SchemeEPricingService(jdbc),merchant);
@@ -309,7 +310,7 @@ class V40R4BusinessPressureTest {
             for(int j=0;j<2;j++)calls.add(()->{purchase.reviewMove(f.m,po.id(),receive.id(),f.reviewer,true,"采购复核");return "APPROVED";});
             for(String s:run(calls))assertEquals("APPROVED",s);
             assertEquals(40+2L*(round+1),onHand(f));assertEquals(0,reserved(f));
-            assertEquals(0,new BigDecimal(40*(round+1)).compareTo(money("SELECT SUM(cost_value) FROM inventory WHERE merchant_id=? AND sku_id=?",f.m,f.sku)));
+            assertEquals(0,BigDecimal.valueOf(800+40L*(round+1)).compareTo(money("SELECT SUM(cost_value) FROM inventory WHERE merchant_id=? AND sku_id=?",f.m,f.sku)));
             integrity(f);
         }
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
