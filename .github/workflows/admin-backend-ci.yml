@@ -15,6 +15,7 @@ on:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
       - ".github/workflows/admin-backend-ci.yml"
+      - "docs/**"
   pull_request:
     branches:
       - main
