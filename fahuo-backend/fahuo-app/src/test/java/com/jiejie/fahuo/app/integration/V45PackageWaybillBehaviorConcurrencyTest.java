@@ -133,7 +133,10 @@ class V45PackageWaybillBehaviorConcurrencyTest {
                 INSERT INTO label_order(merchant_id,fulfillment_id,package_id,request_key,provider_order_no,status)
                 VALUES(1,?,?,?,?, 'SUCCESS')
                 """, fulfillmentId, packageId, requestKey, providerOrderNo);
-        return id("SELECT LAST_INSERT_ID()");
+        return id("""
+                SELECT id FROM label_order
+                WHERE merchant_id=1 AND fulfillment_id=? AND package_id=? AND request_key=?
+                """, fulfillmentId, packageId, requestKey);
     }
 
     private void addWaybill(long fulfillmentId, long packageId, long labelId,
