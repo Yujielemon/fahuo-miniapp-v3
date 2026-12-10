@@ -58,27 +58,36 @@ public class AdminFinanceCenterService {
         return tx.execute(s->{
             merchant(m);
             RecordView existing=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=?",r->r.next()?record(r):null,m,c.voucherNo());
-            if(existing!=null){
-                if(existing.createdBy()==actor&&existing.type().equals(c.type())&&Objects.equals(existing.purchaseId(),c.purchaseId())&&existing.amount().compareTo(c.amount())==0&&existing.occurredOn().equals(c.occurredOn())&&existing.reason().equals(reason))return existing;
-                bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
+            if(existing!=null)return validateExistingVoucher(existing,actor,c,reason);
+            if(c.purchaseId()!=null){
+                lockPurchase(m,c.purchaseId());
+                // Same-purchase requests serialize on the purchase row. Recheck the voucher
+                // after that lock so a retry returns the winning record before capacity checks.
+                RecordView afterPurchaseLock=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR SHARE",
+                        r->r.next()?record(r):null,m,c.voucherNo());
+                if(afterPurchaseLock!=null)return validateExistingVoucher(afterPurchaseLock,actor,c,reason);
+                validateCapacity(m,c.purchaseId(),c.type(),c.amount());
             }
-            if(c.purchaseId()!=null){lockPurchase(m,c.purchaseId());validateCapacity(m,c.purchaseId(),c.type(),c.amount());}
             try{
                 jdbc.update("INSERT INTO finance_record(merchant_id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,created_by) VALUES(?,?,?,?,?,?,?,?)",m,c.type(),c.purchaseId(),c.voucherNo(),c.amount(),c.occurredOn(),reason,actor);
             }catch(DuplicateKeyException duplicateKey){
                 RecordView raced=jdbc.query(RECORD+" WHERE merchant_id=? AND voucher_no=? FOR SHARE",
                         r->r.next()?record(r):null,m,c.voucherNo());
                 if(raced==null)throw duplicateKey;
-                if(raced.createdBy()==actor&&raced.type().equals(c.type())
-                        &&Objects.equals(raced.purchaseId(),c.purchaseId())
-                        &&raced.amount().compareTo(c.amount())==0
-                        &&raced.occurredOn().equals(c.occurredOn())&&raced.reason().equals(reason))
-                    return raced;
-                bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
+                return validateExistingVoucher(raced,actor,c,reason);
             }
             long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             log(m,actor,"SUBMIT",id);return require(m,id,false);
         });
+    }
+    private RecordView validateExistingVoucher(RecordView existing,long actor,Command c,String reason){
+        if(existing.createdBy()==actor&&existing.type().equals(c.type())
+                &&Objects.equals(existing.purchaseId(),c.purchaseId())
+                &&existing.amount().compareTo(c.amount())==0
+                &&existing.occurredOn().equals(c.occurredOn())&&existing.reason().equals(reason))
+            return existing;
+        bad("FINANCE_VOUCHER_DUPLICATE","凭证编号已被使用");
+        return existing;
     }
     public RecordView review(long m,long id,long actor,boolean approve,String note){
         String n=note(note);
