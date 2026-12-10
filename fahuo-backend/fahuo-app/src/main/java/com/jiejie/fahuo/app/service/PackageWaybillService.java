@@ -593,10 +593,11 @@ public class PackageWaybillService {
                         VALUES(?,?,'TRACK_SUBSCRIBE','PENDING',NOW(3))
                         """,merchantId,shipment.id());
             }
+            // Aggregate at the warehouse-task level, not only over packages that already exist.
+            // Another warehouse may still be WAITING/PICKING and have no package yet.
             Integer orderRemaining=jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM logistics_package p
-                    JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
-                    WHERE p.merchant_id=? AND f.order_id=? AND p.status NOT IN ('SHIPPED','SIGNED','CANCELLED')
+                    SELECT COUNT(*) FROM order_fulfillment
+                    WHERE merchant_id=? AND order_id=? AND status NOT IN ('SHIPPED','SIGNED','CANCELLED')
                     """,Integer.class,merchantId,locator.orderId());
             if(orderRemaining!=null&&orderRemaining==0) {
                 jdbc.update("""
