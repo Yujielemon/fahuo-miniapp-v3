@@ -216,19 +216,30 @@ public class ConsumerOrderService {
             return loadOrder(principal,prior.id());
         }
 
-        // Read the stable candidate warehouse set under the merchant shared fence; inventory rows are locked later in deterministic order.
-        var candidateWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId());
+        // Discover SKU IDs without row locks first, so the warehouse parent rows remain
+        // ahead of cart/product/SKU locks in the business lock order.
+        List<CartLine> candidateLines=findSelectedCartLines(principal,false);
+        if(candidateLines.isEmpty())
+            throw BusinessException.badRequest("ORDER_CART_EMPTY","购物车中没有已选商品");
+        if(candidateLines.size()>MAX_ORDER_LINES)
+            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED","一次订单最多购买50种商品规格");
+        List<Long> candidateSkuIds=candidateLines.stream().map(CartLine::skuId).distinct().sorted().toList();
+
+        // Fence only warehouses which currently hold inventory for the discovered cart SKUs.
+        // Parent rows use FOR SHARE; the exact inventory rows below remain FOR UPDATE.
+        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId(),candidateSkuIds);
+
         lockCart(principal);
-        List<CartLine> lines = findSelectedCartLines(principal, true);
-        if (lines.isEmpty()) {
-            throw BusinessException.badRequest("ORDER_CART_EMPTY", "购物车中没有已选商品");
-        }
-        if (lines.size() > MAX_ORDER_LINES) {
-            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED", "一次订单最多购买50种商品规格");
-        }
-        if (lines.stream().anyMatch(line -> !line.sellable())) {
-            throw BusinessException.conflict("SKU_UNAVAILABLE", "所选商品中存在已下架或停用规格，请返回购物车检查");
-        }
+        List<CartLine> lines=findSelectedCartLines(principal,true);
+        if(lines.isEmpty())
+            throw BusinessException.badRequest("ORDER_CART_EMPTY","购物车中没有已选商品");
+        if(lines.size()>MAX_ORDER_LINES)
+            throw BusinessException.badRequest("ORDER_ITEM_LIMIT_REACHED","一次订单最多购买50种商品规格");
+        if(lines.stream().anyMatch(line->!line.sellable()))
+            throw BusinessException.conflict("SKU_UNAVAILABLE","所选商品中存在已下架或停用规格，请返回购物车检查");
+        List<Long> lockedSkuIds=lines.stream().map(CartLine::skuId).distinct().sorted().toList();
+        if(!candidateSkuIds.equals(lockedSkuIds))
+            throw BusinessException.conflict("ORDER_CART_CHANGED","购物车商品已变化，请重新确认后再提交");
 
         AddressView address = findAndLockAddress(principal, addressId);
         Map<String, QuoteLine> quoteByScope = quoteLines(principal, lines);
@@ -251,7 +262,7 @@ public class ConsumerOrderService {
         String actualFingerprint=fingerprint(principal,lines,quoteByScope,address,shippingFee);
         if(expectedFingerprint!=null&&!actualFingerprint.equals(expectedFingerprint))
             throw BusinessException.conflict("ORDER_CONFIRMATION_CHANGED","商品、价格、运费或收货地址已变化，请重新确认");
-        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, candidateWarehouses);
+        StockSnapshot stock = stockSnapshot(principal.merchantId(), lines, lockedWarehouses);
         if (!canAllocate(stock) || stock.allocations().isEmpty()) {
             throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
                     stock.multiWarehouseStockAvailable()
@@ -493,7 +504,7 @@ public class ConsumerOrderService {
                 stockKeys.computeIfAbsent(order.merchantId(),m->new java.util.HashSet<>()).add(key);
             }
         }
-        warehouseIds.forEach((m,ids)->WarehouseStockLocks.warehouses(jdbc,m,ids));
+        warehouseIds.forEach((m,ids)->WarehouseStockLocks.warehousesShared(jdbc,m,ids));
         stockKeys.forEach((m,keys)->WarehouseStockLocks.stockRows(jdbc,m,keys));
         int closedCount=0;
         for(ExpiredOrder order:lockedOrders)if(closeExpiredOrderInternal(order))closedCount++;
@@ -540,7 +551,7 @@ public class ConsumerOrderService {
                 .reservedAggregates(jdbc,order.merchantId(),order.orderId()).stream()
                 .map(r->new ReservationAggregate(r.warehouseId(),r.skuId(),r.quantity())).toList();
 
-        WarehouseStockLocks.warehouses(jdbc,order.merchantId(),reservations.stream().map(ReservationAggregate::warehouseId).toList());
+        WarehouseStockLocks.warehousesShared(jdbc,order.merchantId(),reservations.stream().map(ReservationAggregate::warehouseId).toList());
         WarehouseStockLocks.stockRows(jdbc,order.merchantId(),reservations.stream()
                 .map(r->new WarehouseStockLocks.StockKey(r.warehouseId(),r.skuId())).toList());
         for (ReservationAggregate reservation : reservations) {
@@ -581,6 +592,10 @@ public class ConsumerOrderService {
                 """ + (lock ? " FOR UPDATE" : ""),
                 Long.class, principal.merchantId(), principal.customerId());
         if (cartIds.isEmpty()) return List.of();
+        // The cart parent row is already held FOR UPDATE by lockCart(), which serializes
+        // all cart mutations. Use shared locks for the joined product/SKU rows so different
+        // SKUs of the same product can check sellability concurrently while product/SKU
+        // administration still waits for checkout to finish.
         return jdbc.query("""
                 SELECT ci.id AS cart_item_id, ci.sku_id, ci.quantity, ci.livestream_activity_id,
                        p.id AS product_id, p.product_name, p.style_code,
@@ -595,7 +610,7 @@ public class ConsumerOrderService {
                   ON p.merchant_id=s.merchant_id AND p.id=s.product_id
                 WHERE ci.merchant_id=? AND ci.cart_id=? AND ci.is_selected=1
                 ORDER BY ci.id
-                """ + (lock ? " FOR UPDATE" : ""),
+                """ + (lock ? " FOR SHARE" : ""),
                 (rs, rowNum) -> {
                     long activityValue = rs.getLong("livestream_activity_id");
                     Long activityId = rs.wasNull() ? null : activityValue;
@@ -637,7 +652,7 @@ public class ConsumerOrderService {
     }
 
     private StockSnapshot stockSnapshot(
-            long merchantId, List<CartLine> lines, List<WarehouseStockLocks.Warehouse> candidateWarehouses) {
+            long merchantId, List<CartLine> lines, List<WarehouseStockLocks.Warehouse> lockedWarehouses) {
         Map<Long, Long> required = aggregateQuantity(lines);
         if (required.isEmpty()) {
             return new StockSnapshot(null, null, false, Map.of(), false, List.of());
@@ -659,11 +674,11 @@ public class ConsumerOrderService {
                 """;
 
         List<WarehouseStockRow> rows;
-        if(candidateWarehouses!=null){
+        if(lockedWarehouses!=null){
             // Current point reads in warehouse/SKU order; restore configured priority only
             // after acquiring the locks, so fulfillment policy is unchanged.
             Map<Long,List<WarehouseStockRow>> lockedRows=new HashMap<>();
-            for(var w:candidateWarehouses){
+            for(var w:lockedWarehouses){
                 List<WarehouseStockRow> current=new ArrayList<>();
                 for(long sku:skuIds){
                     WarehouseStockRow row=WarehouseStockLocks.stock(jdbc,merchantId,w.id(),sku,
@@ -673,7 +688,7 @@ public class ConsumerOrderService {
                 }
                 lockedRows.put(w.id(),current);
             }
-            rows=candidateWarehouses.stream().sorted(java.util.Comparator
+            rows=lockedWarehouses.stream().sorted(java.util.Comparator
                     .comparing(WarehouseStockLocks.Warehouse::preferred).reversed()
                     .thenComparingInt(WarehouseStockLocks.Warehouse::sortOrder)
                     .thenComparingLong(WarehouseStockLocks.Warehouse::id))
@@ -769,14 +784,12 @@ public class ConsumerOrderService {
         return rows.get(0);
     }
 
-    private BigDecimal findShippingFee(long merchantId, boolean lock) {
-        // Concurrent checkouts only read the same fee. A shared row lock keeps the
-        // amount stable against AdminSystemService updates without serializing orders.
+    private BigDecimal findShippingFee(long merchantId, boolean lockShared) {
         List<BigDecimal> fees = jdbc.query("""
                 SELECT flat_shipping_fee
                 FROM merchant_shipping_config
                 WHERE merchant_id=? AND status=1 AND flat_shipping_fee IS NOT NULL
-                """ + (lock ? " FOR SHARE" : ""),
+                """ + (lockShared ? " FOR SHARE" : ""),
                 (rs, rowNum) -> rs.getBigDecimal("flat_shipping_fee"), merchantId);
         return fees.isEmpty() ? null : fees.get(0);
     }
