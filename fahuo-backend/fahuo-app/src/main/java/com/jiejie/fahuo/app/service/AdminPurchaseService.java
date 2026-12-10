@@ -123,6 +123,9 @@ public class AdminPurchaseService {
         });
     }
     private Order existingPurchaseRequest(long m,long actor,Create c,TreeMap<Long,Line> lines,long existingId){
+        // The initial request-key lookup is deliberately non-locking to avoid gap locks.
+        // Once a row exists, lock that exact order before reading its current state and items.
+        lockOrder(m,existingId);
         Order o=requireOrder(m,existingId);List<Item> previous=items(m,existingId);
         if(o.createdBy()!=actor||o.supplierId()!=c.supplierId()||o.warehouseId()!=c.warehouseId()
                 ||!Objects.equals(o.remark(),clean(c.remark()))||previous.size()!=lines.size())
