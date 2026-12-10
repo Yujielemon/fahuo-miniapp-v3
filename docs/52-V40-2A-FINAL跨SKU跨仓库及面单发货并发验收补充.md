@@ -2,8 +2,9 @@
 
 - 日期：2026-12-10
 - 独立分支：fix/v40-2a-final-cross-warehouse-concurrency
-- 基线：PR #17 HEAD d8eae1bc3aea90d66e9030889155b5beedd8e3e56a22442c4f844fe0bd61ef86
-- 上游：PR #15 → PR #17 → 本补充 PR
+- R3A 基线：PR #18 HEAD 9069ec6c191c684ae757056f451630aaf97fe7f83344f77e7dbe916c383e561e
+- 上游：PR #17 → PR #18 → PR #19（R3A）
+- R3A 修复提交：正向合入 PR #18 的父行锁范围整改，不改写 PR #18 原分支
 - 原则：不修改 PR #11～#17 原有分支；不合并、不部署、不调用真实快递100或微信支付接口。
 
 ## 一、基线核查
@@ -21,7 +22,7 @@ PR #17 的最终提交 Run #835 已完成：
 
 ### 1. 仓库配置读取
 
-checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他锁定全部启用仓库。
+checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他锁定全部启用仓库；候选仓库只包含本次购物车 SKU 存在正可用库存（on_hand_qty > reserved_qty）的启用仓库。
 
 安全边界：
 - 下单事务仍先取得 sys_merchant 共享锁。
@@ -69,6 +70,18 @@ checkoutWarehouses() 改为普通一致性读取，不再为每笔下单排他�
   1. 取消先取得订单锁：面单最终 VOID，发货被取消处理中或已作废单号阻止，任务仍 PACKED。
   2. 发货先取得订单锁：任务与订单最终 SHIPPED，面单取消返回 KUAIDI100_CANCEL_SHIPPED，不调用外部取消。
 - 禁止取消成功与同一面单发货同时成立。
+
+## Run #881 失败复盘与 R3A 修复
+
+Run #881 的管理后台 Vue 构建通过；后端在 V40R4BusinessPressureTest 的 differentSkuDifferentWarehouseCheckoutDoesNotWaitOnUnrelatedWarehouseLocks 测试中超时。XML 为 8 tests / 0 failures / 1 error / 0 skipped。MySQL 诊断附件显示 SKU-B 在仓库 A 无可用库存、仓库 B 有可用库存时，下单仍对仓库 A 申请 FOR SHARE，等待测试事务持有的仓库 A FOR UPDATE 锁；无新增死锁或锁等待超时计数。
+
+根因：候选仓库发现原先只检查是否存在 SKU 库存记录，没有排除 on_hand_qty <= reserved_qty 的空库存/全预占仓库。
+
+R3A 修复：
+- checkoutWarehouses() 候选查询增加 i.on_hand_qty > i.reserved_qty。
+- 父行锁专项测试的候选发现 SQL 同步加入可用库存条件，并调整测试名称。
+- WarehouseStockLocksTest 增加 SQL 断言，防止回归。
+- 同仓库同 SKU 的精确库存行排他锁和条件预占 UPDATE 保持不变。
 
 ## 四、CI 验收门禁
 
