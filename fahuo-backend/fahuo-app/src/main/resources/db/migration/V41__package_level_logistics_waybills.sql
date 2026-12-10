@@ -64,6 +64,11 @@ CREATE TABLE logistics_package_waybill (
     shipped_by BIGINT UNSIGNED NULL,
     shipped_at DATETIME(3) NULL,
     cancelled_at DATETIME(3) NULL,
+    sync_at DATETIME(3) NULL,
+    sync_key VARCHAR(64) NULL,
+    sync_status VARCHAR(16) NULL,
+    track_json JSON NULL,
+    track_at DATETIME(3) NULL,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     active_slot TINYINT GENERATED ALWAYS AS (CASE WHEN status='ACTIVE' THEN 1 ELSE NULL END) STORED,
@@ -85,8 +90,31 @@ CREATE TABLE logistics_package_waybill (
     CONSTRAINT ck_package_waybill_status CHECK(status IN ('ACTIVE','VOID')),
     CONSTRAINT ck_package_waybill_label_status CHECK(label_order_status IN ('SUCCESS','CANCELLED')),
     CONSTRAINT ck_package_waybill_print_status CHECK(print_status IS NULL OR print_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN')),
-    CONSTRAINT ck_package_waybill_cancel_status CHECK(cancel_status IS NULL OR cancel_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN'))
+    CONSTRAINT ck_package_waybill_cancel_status CHECK(cancel_status IS NULL OR cancel_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN')),
+    CONSTRAINT ck_package_waybill_sync_status CHECK(sync_status IS NULL OR sync_status IN ('PENDING','SUCCESS','FAILED','UNKNOWN'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='多仓包裹级独立运单';
+
+
+CREATE TABLE logistics_package_provider_job (
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    merchant_id BIGINT UNSIGNED NOT NULL,
+    package_waybill_id BIGINT UNSIGNED NOT NULL,
+    job_type VARCHAR(24) NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+    attempt_count INT NOT NULL DEFAULT 0,
+    max_attempts INT NOT NULL DEFAULT 8,
+    next_attempt_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    last_error VARCHAR(255) NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY(id),
+    UNIQUE KEY uk_package_provider_job(merchant_id,package_waybill_id,job_type),
+    KEY idx_package_provider_job_due(status,next_attempt_at,id),
+    CONSTRAINT fk_package_provider_job_waybill FOREIGN KEY(merchant_id,package_waybill_id)
+        REFERENCES logistics_package_waybill(merchant_id,id),
+    CONSTRAINT ck_package_provider_job_type CHECK(job_type IN ('TRACK_SUBSCRIBE')),
+    CONSTRAINT ck_package_provider_job_status CHECK(status IN ('PENDING','PROCESSING','RETRY','SUCCEEDED','DEAD'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='多仓包裹物流第三方订阅持久化任务';
 
 INSERT INTO sys_permission(permission_code,permission_name,permission_type,resource_path,http_method,status)
 VALUES
