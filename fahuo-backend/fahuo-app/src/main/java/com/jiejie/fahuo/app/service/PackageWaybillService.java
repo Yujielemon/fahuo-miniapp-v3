@@ -573,7 +573,7 @@ public class PackageWaybillService {
                     """,merchantId,fulfillmentId,packageId);
             if(changed!=1)bad("PACKAGE_SHIP_STATE_CHANGED","包裹状态已变化，发货未生效");
             jdbc.update("""
-                    UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3)
+                    UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3),sync_status='PENDING'
                     WHERE merchant_id=? AND id=? AND status='ACTIVE'
                     """,actor,merchantId,shipment.id());
             Integer remaining=jdbc.queryForObject("""
@@ -696,18 +696,20 @@ public class PackageWaybillService {
                 SELECT w.id,w.fulfillment_id,w.package_id,p.package_no,o.order_no,w.carrier_code,w.tracking_no,
                        w.status,w.label_url,w.label_order_status,w.print_status,w.cancel_status,w.kuaidi100_task_id,
                        w.provider_error_code,w.provider_error_message,w.label_created_at,w.shipped_at,w.cancelled_at,
-                       l.id AS label_order_id,l.status AS request_status,w.sync_status,CAST(w.track_json AS CHAR),w.track_at
+                       l.id AS label_order_id,l.status AS request_status,w.sync_status,CAST(w.track_json AS CHAR),w.track_at,j.status
                 FROM logistics_package_waybill w
                 JOIN logistics_package p ON p.merchant_id=w.merchant_id AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
                 JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
                 JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
                 JOIN logistics_package_label_order l ON l.merchant_id=w.merchant_id AND l.id=w.label_order_id
+                LEFT JOIN logistics_package_provider_job j ON j.merchant_id=w.merchant_id
+                  AND j.package_waybill_id=w.id AND j.job_type='TRACK_SUBSCRIBE'
                 WHERE w.merchant_id=? AND w.fulfillment_id=? AND w.package_id=? AND w.id=?
                 """,r->r.next()?new WaybillView(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5),
                 r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),
                 r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),
                 r.getObject(17,LocalDateTime.class),r.getObject(18,LocalDateTime.class),r.getLong(19),r.getString(20),
-                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class)):null,
+                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class),r.getString(24)):null,
                 merchantId,fulfillmentId,packageId,waybillId);
         if(view==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
         return view;
@@ -739,12 +741,14 @@ public class PackageWaybillService {
                 JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
                 JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
                 JOIN logistics_package_label_order l ON l.merchant_id=w.merchant_id AND l.id=w.label_order_id
+                LEFT JOIN logistics_package_provider_job j ON j.merchant_id=w.merchant_id
+                  AND j.package_waybill_id=w.id AND j.job_type='TRACK_SUBSCRIBE'
                 WHERE w.merchant_id=? AND w.fulfillment_id=? AND w.package_id=? ORDER BY w.id DESC
                 """,(r,n)->new WaybillView(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5),
                 r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),
                 r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),
                 r.getObject(17,LocalDateTime.class),r.getObject(18,LocalDateTime.class),r.getLong(19),r.getString(20),
-                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class)),
+                r.getString(21),r.getString(22),r.getObject(23,LocalDateTime.class),r.getString(24)),
                 merchantId,fulfillmentId,packageId);
     }
 
@@ -851,7 +855,7 @@ public class PackageWaybillService {
             String carrierCode,String trackingNo,String status,String labelUrl,String labelOrderStatus,String printStatus,
             String cancelStatus,String providerTaskId,String providerErrorCode,String providerErrorMessage,
             LocalDateTime labelCreatedAt,LocalDateTime shippedAt,LocalDateTime cancelledAt,long labelOrderId,String requestStatus,
-            String syncStatus,String trackJson,LocalDateTime trackAt) {}
+            String syncStatus,String trackJson,LocalDateTime trackAt,String subscriptionStatus) {}
     private record PackageLocator(long orderId,String orderNo,long warehouseId) {}
     private record PackageCallbackLocator(long fulfillmentId,long orderId,String orderNo,long packageId) {}
     private record Fulfillment(long id,long orderId,long warehouseId,String status) {}
