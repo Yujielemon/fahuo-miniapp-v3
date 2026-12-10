@@ -420,7 +420,7 @@ public class PackageWaybillService {
                     ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
                 bad("PACKAGE_PRINT_STATE","当前包裹运单不允许确认打印");
             if(providerPrint) {
-                if(!"NON".equals(c.printType())||c.supportsTemplate())
+                if(!"NON".equals(c.printType()))
                     bad("PACKAGE_PROVIDER_PRINT_SCOPE","仅不返回模板且设置为 NON 的快递公司允许网点打印确认");
             } else {
                 if(!Set.of("IMAGE","HTML").contains(c.printType())||!StringUtils.hasText(c.labelUrl()))
