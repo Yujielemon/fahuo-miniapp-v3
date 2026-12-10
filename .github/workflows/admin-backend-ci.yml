@@ -108,8 +108,8 @@ jobs:
           reports = [
               (
                   "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
-                  24,
-                  "Existing MySQL integration suite",
+                  25,
+                  "Existing MySQL integration suite (including V45-1 package waybill schema)",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
