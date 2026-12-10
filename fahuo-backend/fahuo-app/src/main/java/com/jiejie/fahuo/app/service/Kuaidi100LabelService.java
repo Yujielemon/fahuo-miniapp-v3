@@ -546,14 +546,14 @@ public class Kuaidi100LabelService {
                 bad("KUAIDI100_PROVIDER_PRINT_STATE","电子面单申请状态尚未确认成功");
             LocalPrintContext context=jdbc.query("""
                     SELECT l.provider,l.status,l.label_order_status,l.label_url,l.print_status,
-                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template,t.status
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType')),c.supports_label_template,t.status,l.cancel_status
                     FROM logistics_waybill l
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                     JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
                     WHERE l.merchant_id=? AND l.id=? FOR UPDATE
                     """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
-                    r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8)):null,merchantId,waybillId);
+                    r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8),r.getString(9)):null,merchantId,waybillId);
             if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
             if(!"KUAIDI100".equals(context.provider())||!"ACTIVE".equals(context.waybillStatus())
                     ||context.supportsLabelTemplate())
