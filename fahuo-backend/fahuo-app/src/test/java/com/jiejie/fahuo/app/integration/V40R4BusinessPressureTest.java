@@ -291,6 +291,29 @@ class V40R4BusinessPressureTest {
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
     }
 
+    @Test void concurrentFirstInboundCreatesOneInventoryRowAndConservesStock()throws Exception{
+        Fixture f=fixture("first-inbound",0,0);
+        jdbc.update("DELETE FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",f.m,f.a,f.sku);
+        var first=f.warehouses.submit(f.m,f.actor,new AdminWarehouseService.OperationCommand(
+                key("first-inbound-a"),"INBOUND",f.a,null,f.sku,3L,"first inbound A"));
+        var second=f.warehouses.submit(f.m,f.actor,new AdminWarehouseService.OperationCommand(
+                key("first-inbound-b"),"INBOUND",f.a,null,f.sku,4L,"first inbound B"));
+        List<Callable<String>> approvals=List.of(
+                ()->f.warehouses.review(f.m,first.id(),f.reviewer,true,"approve first inbound").status(),
+                ()->f.warehouses.review(f.m,second.id(),f.reviewer,true,"approve second inbound").status());
+        assertEquals(List.of("APPROVED","APPROVED"),run(approvals));
+        assertEquals(7,onHand(f));
+        assertEquals(0,reserved(f));
+        assertEquals(1,id("SELECT COUNT(*) FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",f.m,f.a,f.sku));
+        assertEquals(2,id("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                  AND reference_type='INVENTORY_OPERATION' AND txn_type='INBOUND'
+                """,f.m,f.a,f.sku));
+        integrity(f);
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
     @Test void oppositeTransfersAndPurchaseReceiptsConserveStockAndCost()throws Exception{
         Fixture f=fixture("transfer",20,20);
         var purchase=new AdminPurchaseService(jdbc,tm,f.warehouses,new OperationLogService(jdbc));
