@@ -2733,4 +2733,43 @@ class Stage0MysqlIntegrationTest {
         assertEquals(0,service.analytics(999999L,java.time.LocalDate.now().minusDays(1),java.time.LocalDate.now().plusDays(1)).shareCount());
     }
 
+    @Test
+    void v45PackageWaybillSchemaIsTenantScopedAndSupportsOneActiveWaybillPerPackage() {
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_label_order'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.tables
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_provider_job'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
+                  AND column_name='track_json' AND data_type='json'
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
+                  AND index_name='uk_package_waybill_active' AND non_unique=0
+                """,Integer.class));
+        assertEquals(4,jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT seq_in_index) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_label_order'
+                  AND index_name='uk_package_label_request' AND non_unique=0
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.referential_constraints
+                WHERE constraint_schema=DATABASE() AND constraint_name='fk_package_provider_job_waybill'
+                """,Integer.class));
+    }
+
 }
