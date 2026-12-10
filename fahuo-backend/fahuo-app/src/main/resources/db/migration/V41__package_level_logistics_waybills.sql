@@ -120,8 +120,8 @@ CREATE TABLE logistics_package_provider_job (
 INSERT INTO sys_permission(permission_code,permission_name,permission_type,resource_path,http_method,status)
 VALUES
 ('LOGISTICS_PACKAGE_LABEL_CREATE','申请多仓包裹电子面单','API','/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}/waybill','POST',1),
-('LOGISTICS_PACKAGE_LABEL_CANCEL','取消多仓包裹电子面单','API','/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}/waybill/{waybillId}/cancel','POST',1),
-('LOGISTICS_PACKAGE_LABEL_PRINT','确认或复打多仓包裹电子面单','API','/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}/waybill/{waybillId}/print','POST',1),
+('LOGISTICS_PACKAGE_LABEL_CANCEL','取消多仓包裹电子面单','API','/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}/waybills/{waybillId}/cancel','POST',1),
+('LOGISTICS_PACKAGE_LABEL_PRINT','确认或复打多仓包裹电子面单','API','/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}/waybills/{waybillId}/print','POST',1),
 ('LOGISTICS_PACKAGE_SHIP','确认多仓包裹发货','API','/api/v1/admin/fulfillments/{fulfillmentId}/packages/{packageId}/ship','POST',1)
 ON DUPLICATE KEY UPDATE permission_name=VALUES(permission_name),status=VALUES(status);
 
