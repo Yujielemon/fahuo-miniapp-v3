@@ -32,6 +32,18 @@ interface PackageWorkspace {allocations:PackageAllocation[];packages:PackageRow[
 interface PackageItemCommand {orderItemId:number;quantity:number}
 interface PackageCommand {items:PackageItemCommand[];weightKg:number|null}
 interface CreatePackageCommand extends PackageCommand {requestKey:string}
+interface Carrier {carrierCode:string;carrierName:string;supportsCancel:boolean;supportsLabelTemplate:boolean}
+interface Waybill {
+  waybillId:number;fulfillmentId:number;packageId:number;packageNo:string;orderNo:string
+  carrierCode:string;trackingNo:string;status:string;labelUrl:string|null;labelOrderStatus:string
+  printStatus:string|null;cancelStatus:string|null;providerTaskId:string|null
+  providerErrorCode:string|null;providerErrorMessage:string|null;labelCreatedAt:string
+  shippedAt:string|null;cancelledAt:string|null;labelOrderId:number;requestStatus:string
+}
+interface LabelAttempt {
+  labelOrderId:number;carrierCode:string;status:string;trackingNo:string|null;labelUrl:string|null
+  providerCode:string|null;providerMessage:string|null;printType:string|null;createdAt:string;waybillId:number|null
+}
 
 const rows=ref<TaskRow[]>([]),warehouses=ref<Warehouse[]>([]),total=ref(0),page=ref(1)
 const state=ref('WAITING'),orderNo=ref(''),warehouseId=ref<number>()
@@ -41,11 +53,16 @@ const address=ref<Address|null>(null)
 const packageEditorVisible=ref(false),packageSaving=ref(false),packageRequestKey=ref('')
 const editingPackageId=ref<number|null>(null),packageQuantities=ref<Record<number,number|undefined>>({})
 const packageWeight=ref<number|undefined>(undefined)
+const waybillVisible=ref(false),waybillBusy=ref(false),activeParcel=ref<PackageRow|null>(null)
+const carriers=ref<Carrier[]>([]),waybills=ref<Waybill[]>([]),labelAttempts=ref<LabelAttempt[]>([])
+const selectedCarrier=ref(''),labelWeight=ref<number|undefined>(undefined),labelCargo=ref('服装'),labelRemark=ref('')
+const labelRequestKey=ref('')
 let requestSeq=0,detailSeq=0
 
 const statusLabels:Record<string,string>={
   WAITING:'待拣货',PICKING:'拣货中',PACKED:'全部包裹已打包',CANCELLED:'已取消',
   DRAFT:'待打包',PAID:'已付款',UNFULFILLED:'待发货',PARTIALLY_SHIPPED:'部分发货',
+  SHIPPED:'已发货',SIGNED:'已签收',
   AUTO_CREATE:'系统自动生成',START_PICKING:'开始拣货',PACK:'仓库任务完成打包',
   PACKAGE_CREATE:'创建包裹',PACKAGE_UPDATE:'修改包裹',PACKAGE_PACK:'完成包裹打包',PACKAGE_CANCEL:'取消包裹'
 }
@@ -175,6 +192,126 @@ async function cancelPackage(parcel:PackageRow){
   }catch(e){ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
 }
+async function openWaybillManager(parcel:PackageRow){
+  const task=detail.value?.task;if(!task)return
+  activeParcel.value=parcel
+  selectedCarrier.value=''
+  labelWeight.value=parcel.weightKg??undefined
+  labelCargo.value='服装'
+  labelRemark.value=''
+  labelRequestKey.value=crypto.randomUUID().replaceAll('-','')
+  waybillVisible.value=true
+  if(!carriers.value.length){
+    try{
+      const {data}=await http.get<ApiResponse<Carrier[]>>('/v1/admin/logistics/kuaidi100/carriers')
+      if(data.code!=='SUCCESS')throw new Error(data.message)
+      carriers.value=data.data
+    }catch(e){ElMessage.error(getErrorMessage(e))}
+  }
+  await refreshWaybillData()
+}
+async function refreshWaybillData(){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel)return
+  try{
+    const [waybillResponse,labelResponse]=await Promise.all([
+      http.get<ApiResponse<Waybill[]>>(base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills'),
+      http.get<ApiResponse<LabelAttempt[]>>(base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/label-orders')
+    ])
+    if(waybillResponse.data.code!=='SUCCESS')throw new Error(waybillResponse.data.message)
+    if(labelResponse.data.code!=='SUCCESS')throw new Error(labelResponse.data.message)
+    waybills.value=waybillResponse.data.data
+    labelAttempts.value=labelResponse.data.data
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+}
+async function applyPackageLabel(){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||waybillBusy.value)return
+  waybillBusy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybill',
+      {carrierCode:selectedCarrier.value||null,requestKey:labelRequestKey.value,
+       weight:labelWeight.value??null,cargo:labelCargo.value,remark:labelRemark.value||null}
+    )
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('包裹电子面单申请已处理')
+    labelRequestKey.value=crypto.randomUUID().replaceAll('-','')
+    await refreshWaybillData()
+    await open(task.fulfillmentId)
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
+async function reconcilePackageLabel(attempt:LabelAttempt){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||waybillBusy.value)return
+  waybillBusy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/label-orders/'+attempt.labelOrderId+'/reconcile')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('原面单申请已核对')
+    await refreshWaybillData()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
+async function cancelPackageWaybill(row:Waybill){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||waybillBusy.value)return
+  try{await ElMessageBox.confirm('将向快递100提交该包裹运单取消请求。结果未知时包裹不会解锁。','取消包裹电子面单')}catch{return}
+  waybillBusy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/cancel',
+      {note:'仓库包裹取消面单'})
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('取消请求已处理')
+    await refreshWaybillData()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
+async function confirmPackagePrint(row:Waybill,provider:boolean){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||waybillBusy.value)return
+  waybillBusy.value=true
+  try{
+    const mode=provider?'provider':'local'
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/print/'+mode)
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('已记录面单打印确认')
+    await refreshWaybillData()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
+async function reprintPackageWaybill(row:Waybill){
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||waybillBusy.value)return
+  waybillBusy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/print/reprint')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('已提交快递100复打请求')
+    await refreshWaybillData()
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
+async function shipPackage(parcel?:PackageRow){
+  const task=detail.value?.task,target=parcel??activeParcel.value
+  if(!task||!target||waybillBusy.value)return
+  try{await ElMessageBox.confirm('确认该包裹已交给快递员，并且面单打印完成？确认后将记录该包裹发货。','确认包裹发货')}catch{return}
+  waybillBusy.value=true
+  try{
+    const {data}=await http.post<ApiResponse<Waybill>>(
+      base+'/'+task.fulfillmentId+'/packages/'+target.packageId+'/ship')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('包裹已确认发货')
+    await refreshWaybillData()
+    await refreshCurrent(task.fulfillmentId)
+  }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{waybillBusy.value=false}
+}
 async function refreshCurrent(id:number){
   await load()
   if(visible.value)await open(id)
@@ -207,6 +344,9 @@ onMounted(async()=>{
           <el-option label="待拣货" value="WAITING"/>
           <el-option label="拣货中" value="PICKING"/>
           <el-option label="全部包裹已打包" value="PACKED"/>
+          <el-option label="部分包裹已发货" value="PARTIALLY_SHIPPED"/>
+          <el-option label="全部已发货" value="SHIPPED"/>
+          <el-option label="已签收" value="SIGNED"/>
           <el-option label="已取消" value="CANCELLED"/>
           <el-option label="全部" value="ALL"/>
         </el-select>
@@ -289,11 +429,13 @@ onMounted(async()=>{
           <el-table-column prop="totalQuantity" label="商品总数" width="95"/>
           <el-table-column label="重量(kg)" width="100"><template #default="{row}">{{row.weightKg??'—'}}</template></el-table-column>
           <el-table-column prop="packedAt" label="打包时间" min-width="175"/>
-          <el-table-column label="操作" min-width="230" fixed="right">
+          <el-table-column label="操作" min-width="330" fixed="right">
             <template #default="{row}">
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="primary" @click="openPackageEditor(row)">编辑</el-button>
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="success" :loading="busy" @click="packPackage(row)">完成打包</el-button>
               <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="danger" :loading="busy" @click="cancelPackage(row)">取消草稿</el-button>
+              <el-button v-if="['PACKED','SHIPPED'].includes(row.status)&&auth.hasPermission('LOGISTICS_READ')" link type="primary" @click="openWaybillManager(row)">面单 / 物流</el-button>
+              <el-button v-if="row.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="success" @click="shipPackage(row)">确认发货</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -311,6 +453,64 @@ onMounted(async()=>{
           <el-table-column prop="createdAt" label="时间" min-width="175"/>
         </el-table>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="waybillVisible" title="包裹电子面单与发货" width="min(1050px,96vw)" append-to-body>
+      <template v-if="activeParcel&&detail">
+        <el-descriptions :column="2" border>
+          <el-descriptions-item label="包裹编号">{{activeParcel.packageNo}}</el-descriptions-item>
+          <el-descriptions-item label="包裹状态">{{packageStatusLabel(activeParcel.status)}}</el-descriptions-item>
+          <el-descriptions-item label="订单号">{{detail.task.orderNo}}</el-descriptions-item>
+          <el-descriptions-item label="发货仓库">{{detail.task.warehouseName}}</el-descriptions-item>
+        </el-descriptions>
+        <el-form v-if="activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CREATE')" inline style="margin-top:16px">
+          <el-form-item label="快递公司">
+            <el-select v-model="selectedCarrier" clearable filterable placeholder="按仓库优先级自动选择" style="width:230px">
+              <el-option v-for="carrier in carriers" :key="carrier.carrierCode" :label="carrier.carrierName" :value="carrier.carrierCode"/>
+            </el-select>
+          </el-form-item>
+          <el-form-item label="重量(kg)">
+            <el-input-number v-model="labelWeight" :min="0.001" :max="1000" :precision="3"/>
+          </el-form-item>
+          <el-form-item label="货物名称"><el-input v-model="labelCargo" maxlength="96" style="width:120px"/></el-form-item>
+          <el-form-item label="备注"><el-input v-model="labelRemark" maxlength="255" style="width:160px"/></el-form-item>
+          <el-form-item><el-button type="primary" :loading="waybillBusy" @click="applyPackageLabel">申请电子面单</el-button></el-form-item>
+        </el-form>
+        <h3>面单申请记录</h3>
+        <el-table :data="labelAttempts" size="small" border>
+          <el-table-column prop="carrierCode" label="快递公司" min-width="110"/>
+          <el-table-column prop="status" label="申请状态" width="100"/>
+          <el-table-column prop="trackingNo" label="运单号" min-width="150"/>
+          <el-table-column prop="providerMessage" label="返回信息" min-width="180"/>
+          <el-table-column prop="createdAt" label="申请时间" min-width="170"/>
+          <el-table-column label="操作" width="100">
+            <template #default="{row}">
+              <el-button v-if="['PENDING','UNKNOWN'].includes(row.status)&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CREATE')" link type="warning" :loading="waybillBusy" @click="reconcilePackageLabel(row)">核对结果</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <h3>包裹运单</h3>
+        <el-table :data="waybills" size="small" border>
+          <el-table-column prop="carrierCode" label="快递公司" min-width="105"/>
+          <el-table-column prop="trackingNo" label="运单号" min-width="155"/>
+          <el-table-column prop="status" label="运单状态" width="90"/>
+          <el-table-column prop="printStatus" label="打印状态" width="90"/>
+          <el-table-column label="面单" width="80">
+            <template #default="{row}"><a v-if="row.labelUrl" :href="row.labelUrl" target="_blank" rel="noopener">打开面单</a><span v-else>—</span></template>
+          </el-table-column>
+          <el-table-column label="操作" min-width="310">
+            <template #default="{row}">
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-alert title="申请结果未知时必须核对原请求；面单未打印确认成功前不能确认发货。一个包裹只允许有一个有效运单。" type="info" :closable="false" style="margin-top:12px"/>
+      </template>
+      <template #footer><el-button @click="waybillVisible=false">关闭</el-button></template>
     </el-dialog>
 
     <el-dialog v-model="packageEditorVisible" :title="editingPackageId===null?'新增包裹草稿':'编辑包裹草稿'" width="min(850px,94vw)" append-to-body>
