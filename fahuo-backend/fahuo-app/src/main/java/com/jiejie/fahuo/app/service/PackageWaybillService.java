@@ -388,8 +388,11 @@ public class PackageWaybillService {
                         WHERE merchant_id=? AND id=? AND status='ACTIVE' AND cancel_status='PENDING'
                         """,merchantId,waybillId);
                 if(changed!=1)throw new IllegalStateException("包裹运单取消状态已变化");
-                jdbc.update("UPDATE logistics_package_label_order SET status='CANCELLED' WHERE merchant_id=? AND provider_order_no=?",
-                        merchantId,c.providerOrderNo());
+                int labelChanged=jdbc.update("""
+                        UPDATE logistics_package_label_order SET status='CANCELLED'
+                        WHERE merchant_id=? AND provider_order_no=? AND status='SUCCESS'
+                        """,merchantId,c.providerOrderNo());
+                if(labelChanged!=1)throw new IllegalStateException("面单申请状态已变化，取消结果需要人工核对");
                 logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_CANCEL_SUCCESS","LOGISTICS_PACKAGE_WAYBILL",
                         waybillId,"快递100包裹面单取消成功",null,null);
             });
