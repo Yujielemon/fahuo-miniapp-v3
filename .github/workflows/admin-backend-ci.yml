@@ -26,6 +26,7 @@ on:
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
       - fix/v40-2a-final-cross-warehouse-concurrency
+      - fix/v47-admin-assign-warehouse
   pull_request:
     branches:
       - main
