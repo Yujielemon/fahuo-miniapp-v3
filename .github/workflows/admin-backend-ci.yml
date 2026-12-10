@@ -3,7 +3,7 @@ name: Admin and Backend CI
 # Push and pull_request events for the same source branch share one slot.
 # A newer commit supersedes stale queued/in-progress builds for that branch.
 concurrency:
-  group: admin-backend-ci-${{ github.head_ref || github.ref_name }}
+  group: admin-backend-ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 on:
@@ -24,7 +24,6 @@ on:
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
-      - fix/v40-2a-final-cross-warehouse-concurrency
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
