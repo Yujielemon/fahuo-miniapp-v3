@@ -94,6 +94,11 @@ function scheduleClose(): void {
   }, 180)
 }
 function toggleMenu(key: string): void {
+  // On desktop, hover opens the menu; clicking must not close it immediately.
+  if (typeof window !== 'undefined' && !window.matchMedia('(max-width: 640px)').matches) {
+    openGroup.value = key
+    return
+  }
   openGroup.value = openGroup.value === key ? null : key
 }
 function groupIsActive(group: MenuGroup): boolean {
