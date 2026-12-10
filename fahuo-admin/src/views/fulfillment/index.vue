@@ -39,7 +39,7 @@ interface Waybill {
   printStatus:string|null;cancelStatus:string|null;providerTaskId:string|null
   providerErrorCode:string|null;providerErrorMessage:string|null;labelCreatedAt:string
   shippedAt:string|null;cancelledAt:string|null;labelOrderId:number;requestStatus:string
-  syncStatus:string|null;trackJson:string|null;trackAt:string|null
+  syncStatus:string|null;trackJson:string|null;trackAt:string|null;subscriptionStatus:string|null
 }
 interface LabelAttempt {
   labelOrderId:number;carrierCode:string;status:string;trackingNo:string|null;labelUrl:string|null
@@ -510,7 +510,8 @@ onMounted(async()=>{
           <el-table-column prop="trackingNo" label="运单号" min-width="155"/>
           <el-table-column prop="status" label="运单状态" width="90"/>
           <el-table-column prop="printStatus" label="打印状态" width="90"/>
-          <el-table-column prop="syncStatus" label="轨迹订阅" width="95"/>
+          <el-table-column prop="subscriptionStatus" label="订阅任务" width="105"/>
+          <el-table-column prop="syncStatus" label="轨迹同步" width="95"/>
           <el-table-column label="面单" width="80">
             <template #default="{row}"><a v-if="row.labelUrl" :href="row.labelUrl" target="_blank" rel="noopener">打开面单</a><span v-else>—</span></template>
           </el-table-column>
@@ -521,7 +522,7 @@ onMounted(async()=>{
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='SHIPPED'&&row.syncStatus!=='SUCCESS'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='SHIPPED'&&row.subscriptionStatus==='DEAD'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
             </template>
           </el-table-column>
         </el-table>
