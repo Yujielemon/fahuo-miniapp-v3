@@ -216,8 +216,6 @@ public class ConsumerOrderService {
             return loadOrder(principal,prior.id());
         }
 
-        // Acquire every candidate warehouse in numeric order before any product/inventory lock.
-        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId());
         lockCart(principal);
         List<CartLine> lines = findSelectedCartLines(principal, true);
         if (lines.isEmpty()) {
@@ -229,6 +227,11 @@ public class ConsumerOrderService {
         if (lines.stream().anyMatch(line -> !line.sellable())) {
             throw BusinessException.conflict("SKU_UNAVAILABLE", "所选商品中存在已下架或停用规格，请返回购物车检查");
         }
+
+        // Fence only warehouses which currently hold inventory for this cart's SKUs.
+        // Parent rows use FOR SHARE; the exact inventory rows below remain FOR UPDATE.
+        var lockedWarehouses=WarehouseStockLocks.checkoutWarehouses(jdbc,principal.merchantId(),
+                lines.stream().map(CartLine::skuId).toList());
 
         AddressView address = findAndLockAddress(principal, addressId);
         Map<String, QuoteLine> quoteByScope = quoteLines(principal, lines);
@@ -769,12 +772,12 @@ public class ConsumerOrderService {
         return rows.get(0);
     }
 
-    private BigDecimal findShippingFee(long merchantId, boolean lock) {
+    private BigDecimal findShippingFee(long merchantId, boolean lockShared) {
         List<BigDecimal> fees = jdbc.query("""
                 SELECT flat_shipping_fee
                 FROM merchant_shipping_config
                 WHERE merchant_id=? AND status=1 AND flat_shipping_fee IS NOT NULL
-                """ + (lock ? " FOR UPDATE" : ""),
+                """ + (lockShared ? " FOR SHARE" : ""),
                 (rs, rowNum) -> rs.getBigDecimal("flat_shipping_fee"), merchantId);
         return fees.isEmpty() ? null : fees.get(0);
     }
