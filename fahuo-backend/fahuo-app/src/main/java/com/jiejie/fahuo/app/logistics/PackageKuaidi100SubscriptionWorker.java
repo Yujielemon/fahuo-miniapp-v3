@@ -35,7 +35,7 @@ public class PackageKuaidi100SubscriptionWorker {
             PackageWaybill state=jdbc.query("""
                     SELECT w.status,p.status FROM logistics_package_waybill w
                     JOIN logistics_package p ON p.merchant_id=w.merchant_id AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
-                    WHERE w.merchant_id=? AND w.id=? FOR UPDATE
+                    WHERE w.merchant_id=? AND w.id=?
                     """,r->r.next()?new PackageWaybill(r.getString(1),r.getString(2)):null,merchantId,waybillId);
             if(state==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
             if(!"ACTIVE".equals(state.waybillStatus())||!"SHIPPED".equals(state.packageStatus()))
