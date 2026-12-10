@@ -26,6 +26,7 @@ on:
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
       - fix/v40-2a-final-cross-warehouse-concurrency
+      - test/v45-1-package-behavior-concurrency
   pull_request:
     branches:
       - main
@@ -40,6 +41,7 @@ on:
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
+      - feat/v45-1-package-logistics
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
