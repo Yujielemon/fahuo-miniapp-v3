@@ -25,6 +25,7 @@ CREATE TABLE logistics_package_label_order (
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
     PRIMARY KEY(id),
+    UNIQUE KEY uk_package_label_merchant_id(merchant_id,id),
     UNIQUE KEY uk_package_label_request(merchant_id,request_key),
     UNIQUE KEY uk_package_label_provider_order(merchant_id,provider_order_no),
     KEY idx_package_label_scope(merchant_id,fulfillment_id,package_id,id),
