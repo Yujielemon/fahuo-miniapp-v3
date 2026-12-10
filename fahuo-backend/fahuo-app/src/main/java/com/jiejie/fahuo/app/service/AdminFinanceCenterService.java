@@ -91,7 +91,7 @@ public class AdminFinanceCenterService {
         if(!Set.of("APPROVED","CLOSED").contains(status))bad("FINANCE_PURCHASE_STATE","采购单尚未通过审批");
     }
     // Purchase receipt/return approval also acquires the merchant lock first.
-    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR UPDATE",r->r.next()?r.getLong(1):null,m)==null)missing();}
+    private void merchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR SHARE",r->r.next()?r.getLong(1):null,m)==null)missing();}
     private RecordView require(long m,long id,boolean lock){RecordView r=jdbc.query(RECORD+" WHERE merchant_id=? AND id=?"+(lock?" FOR UPDATE":""),rs->rs.next()?record(rs):null,m,id);if(r==null)missing();return r;}
     private RecordView record(java.sql.ResultSet r)throws java.sql.SQLException{return new RecordView(r.getLong(1),r.getString(2),r.getObject(3,Long.class),r.getString(4),r.getBigDecimal(5),r.getObject(6,LocalDate.class),r.getString(7),r.getString(8),r.getLong(9),r.getObject(10,Long.class),r.getString(11),r.getObject(12,LocalDateTime.class));}
     private Settlement settlement(java.sql.ResultSet r)throws java.sql.SQLException{
