@@ -295,7 +295,7 @@ class V40R4BusinessPressureTest {
         Fixture f=fixture("transfer",20,20);
         var purchase=new AdminPurchaseService(jdbc,tm,f.warehouses,new OperationLogService(jdbc));
         var supplier=purchase.saveSupplier(f.m,null,f.actor,new AdminPurchaseService.SupplierCommand("SUP","supplier","test","13800138000",null,null,1));
-        var po=purchase.create(f.m,f.actor,new AdminPurchaseService.Create(key("po"),supplier.id(),f.a,null,List.of(new AdminPurchaseService.Line(f.sku,6L,new BigDecimal("20.00")))));
+        var po=purchase.create(f.m,f.actor,new AdminPurchaseService.Create(key("purchase"),supplier.id(),f.a,null,List.of(new AdminPurchaseService.Line(f.sku,6L,new BigDecimal("20.00")))));
         purchase.reviewOrder(f.m,po.id(),f.reviewer,true,"采购");
         long item=purchase.detail(f.m,po.id()).items().get(0).id();
         for(int round=0;round<3;round++){
