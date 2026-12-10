@@ -13,7 +13,7 @@ import java.util.*;
 @Service
 public class AdminFinanceCenterService {
     private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final OperationLogService logs;
-    public AdminFinanceCenterService(JdbcTemplate jdbc,PlatformTransactionManager manager,OperationLogService logs){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);this.logs=logs;}
+    public AdminFinanceCenterService(JdbcTemplate jdbc,PlatformTransactionManager manager,OperationLogService logs){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;}
     private static final String RECORD="SELECT id,record_type,purchase_id,voucher_no,amount,occurred_on,reason,status,created_by,reviewed_by,review_note,created_at FROM finance_record";
     private static final String PURCHASE="""
         SELECT o.id,o.purchase_no,o.supplier_id,o.supplier_name_snapshot,
