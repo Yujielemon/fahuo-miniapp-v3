@@ -306,10 +306,17 @@ public class Kuaidi100LabelService {
                     return null;
                 }
                 if(existing!=null) {
-                    String tracking=jdbc.query("SELECT tracking_no FROM logistics_waybill WHERE merchant_id=? AND id=?",
-                            r->r.next()?r.getString(1):null,merchantId,existing);
-                    if(Objects.equals(tracking,response.trackingNo()))return getWaybill(merchantId,existing);
-                    bad("KUAIDI100_ACTIVE_WAYBILL","已存在其他有效运单，禁止覆盖");
+                    // Another request won the active-waybill race while this provider call was in flight.
+                    // Keep the provider response for manual reconciliation; never silently leave this attempt PENDING.
+                    jdbc.update("""
+                            UPDATE logistics_label_order SET status='UNKNOWN',tracking_no=?,kuaidi100_task_id=?,
+                            kd_com_order_num=?,label_url=?,provider_code='LOCAL_STATE_CHANGED',
+                            provider_message='本次申请返回时任务已有其他有效运单；须核对快递100外部结果',
+                            response_snapshot=CAST(? AS JSON)
+                            WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
+                            """,response.trackingNo(),response.taskId(),response.carrierOrderNo(),response.labelUrl(),
+                            responseJson,merchantId,prepared.labelOrderId());
+                    return null;
                 }
                 jdbc.update("""
                         INSERT INTO logistics_waybill
