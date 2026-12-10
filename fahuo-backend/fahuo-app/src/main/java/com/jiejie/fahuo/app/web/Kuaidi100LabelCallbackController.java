@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.web;
 
 import com.jiejie.fahuo.app.service.Kuaidi100LabelService;
+import com.jiejie.fahuo.app.service.PackageWaybillService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,11 +23,12 @@ import java.util.Map;
 public class Kuaidi100LabelCallbackController {
     private static final Logger log=LoggerFactory.getLogger(Kuaidi100LabelCallbackController.class);
     private final Kuaidi100LabelService labels;
+    private final PackageWaybillService packageWaybills;
     private final String salt;
 
-    public Kuaidi100LabelCallbackController(Kuaidi100LabelService labels,
+    public Kuaidi100LabelCallbackController(Kuaidi100LabelService labels,PackageWaybillService packageWaybills,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String salt) {
-        this.labels=labels;this.salt=salt==null?"":salt.trim();
+        this.labels=labels;this.packageWaybills=packageWaybills;this.salt=salt==null?"":salt.trim();
     }
 
     @PostMapping(value="/api/v1/logistics/kuaidi100/label/callback",
@@ -47,7 +49,8 @@ public class Kuaidi100LabelCallbackController {
                     .body(Map.of("result",false,"returnCode","401","message","签名验证失败"));
         }
         try {
-            if(!labels.applyLabelCallback(taskId,param,pushType,type))
+            if(!labels.applyLabelCallback(taskId,param,pushType,type)
+                    &&!packageWaybills.applyLabelCallback(taskId,param,pushType,type))
                 return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                         .body(Map.of("result",false,"returnCode","503","message","运单尚未登记，请稍后重试"));
             return ResponseEntity.ok(Map.of("result",true,"returnCode","200","message","成功"));
