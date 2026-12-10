@@ -10,6 +10,7 @@ on:
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
+      - fix/v43-payment-center-hardening
   pull_request:
     branches:
       - main
@@ -18,6 +19,7 @@ on:
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - integration/v40-2a-final-assembly
 
 permissions:
   contents: read
