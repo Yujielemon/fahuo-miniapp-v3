@@ -5,7 +5,7 @@ from pathlib import Path
 
 root = Path("miniprogram")
 config = json.loads((root / "app.json").read_text(encoding="utf-8"))
-palette = {"#17634E", "#124638", "#EAF4EF", "#202B28", "#45544E", "#5F6E67", "#DCE5DF", "#F5F7F5", "#FFFFFF", "#EFF3F0", "#B83E2D", "#20734E", "#92510D", "#A63830", "#FFF1EE", "#E0F0E9", "#087C48"}
+palette = {"#17634E", "#124638", "#EAF4EF", "#202B28", "#45544E", "#5F6E67", "#DCE5DF", "#F5F7F5", "#FFFFFF", "#EFF3F0", "#B83E2D", "#20734E", "#92510D", "#A63830", "#FFF1EE", "#E0F0E9", "#087C48", "#F0F7F3", "#B9D8C8", "#4C6258", "#174F3D"}
 assert config["window"]["backgroundColor"].upper() == "#F5F7F5"
 assert '@import "styles/foundation.wxss";' in (root / "app.wxss").read_text(encoding="utf-8")
 assert (root / "styles/foundation.wxss").is_file()
@@ -28,6 +28,7 @@ for foreground, background in [
     ("#202B28", "#FFFFFF"), ("#5F6E67", "#FFFFFF"),
     ("#5F6E67", "#F5F7F5"), ("#5F6E67", "#EAF4EF"),
     ("#FFFFFF", "#17634E"), ("#FFFFFF", "#087C48"),
+    ("#174F3D", "#F0F7F3"), ("#4C6258", "#F0F7F3"),
     ("#B83E2D", "#FFFFFF"), ("#A63830", "#FFF1EE"),
 ]:
     high, low = sorted((luminance(foreground), luminance(background)), reverse=True)

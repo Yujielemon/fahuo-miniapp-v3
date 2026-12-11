@@ -10,6 +10,7 @@ on:
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
+      - fix/v42-1-wechat-profile-consent
   pull_request:
     branches:
       - main

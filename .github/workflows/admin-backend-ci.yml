@@ -30,6 +30,7 @@ on:
       - fix/v49-kuaidi100-extensions
       - fix/v46-payment-review-auto-resolve
       - fix/v48-wechat-address-import
+      - fix/v42-1-wechat-profile-consent
       - fix/warehouse-empty-items-guard
   pull_request:
     branches:
@@ -267,7 +268,7 @@ jobs:
 
   admin-build:
     name: Admin Vue production build
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, fahuo-ci]
     steps:
       - name: Checkout SHA-256 repository
         env:
