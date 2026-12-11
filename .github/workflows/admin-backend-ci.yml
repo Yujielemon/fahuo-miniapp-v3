@@ -30,6 +30,7 @@ on:
       - fix/v49-kuaidi100-extensions
       - fix/v46-payment-review-auto-resolve
       - fix/v48-wechat-address-import
+      - fix/v42-1-wechat-profile-consent
   pull_request:
     branches:
       - main
