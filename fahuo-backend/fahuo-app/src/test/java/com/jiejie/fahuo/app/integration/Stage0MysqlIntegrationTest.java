@@ -1777,7 +1777,7 @@ class Stage0MysqlIntegrationTest {
             packageWaybills.confirmShipped(merchantId,fulfillmentActor,fulfillmentB,packageBId);
             assertEquals("SHIPPED",jdbc.queryForObject("""
                     SELECT status FROM logistics_package WHERE merchant_id=? AND id=?
-                    """,String.class,packageBId));
+                    """,String.class,merchantId,packageBId));
             assertEquals("SHIPPED",jdbc.queryForObject("""
                     SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?
                     """,String.class,merchantId,toPay.orderId()));
