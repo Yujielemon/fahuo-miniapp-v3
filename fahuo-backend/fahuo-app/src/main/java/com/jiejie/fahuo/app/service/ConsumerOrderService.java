@@ -1062,7 +1062,6 @@ return new OrderView(
             boolean multiWarehouseStockAvailable) {
         public ConfirmationView {
             items = List.copyOf(items);
-            packageShipments = List.copyOf(packageShipments);
             addresses = List.copyOf(addresses);
             blockingReasons = List.copyOf(blockingReasons);
         }
