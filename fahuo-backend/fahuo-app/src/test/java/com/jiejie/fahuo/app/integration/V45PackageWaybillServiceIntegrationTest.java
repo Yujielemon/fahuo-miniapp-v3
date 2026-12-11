@@ -566,6 +566,13 @@ class V45PackageWaybillServiceIntegrationTest {
     @Test
     void printCallbackVersusShipmentNeverShipsBeforePrintIsConfirmed() throws Exception {
         var label = createLabel(fulfillmentB, packageB, carrierB, "V45IT-RACE-PRINT-REQUEST-0001");
+        assertEquals("PENDING", label.printStatus());
+        BusinessException printNotReady = assertThrows(BusinessException.class,
+                () -> waybills.confirmShipped(merchantId, actorId, fulfillmentB, packageB));
+        assertEquals("PACKAGE_SHIP_PRINT_NOT_READY", printNotReady.getCode(),
+                "打印未确认时必须拒绝发货");
+        assertEquals("PACKED", packageStatus(packageB));
+        assertEquals(0L, providerJobCount(label.waybillId()));
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);
         ExecutorService pool = Executors.newFixedThreadPool(2);
@@ -582,13 +589,21 @@ class V45PackageWaybillServiceIntegrationTest {
                     waybills.confirmShipped(merchantId, actorId, fulfillmentB, packageB);
                     return "SHIPPED";
                 } catch (BusinessException blocked) {
-                    return "BLOCKED";
+                    return blocked.getCode();
                 }
             });
             assertTrue(ready.await(5, TimeUnit.SECONDS));
             start.countDown();
             assertTrue(callback.get(20, TimeUnit.SECONDS));
-            shipment.get(20, TimeUnit.SECONDS);
+            String shipmentResult = shipment.get(20, TimeUnit.SECONDS);
+            if ("SHIPPED".equals(shipmentResult)) {
+                assertEquals("SHIPPED", packageStatus(packageB),
+                        "并发发货成功只能发生在打印回调确认之后");
+            } else {
+                assertEquals("PACKAGE_SHIP_PRINT_NOT_READY", shipmentResult,
+                        "打印未确认时并发发货必须以打印未就绪拒绝");
+                assertEquals("PACKED", packageStatus(packageB));
+            }
         } finally {
             start.countDown();
             pool.shutdownNow();
