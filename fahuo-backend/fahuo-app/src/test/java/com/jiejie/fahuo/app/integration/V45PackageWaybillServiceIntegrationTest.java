@@ -694,6 +694,9 @@ class V45PackageWaybillServiceIntegrationTest {
     @Test
     void unshippedMultiWarehouseRestockRequiresPackageWaybillsVoidedAndRestoresStock() {
         var label=createLabel(fulfillmentA,packageA,"shunfeng","V50P02-RESTOCK-LABEL-0001");
+        long skuId=jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='V45IT-SKU'",
+                Long.class,merchantId);
         long paymentId=jdbc.queryForObject(
                 "SELECT id FROM payment_transaction WHERE merchant_id=? AND order_id=?",
                 Long.class,merchantId,orderId);
