@@ -268,7 +268,7 @@ jobs:
 
   admin-build:
     name: Admin Vue production build
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, linux, x64, fahuo-ci]
     steps:
       - name: Checkout SHA-256 repository
         env:
