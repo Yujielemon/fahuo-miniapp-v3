@@ -317,7 +317,7 @@ class V45PackageWaybillServiceIntegrationTest {
                 INSERT INTO logistics_package
                     (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,selection_mode,status)
                 VALUES(?,?,?,?,?,?,?,'PACKED')
-                """, merchantId, fulfillmentId, orderId, warehouseId, packageNo, requestKey, "MANUAL");
+                """, merchantId, fulfillmentId, orderId, warehouseId, packageNo, requestKey, "AUTO");
         long packageId = jdbc.queryForObject(
                 "SELECT id FROM logistics_package WHERE merchant_id=? AND package_no=?",
                 Long.class, merchantId, packageNo);
