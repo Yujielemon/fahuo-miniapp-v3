@@ -4,11 +4,30 @@
  <block wx:elif="{{order}}">
   <view class="summary-card">
    <view class="summary-title">物流信息</view>
-   <view class="provider">{{shipment?providerText:'商家尚未登记发货'}}</view>
+   <view class="provider">{{shipment?providerText:(packageShipments.length?'多仓包裹独立物流':'商家尚未登记发货')}}</view>
    <view wx:if="{{shipment}}" class="tracking-row"><text>{{shipment.carrierName}}</text><text class="tracking">{{shipment.trackingNo}}</text><text class="copy" bindtap="copyTracking">复制</text></view>
    <view wx:if="{{shipment}}" class="meta">商家确认发货：{{shipment.shippedText}}</view>
    <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}</view>
    <view wx:if="{{shipment}}" class="sync-state">{{syncText}}</view>
+  </view>
+  <view wx:if="{{packageShipments.length}}" class="timeline-card">
+   <view class="section-title">多仓包裹物流</view>
+   <view wx:for="{{packageShipments}}" wx:key="packageId" class="package-card">
+    <view class="package-title">{{item.warehouseName}} · {{item.packageNo}}</view>
+    <view class="meta">状态：{{item.status === 'SIGNED' ? '已签收' : item.status === 'SHIPPED' ? '已发货' : item.status === 'PACKED' ? '已打包' : '待发货'}}</view>
+    <view wx:if="{{item.trackingNo}}" class="tracking-row"><text>{{item.carrierName}}</text><text class="tracking">{{item.trackingNo}}</text></view>
+    <view wx:if="{{item.shippedText}}" class="meta">商家确认发货：{{item.shippedText}}</view>
+    <view wx:if="{{item.trackText}}" class="meta">轨迹更新时间：{{item.trackText}}</view>
+    <view wx:for="{{item.tracks}}" wx:for-item="track" wx:key="key" class="track-row">
+     <view class="track-rail"><view class="dot {{index===0?'latest':''}}"></view><view wx:if="{{index!==item.tracks.length-1}}" class="line"></view></view>
+     <view class="track-body">
+      <view class="track-title">{{track.typeLabel}}</view>
+      <view class="track-desc">{{track.description}}</view>
+      <view class="track-time">{{track.displayTime}}</view>
+     </view>
+    </view>
+    <view wx:if="{{!item.tracks.length}}" class="hint">{{item.trackingNo?'该包裹暂时没有物流轨迹，系统会独立同步。':'该包裹尚未申请面单或确认发货。'}}</view>
+   </view>
   </view>
   <view wx:if="{{eta}}" class="summary-card">
    <view class="summary-title">预计送达</view>
@@ -48,7 +67,7 @@
    <view class="empty-title">暂无物流轨迹</view>
    <view class="hint">商家登记发货不代表快递已经揽收。物流平台暂未返回轨迹，请稍后再查询。</view>
   </view>
-  <view wx:else class="empty-card">
+  <view wx:elif="{{!packageShipments.length}}" class="empty-card">
    <view class="empty-title">等待商家发货</view>
    <view class="hint">订单尚无已确认发货的物流信息。</view>
   </view>

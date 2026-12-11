@@ -93,6 +93,24 @@ public class AdminRefundRestockService {
                 """,(r,n)->new PackageState(r.getLong(1),r.getString(2)),m,o.id());
             if(packages.stream().anyMatch(p->!Set.of("DRAFT","PACKED","CANCELLED").contains(p.status())))
                 bad("RESTOCK_MULTI_PACKAGE","订单包裹已进入发货或签收阶段，不能按未发货流程恢复库存");
+            List<Long> unresolvedPackageLabels=jdbc.query("""
+                SELECT l.id FROM logistics_package_label_order l
+                JOIN logistics_package p ON p.merchant_id=l.merchant_id
+                  AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
+                WHERE l.merchant_id=? AND p.order_id=? AND l.status IN ('PENDING','UNKNOWN')
+                ORDER BY l.fulfillment_id,l.package_id,l.id FOR UPDATE
+                """,(r,n)->r.getLong(1),m,o.id());
+            if(!unresolvedPackageLabels.isEmpty())
+                bad("RESTOCK_PACKAGE_LABEL_RESULT_UNKNOWN","包裹电子面单申请仍在处理中或结果未知，须先核对外部运单");
+            List<Long> activePackageWaybills=jdbc.query("""
+                SELECT w.id FROM logistics_package_waybill w
+                JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                  AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                WHERE w.merchant_id=? AND p.order_id=? AND w.status='ACTIVE'
+                ORDER BY w.fulfillment_id,w.package_id,w.id FOR UPDATE
+                """,(r,n)->r.getLong(1),m,o.id());
+            if(!activePackageWaybills.isEmpty())
+                bad("RESTOCK_PACKAGE_WAYBILL_ACTIVE","仍有有效包裹电子面单，须先取消并核实所有包裹运单后才能恢复库存");
         }
         if(!OrderReservationIntegrity.matches(jdbc,m,o.id(),"DEDUCTED"))
             bad("RESTOCK_ITEMS","订单商品与原仓扣减明细不一致");

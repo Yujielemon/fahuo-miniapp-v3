@@ -955,7 +955,25 @@ public class ConsumerOrderService {
                         provider,r.getString(7),r.getInt(8),refreshSupported);
                 },principal.merchantId(),orderId);
 
-        return new OrderView(
+                 List<PackageShipmentView> packageShipments=jdbc.query("""
+                 SELECT p.id AS package_id,p.package_no,p.status,wh.warehouse_name,
+                        COALESCE(c.carrier_name,w.carrier_code) AS carrier_name,w.tracking_no,w.shipped_at,
+                        CAST(w.track_json AS CHAR) AS track_json,w.track_at
+                 FROM logistics_package p
+                 JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
+                 JOIN warehouse wh ON wh.merchant_id=p.merchant_id AND wh.id=p.warehouse_id
+                 LEFT JOIN logistics_package_waybill w ON w.merchant_id=p.merchant_id
+                   AND w.fulfillment_id=p.fulfillment_id AND w.package_id=p.id AND w.status='ACTIVE'
+                 LEFT JOIN logistics_carrier c ON c.carrier_code=w.carrier_code
+                 WHERE p.merchant_id=? AND p.order_id=? AND p.status<>'CANCELLED'
+                 ORDER BY f.warehouse_id,p.id
+                 """,(rs,rowNum)->new PackageShipmentView(
+                 rs.getLong("package_id"),rs.getString("package_no"),rs.getString("status"),
+                 rs.getString("warehouse_name"),rs.getString("carrier_name"),rs.getString("tracking_no"),
+                 rs.getObject("shipped_at",LocalDateTime.class),readTracks(rs.getString("track_json")),
+                 rs.getObject("track_at",LocalDateTime.class)),principal.merchantId(),orderId);
+
+return new OrderView(
                 order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
                 order.fulfillmentStatus(), order.currency(), order.itemAmount(),
                 order.discountAmount(), order.shippingFee(), order.payableAmount(),
@@ -963,7 +981,7 @@ public class ConsumerOrderService {
                 order.recipientName(), order.recipientPhone(),
                 readJsonMap(order.addressSnapshot()), order.remark(),
                 order.createdAt(), order.paymentDeadlineAt(), order.paidAt(),
-                order.closedAt(), List.copyOf(items),shipment);
+                order.closedAt(), List.copyOf(items),shipment,packageShipments);
     }
 
     private Map<String, Object> readJsonMap(String json) {
@@ -1044,6 +1062,7 @@ public class ConsumerOrderService {
             boolean multiWarehouseStockAvailable) {
         public ConfirmationView {
             items = List.copyOf(items);
+            packageShipments = List.copyOf(packageShipments);
             addresses = List.copyOf(addresses);
             blockingReasons = List.copyOf(blockingReasons);
         }
@@ -1062,6 +1081,12 @@ public class ConsumerOrderService {
         List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
         String provider,String syncStatus,int refreshRemainingSeconds,boolean refreshSupported){}
 
+    public record PackageShipmentView(long packageId,String packageNo,String status,String warehouseName,
+            String carrierName,String trackingNo,LocalDateTime shippedAt,
+            List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt) {
+        public PackageShipmentView { tracks=List.copyOf(tracks); }
+    }
+
     public record OrderView(
             long orderId, String orderNo, String orderStatus, String paymentStatus,
             String fulfillmentStatus, String currency, BigDecimal itemAmount,
@@ -1069,7 +1094,8 @@ public class ConsumerOrderService {
             BigDecimal paidAmount, long warehouseId, String warehouseName,
             String recipientName, String recipientPhone, Map<String, Object> addressSnapshot,
             String remark, LocalDateTime createdAt, LocalDateTime paymentDeadlineAt,
-            LocalDateTime paidAt, LocalDateTime closedAt, List<OrderItemView> items,ShipmentView shipment) {
+            LocalDateTime paidAt, LocalDateTime closedAt, List<OrderItemView> items,ShipmentView shipment,
+            List<PackageShipmentView> packageShipments) {
         public OrderView {
             addressSnapshot = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(addressSnapshot));
             items = List.copyOf(items);

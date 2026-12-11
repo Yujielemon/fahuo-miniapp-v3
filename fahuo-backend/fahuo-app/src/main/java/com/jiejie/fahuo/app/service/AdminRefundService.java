@@ -43,8 +43,8 @@ public class AdminRefundService {
             Long orderId = jdbc.query("SELECT order_id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?",
                     rs -> rs.next() ? rs.getLong(1) : null, merchantId, tradeNo);
             if (orderId == null) throw BusinessException.notFound("PAYMENT_NOT_FOUND","支付单不存在");
-            OrderRow order = SalesOrderLock.byId(jdbc,merchantId,orderId,"order_status,payment_status,fulfillment_status",
-                    rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3)) : null);
+            OrderRow order = SalesOrderLock.byId(jdbc,merchantId,orderId,"order_status,payment_status,fulfillment_status,fulfillment_mode",
+                    rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4)) : null);
             PaymentRow p = jdbc.query("""
                     SELECT id,transaction_id,amount,status,currency FROM payment_transaction
                     WHERE merchant_id=? AND out_trade_no=? FOR UPDATE
@@ -56,6 +56,20 @@ public class AdminRefundService {
                 if (existing.paymentId()!=p.id() || existing.amount().compareTo(amount)!=0 || !existing.reason().equals(cleanReason))
                     throw BusinessException.conflict("REFUND_IDEMPOTENCY_CONFLICT","退款幂等键已用于其他请求");
                 return existing;
+            }
+            if(order!=null&&"MULTI".equals(order.fulfillmentMode())) {
+                List<Long> shippedTasks=jdbc.query("""
+                    SELECT id FROM order_fulfillment
+                    WHERE merchant_id=? AND order_id=? AND status IN ('PARTIALLY_SHIPPED','SHIPPED','SIGNED')
+                    ORDER BY id FOR UPDATE
+                    """,(rs,n)->rs.getLong(1),merchantId,orderId);
+                List<Long> shippedPackages=jdbc.query("""
+                    SELECT id FROM logistics_package
+                    WHERE merchant_id=? AND order_id=? AND status IN ('SHIPPED','SIGNED')
+                    ORDER BY fulfillment_id,id FOR UPDATE
+                    """,(rs,n)->rs.getLong(1),merchantId,orderId);
+                if(!shippedTasks.isEmpty()||!shippedPackages.isEmpty())
+                    throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已有包裹发货，不能按未发货整单退款；请走退货退款审批");
             }
             if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),merchantId,orderId).isEmpty())
                 throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","存在有效售后申请，须通过审批");
@@ -297,7 +311,7 @@ public class AdminRefundService {
     }
     private RefundView view(RefundRow r){return new RefundView(r.no(),r.tradeNo(),r.refundId(),r.amount(),r.reason(),r.status());}
     private long fen(BigDecimal a){return a.movePointRight(2).longValueExact();}
-    private record OrderRow(String status,String paymentStatus,String fulfillment){}
+    private record OrderRow(String status,String paymentStatus,String fulfillment,String fulfillmentMode){}
     private record PaymentRow(long id,String transactionId,BigDecimal amount,String status,String currency){}
     private record Pending(long merchantId,String no){}
     private record RefundRow(long merchantId,long paymentId,String no,String refundId,BigDecimal amount,String reason,

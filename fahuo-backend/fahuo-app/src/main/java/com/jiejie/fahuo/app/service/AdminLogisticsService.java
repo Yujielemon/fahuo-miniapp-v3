@@ -321,9 +321,75 @@ public class AdminLogisticsService {
                 LIMIT 1 FOR UPDATE
                 """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
             if(waybillId==null){
-                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                PackageTrackLocator locator=jdbc.query("""
+                    SELECT f.id,f.order_id,o.order_no,p.id,w.id
+                    FROM logistics_package_waybill w
+                    JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                      AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                    JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
+                    JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
+                    WHERE w.merchant_id=? AND w.carrier_code IN (?,?) AND w.tracking_no=?
+                      AND w.status='ACTIVE' AND p.status IN ('SHIPPED','SIGNED')
+                    LIMIT 1
+                    """,r->r.next()?new PackageTrackLocator(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getLong(5)):null,
+                    merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+                Long packageWaybillId=null;
+                if(locator!=null) {
+                    SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
+                    jdbc.query("""
+                        SELECT id FROM order_fulfillment WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
+                        """,r->{if(r.next())return r.getLong(1);return null;},merchantId,locator.fulfillmentId(),locator.orderId());
+                    jdbc.query("""
+                        SELECT id FROM logistics_package WHERE merchant_id=? AND fulfillment_id=? AND id=? FOR UPDATE
+                        """,r->{if(r.next())return r.getLong(1);return null;},merchantId,locator.fulfillmentId(),locator.packageId());
+                    packageWaybillId=jdbc.query("""
+                        SELECT id FROM logistics_package_waybill WHERE merchant_id=? AND id=? AND status='ACTIVE' FOR UPDATE
+                        """,r->r.next()?r.getLong(1):null,merchantId,locator.waybillId());
+                }
+                if(packageWaybillId==null){
+                    jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                        merchantId,eventHash);
+                    return false;
+                }
+                // Package tracking callback wins over any in-flight manual query.
+                String callbackKey=UUID.randomUUID().toString();
+                jdbc.update("""
+                    UPDATE logistics_package_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',
+                    track_json=?,track_at=NOW(3),provider_error_code=NULL,provider_error_message=NULL
+                    WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                    """,callbackKey,trackJson,merchantId,packageWaybillId);
+                long latestAction=payload.tracks().stream()
+                    .max(java.util.Comparator.comparingLong(com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track::time))
+                    .map(com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track::type).orElse(-1);
+                if(latestAction==300003) {
+                    jdbc.update("""
+                        UPDATE logistics_package SET status='SIGNED'
+                        WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='SHIPPED'
+                        """,merchantId,locator.fulfillmentId(),locator.packageId());
+                    Integer remainingPackages=jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM logistics_package
+                        WHERE merchant_id=? AND fulfillment_id=? AND status NOT IN ('SIGNED','CANCELLED')
+                        """,Integer.class,merchantId,locator.fulfillmentId());
+                    if(remainingPackages!=null&&remainingPackages==0) {
+                        jdbc.update("""
+                            UPDATE order_fulfillment SET status='SIGNED'
+                            WHERE merchant_id=? AND id=? AND status IN ('SHIPPED','PARTIALLY_SHIPPED')
+                            """,merchantId,locator.fulfillmentId());
+                    }
+                    Integer remainingTasks=jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM order_fulfillment
+                        WHERE merchant_id=? AND order_id=? AND status NOT IN ('SIGNED','CANCELLED')
+                        """,Integer.class,merchantId,locator.orderId());
+                    if(remainingTasks!=null&&remainingTasks==0) {
+                        jdbc.update("""
+                            UPDATE sales_order SET order_status='COMPLETED',fulfillment_status='SIGNED',updated_at=NOW(3)
+                            WHERE merchant_id=? AND id=? AND order_status='SHIPPED' AND fulfillment_status='SHIPPED'
+                            """,merchantId,locator.orderId());
+                    }
+                }
+                jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                     merchantId,eventHash);
-                return false;
+                return true;
             }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
             String callbackKey=UUID.randomUUID().toString();
@@ -342,6 +408,7 @@ public class AdminLogisticsService {
             return true;
         }));
     }
+    private record PackageTrackLocator(long fulfillmentId,long orderId,String orderNo,long packageId,long waybillId){}
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
     public PrintJob cancelQueued(long m,long id,long actor,String note){
         PrintJob j=job(m,id,false);

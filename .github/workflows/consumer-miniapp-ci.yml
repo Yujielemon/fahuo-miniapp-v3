@@ -11,6 +11,7 @@ on:
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
       - fix/v42-1-wechat-profile-consent
+      - fix/v50-p0-2-package-fulfillment
   pull_request:
     branches:
       - main
@@ -19,6 +20,7 @@ on:
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - fix/v40-2a-final-cross-warehouse-concurrency
 
 permissions:
   contents: read
