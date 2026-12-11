@@ -619,3 +619,80 @@ class V45PackageWaybillServiceIntegrationTest {
                     "https://api.kuaidi100.com/label/order",
                     "https://api.kuaidi100.com/label/order", new ObjectMapper());
         }
+        @Override public boolean enabled() { return true; }
+
+        @Override
+        public LabelOrderResponse order(Map<String, Object> parameters) {
+            int sequence = orderCalls.incrementAndGet();
+            return new LabelOrderResponse(
+                    "V45ITTRACK" + String.format("%08d", sequence),
+                    "V45IT-TASK-" + sequence,
+                    "V45IT-CARRIER-ORDER-" + sequence,
+                    "https://api.kuaidi100.com/label/V45IT-" + sequence + ".pdf",
+                    null, null, null, "200", "success");
+        }
+
+        @Override
+        public void cancel(Map<String, Object> parameters) {
+            cancelCalls.incrementAndGet();
+            lastCancelOrderId = String.valueOf(parameters.get("orderId"));
+            CountDownLatch entered = cancelEntered;
+            CountDownLatch release = releaseCancel;
+            if (entered != null && release != null) {
+                entered.countDown();
+                try {
+                    if (!release.await(15, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("Fake Provider cancel gate timeout");
+                    }
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Fake Provider cancel interrupted", interrupted);
+                } finally {
+                    cancelEntered = null;
+                    releaseCancel = null;
+                }
+            }
+            if (failNextCancel) {
+                failNextCancel = false;
+                throw new IllegalStateException("simulated Kuaidi100 cancel timeout");
+            }
+        }
+
+        void blockNextCancel() {
+            cancelEntered = new CountDownLatch(1);
+            releaseCancel = new CountDownLatch(1);
+        }
+    }
+
+    private static final class FakeLogisticsGateway implements Kuaidi100LogisticsGateway {
+        private final AtomicInteger queryCalls = new AtomicInteger();
+        private final AtomicInteger subscribeCalls = new AtomicInteger();
+        private final AtomicInteger failSubscriptions = new AtomicInteger();
+
+        @Override public boolean enabled() { return true; }
+        @Override public boolean subscriptionEnabled() { return true; }
+        @Override public boolean callbackEnabled() { return true; }
+
+        @Override
+        public List<WechatLogisticsGateway.Track> query(
+                String carrierCode, String trackingNo, String recipientPhone) {
+            queryCalls.incrementAndGet();
+            return List.of(new WechatLogisticsGateway.Track(
+                    Instant.now().getEpochSecond(), 1, "Fake Kuaidi100 track: 已揽收"));
+        }
+
+        @Override
+        public void subscribe(String carrierCode, String trackingNo, String recipientPhone, String toAddress) {
+            int failuresRemaining = failSubscriptions.getAndUpdate(value -> Math.max(0, value - 1));
+            if (failuresRemaining > 0) throw new IllegalStateException("simulated subscription timeout");
+            subscribeCalls.incrementAndGet();
+        }
+
+        @Override public boolean verifyCallbackSign(String rawParam, String sign) { return true; }
+
+        @Override
+        public CallbackPayload parseCallback(String rawParam) {
+            return new CallbackPayload("shunfeng", "V45ITTRACK00000001", List.of());
+        }
+    }
+}
