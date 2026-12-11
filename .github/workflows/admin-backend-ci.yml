@@ -26,6 +26,7 @@ on:
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
       - fix/v40-2a-final-cross-warehouse-concurrency
+      - test/v45-1-partial-package-shipment
   pull_request:
     branches:
       - main
@@ -34,6 +35,7 @@ on:
       - feature/fix-miniprogram-bottom-nav
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
+      - feat/v45-1-package-logistics
       - fix/v40-1a-idempotent-package-backfill
       - test/v40-1b-db-concurrency-faults
       - fix/v40-1c-package-write-service
@@ -109,7 +111,7 @@ jobs:
               (
                   "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
                   25,
-                  "Existing MySQL integration suite (including V45-1 package waybill schema)",
+                  "Existing MySQL integration suite (including V45-1 package waybill schema and partial-shipment regression)",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",

@@ -1634,6 +1634,158 @@ class Stage0MysqlIntegrationTest {
                 SELECT COUNT(*) FROM logistics_package
                 WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
                 """,Integer.class,merchantId,fulfillmentB));
+
+        // V45-1 regression: one MULTI order has two active packages in different warehouses.
+        // Shipping package A must not ship package B or prematurely complete the whole order.
+        transaction.executeWithoutResult(testTx -> {
+            Long packageBId=jdbc.queryForObject("""
+                    SELECT id FROM logistics_package
+                    WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
+                    """,Long.class,merchantId,fulfillmentB);
+            assertNotNull(packageBId);
+            // Isolate exactly two active parcels for this regression. The other parcel in
+            // fulfillment A is cancelled only inside this rollback-only test transaction.
+            assertEquals(1,jdbc.update("""
+                    UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3)
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='PACKED'
+                    """,fulfillmentActor,merchantId,fulfillmentA,secondParcel.packageId()));
+            // Package A now carries the full 10-unit allocation for warehouse A;
+            // package B carries the full one-unit allocation for warehouse B.
+            assertEquals(1,jdbc.update("""
+                    UPDATE logistics_package_item SET quantity=?
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=? AND order_item_id=?
+                    """,firstTaskItem.quantity(),merchantId,fulfillmentA,firstParcel.packageId(),firstTaskItem.orderItemId()));
+            assertEquals(10L,jdbc.queryForObject("""
+                    SELECT SUM(quantity) FROM logistics_package_item
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                    """,Long.class,merchantId,fulfillmentA,firstParcel.packageId()));
+            assertEquals(1L,jdbc.queryForObject("""
+                    SELECT SUM(quantity) FROM logistics_package_item
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                    """,Long.class,merchantId,fulfillmentB,packageBId));
+            assertEquals(2,jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM logistics_package
+                    WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
+                    """,Integer.class,merchantId,toPay.orderId()));
+            assertEquals(warehouseId,jdbc.queryForObject("""
+                    SELECT warehouse_id FROM logistics_package WHERE merchant_id=? AND id=?
+                    """,Long.class,merchantId,firstParcel.packageId()));
+            assertEquals(secondWarehouse,jdbc.queryForObject("""
+                    SELECT warehouse_id FROM logistics_package WHERE merchant_id=? AND id=?
+                    """,Long.class,merchantId,packageBId));
+
+            jdbc.update("""
+                    INSERT INTO logistics_carrier_account
+                    (merchant_id,warehouse_id,carrier_code,account_name,credentials_ciphertext,enabled,created_by,updated_by)
+                    VALUES(?,?,'shunfeng','V45-IT-PACKAGE-A','test-only-ciphertext',1,?,?),
+                          (?,?,'shunfeng','V45-IT-PACKAGE-B','test-only-ciphertext',1,?,?)
+                    """,merchantId,warehouseId,fulfillmentActor,fulfillmentActor,
+                    merchantId,secondWarehouse,fulfillmentActor,fulfillmentActor);
+            Long accountA=jdbc.queryForObject("""
+                    SELECT id FROM logistics_carrier_account
+                    WHERE merchant_id=? AND warehouse_id=? AND account_name='V45-IT-PACKAGE-A'
+                    """,Long.class,merchantId,warehouseId);
+            Long accountB=jdbc.queryForObject("""
+                    SELECT id FROM logistics_carrier_account
+                    WHERE merchant_id=? AND warehouse_id=? AND account_name='V45-IT-PACKAGE-B'
+                    """,Long.class,merchantId,secondWarehouse);
+            jdbc.update("""
+                    UPDATE logistics_package SET carrier_code='shunfeng',account_id=?
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=?
+                    """,accountA,merchantId,fulfillmentA,firstParcel.packageId());
+            jdbc.update("""
+                    UPDATE logistics_package SET carrier_code='shunfeng',account_id=?
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=?
+                    """,accountB,merchantId,fulfillmentB,packageBId);
+
+            jdbc.update("""
+                    INSERT INTO logistics_package_label_order
+                    (merchant_id,fulfillment_id,package_id,request_key,provider_order_no,carrier_code,
+                     account_id,status,tracking_no,created_by)
+                    VALUES(?,?,?,'v45-it-package-a','V45IT-PROVIDER-A','shunfeng',?,'SUCCESS','SFV45IT000001',?),
+                          (?,?,?,'v45-it-package-b','V45IT-PROVIDER-B','shunfeng',?,'SUCCESS','SFV45IT000002',?)
+                    """,merchantId,fulfillmentA,firstParcel.packageId(),accountA,fulfillmentActor,
+                    merchantId,fulfillmentB,packageBId,accountB,fulfillmentActor);
+            Long labelA=jdbc.queryForObject("""
+                    SELECT id FROM logistics_package_label_order
+                    WHERE merchant_id=? AND package_id=?
+                    """,Long.class,merchantId,firstParcel.packageId());
+            Long labelB=jdbc.queryForObject("""
+                    SELECT id FROM logistics_package_label_order
+                    WHERE merchant_id=? AND package_id=?
+                    """,Long.class,merchantId,packageBId);
+            jdbc.update("""
+                    INSERT INTO logistics_package_waybill
+                    (merchant_id,fulfillment_id,package_id,label_order_id,provider,provider_order_no,
+                     account_id,carrier_code,tracking_no,status,label_order_status,print_status,created_by)
+                    VALUES(?,?,?,?,'KUAIDI100','V45IT-PROVIDER-A',?,'shunfeng','SFV45IT000001',
+                           'ACTIVE','SUCCESS','SUCCESS',?),
+                          (?,?,?,?,'KUAIDI100','V45IT-PROVIDER-B',?,'shunfeng','SFV45IT000002',
+                           'ACTIVE','SUCCESS','SUCCESS',?)
+                    """,merchantId,fulfillmentA,firstParcel.packageId(),labelA,accountA,fulfillmentActor,
+                    merchantId,fulfillmentB,packageBId,labelB,accountB,fulfillmentActor);
+            Long waybillA=jdbc.queryForObject("""
+                    SELECT id FROM logistics_package_waybill
+                    WHERE merchant_id=? AND package_id=?
+                    """,Long.class,merchantId,firstParcel.packageId());
+            Long waybillB=jdbc.queryForObject("""
+                    SELECT id FROM logistics_package_waybill
+                    WHERE merchant_id=? AND package_id=?
+                    """,Long.class,merchantId,packageBId);
+
+            var packageWaybills=new com.jiejie.fahuo.app.service.PackageWaybillService(
+                    jdbc,tm,adminOrders,null,null,null,null,operationLogs,new ObjectMapper(),"","","order-test");
+            packageWaybills.confirmShipped(merchantId,fulfillmentActor,fulfillmentA,firstParcel.packageId());
+
+            assertEquals("SHIPPED",jdbc.queryForObject("""
+                    SELECT status FROM logistics_package WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,firstParcel.packageId()));
+            assertEquals("PACKED",jdbc.queryForObject("""
+                    SELECT status FROM logistics_package WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,packageBId),
+                    "包裹 A 发货不得改变另一仓库包裹 B 的状态");
+            assertEquals("SHIPPED",jdbc.queryForObject("""
+                    SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,fulfillmentA));
+            assertEquals("PACKED",jdbc.queryForObject("""
+                    SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,fulfillmentB));
+            assertEquals("PAID",jdbc.queryForObject("""
+                    SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,toPay.orderId()));
+            assertNotEquals("SHIPPED",jdbc.queryForObject("""
+                    SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,toPay.orderId()),
+                    "仍有未发货仓库时，订单不能被标记为全部发货");
+            assertNotNull(jdbc.queryForObject("""
+                    SELECT shipped_at FROM logistics_package_waybill WHERE merchant_id=? AND id=?
+                    """,java.time.LocalDateTime.class,merchantId,waybillA));
+            assertNull(jdbc.queryForObject("""
+                    SELECT shipped_at FROM logistics_package_waybill WHERE merchant_id=? AND id=?
+                    """,java.time.LocalDateTime.class,merchantId,waybillB));
+            assertEquals(1,jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM logistics_package_provider_job
+                    WHERE merchant_id=? AND package_waybill_id=? AND job_type='TRACK_SUBSCRIBE'
+                    """,Integer.class,merchantId,waybillA));
+            assertEquals(0,jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM logistics_package_provider_job
+                    WHERE merchant_id=? AND package_waybill_id=? AND job_type='TRACK_SUBSCRIBE'
+                    """,Integer.class,merchantId,waybillB));
+
+            // The second warehouse can ship independently afterwards; only then is the
+            // aggregate order allowed to enter the fully-shipped state.
+            packageWaybills.confirmShipped(merchantId,fulfillmentActor,fulfillmentB,packageBId);
+            assertEquals("SHIPPED",jdbc.queryForObject("""
+                    SELECT status FROM logistics_package WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,packageBId));
+            assertEquals("SHIPPED",jdbc.queryForObject("""
+                    SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,toPay.orderId()));
+            assertEquals("SHIPPED",jdbc.queryForObject("""
+                    SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?
+                    """,String.class,merchantId,toPay.orderId()));
+            testTx.setRollbackOnly();
+        });
         var legacyShipping=new com.jiejie.fahuo.app.service.AdminShippingService(jdbc,tm,adminOrders);
         assertEquals(0L,legacyShipping.list(merchantId,"WAITING",null,null,1,20).total());
         assertThrows(BusinessException.class,()->transaction.executeWithoutResult(
