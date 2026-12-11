@@ -1590,6 +1590,14 @@ class Stage0MysqlIntegrationTest {
                 .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
         assertEquals(5L,unchangedDraft.items().get(0).quantity(),
                 "空请求体不得隐式清空草稿包裹商品");
+        assertThrows(BusinessException.class,()->fulfillmentService.updatePackage(
+                merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,
+                new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
+                        java.util.List.of(),null)));
+        var stillUnchangedDraft=fulfillmentService.packageWorkspace(merchantId,fulfillmentA).packages().stream()
+                .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
+        assertEquals(5L,stillUnchangedDraft.items().get(0).quantity(),
+                "空商品明细不得隐式清空草稿包裹商品");
         var updatedPackages=fulfillmentService.updatePackage(merchantId,fulfillmentA,secondDraft.packageId(),fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageCommand(
                         java.util.List.of(new com.jiejie.fahuo.app.service.AdminFulfillmentService.PackageItemCommand(
@@ -1597,10 +1605,25 @@ class Stage0MysqlIntegrationTest {
         var secondParcel=updatedPackages.packages().stream()
                 .filter(p->p.packageId()==secondDraft.packageId()).findFirst().orElseThrow();
         assertEquals(new java.math.BigDecimal("0.500"),secondParcel.weightKg());
-        var emptyDraft=fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
+        jdbc.update("""
+                INSERT INTO logistics_package
+                    (merchant_id,fulfillment_id,order_id,warehouse_id,package_no,request_key,status,selection_mode,weight_kg)
+                VALUES(?,?,?,?,?,'fulfillment-empty-direct','DRAFT','AUTO',NULL)
+                """,merchantId,fulfillmentA,toPay.orderId(),warehouseId,"fulfillment-empty-direct");
+        long emptyPackageId=jdbc.queryForObject("""
+                SELECT id FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND package_no='fulfillment-empty-direct'
+                """,Long.class,merchantId,fulfillmentA);
+        assertThrows(BusinessException.class,()->fulfillmentService.packPackage(
+                merchantId,fulfillmentA,emptyPackageId,fulfillmentActor));
+        fulfillmentService.cancelPackage(merchantId,fulfillmentA,emptyPackageId,fulfillmentActor);
+        assertThrows(BusinessException.class,()->fulfillmentService.createPackage(merchantId,fulfillmentA,fulfillmentActor,
                 new com.jiejie.fahuo.app.service.AdminFulfillmentService.CreatePackageCommand(
-                        "fulfillment-empty-001",java.util.List.of(),null)).packages().stream()
-                .filter(p->"DRAFT".equals(p.status())).reduce((a,b)->b).orElseThrow();
+                        "fulfillment-empty-001",java.util.List.of(),null)));
+        assertEquals(0,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND request_key='fulfillment-empty-001'
+                """,Integer.class,merchantId,fulfillmentA));
         assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,firstParcel.packageId(),fulfillmentActor)
                 .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
         assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
@@ -1608,8 +1631,6 @@ class Stage0MysqlIntegrationTest {
                 .packages().stream().filter(p->p.packageId()==firstParcel.packageId()).findFirst().orElseThrow().status());
         assertEquals("PACKED",fulfillmentService.packPackage(merchantId,fulfillmentA,secondParcel.packageId(),fulfillmentActor)
                 .packages().stream().filter(p->p.packageId()==secondParcel.packageId()).findFirst().orElseThrow().status());
-        assertEquals("PICKING",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
-        fulfillmentService.cancelPackage(merchantId,fulfillmentA,emptyDraft.packageId(),fulfillmentActor);
         assertEquals("PACKED",fulfillmentService.detail(merchantId,fulfillmentA).task().status());
         assertEquals(10L,fulfillmentService.packageWorkspace(merchantId,fulfillmentA).allocations().get(0).packedQuantity());
         assertThrows(BusinessException.class,()->fulfillmentService.cancelPackage(merchantId,fulfillmentA,

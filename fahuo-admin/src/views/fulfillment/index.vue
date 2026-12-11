@@ -134,6 +134,7 @@ async function savePackage(){
   const items:PackageItemCommand[]=Object.entries(packageQuantities.value)
     .filter(([,quantity])=>quantity!==undefined&&quantity>0)
     .map(([id,quantity])=>({orderItemId:Number(id),quantity:quantity as number}))
+  if(items.length===0){ElMessage.error('请至少为一个商品填写数量');return}
   const command:PackageCommand={items,weightKg:packageWeight.value??null}
   const createCommand:CreatePackageCommand={...command,requestKey:packageRequestKey.value}
   packageSaving.value=true
