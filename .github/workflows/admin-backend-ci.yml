@@ -31,6 +31,7 @@ on:
       - fix/v46-payment-review-auto-resolve
       - fix/v48-wechat-address-import
       - fix/v42-1-wechat-profile-consent
+      - fix/warehouse-empty-items-guard
   pull_request:
     branches:
       - main
