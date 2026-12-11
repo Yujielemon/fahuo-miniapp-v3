@@ -1646,9 +1646,23 @@ class Stage0MysqlIntegrationTest {
             // Isolate exactly two active parcels for this regression. The other parcel in
             // fulfillment A is cancelled only inside this rollback-only test transaction.
             assertEquals(1,jdbc.update("""
-                    UPDATE logistics_package SET status='CANCELLED'
+                    UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3)
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='PACKED'
-                    """,merchantId,fulfillmentA,secondParcel.packageId()));
+                    """,fulfillmentActor,merchantId,fulfillmentA,secondParcel.packageId()));
+            // Package A now carries the full 10-unit allocation for warehouse A;
+            // package B carries the full one-unit allocation for warehouse B.
+            assertEquals(1,jdbc.update("""
+                    UPDATE logistics_package_item SET quantity=?
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=? AND order_item_id=?
+                    """,firstTaskItem.quantity(),merchantId,fulfillmentA,firstParcel.packageId(),firstTaskItem.orderItemId()));
+            assertEquals(10L,jdbc.queryForObject("""
+                    SELECT SUM(quantity) FROM logistics_package_item
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                    """,Long.class,merchantId,fulfillmentA,firstParcel.packageId()));
+            assertEquals(1L,jdbc.queryForObject("""
+                    SELECT SUM(quantity) FROM logistics_package_item
+                    WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                    """,Long.class,merchantId,fulfillmentB,packageBId));
             assertEquals(2,jdbc.queryForObject("""
                     SELECT COUNT(*) FROM logistics_package
                     WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
