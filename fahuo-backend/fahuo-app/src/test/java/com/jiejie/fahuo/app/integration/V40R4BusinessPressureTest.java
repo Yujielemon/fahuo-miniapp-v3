@@ -37,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @Testcontainers(disabledWithoutDocker=true)
 class V40R4BusinessPressureTest {
     @Container static final MySQLContainer<?> MYSQL=new MySQLContainer<>("mysql:8.4")
-            .withDatabaseName("fahuo_r4_pressure").withUsername("test").withPassword("test");
+            .withDatabaseName("fahuo_r4_pressure").withUsername("test").withPassword("test").withTmpFs(Map.of("/var/lib/mysql", "rw,noexec,nosuid,size=4g"));
     @RegisterExtension static final MysqlLockDiagnostics DIAGNOSTICS=new MysqlLockDiagnostics(MYSQL);
     private JdbcTemplate jdbc;
     private DataSourceTransactionManager tm;
