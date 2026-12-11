@@ -1098,6 +1098,7 @@ return new OrderView(
         public OrderView {
             addressSnapshot = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(addressSnapshot));
             items = List.copyOf(items);
+            packageShipments = List.copyOf(packageShipments);
         }
     }
 }
