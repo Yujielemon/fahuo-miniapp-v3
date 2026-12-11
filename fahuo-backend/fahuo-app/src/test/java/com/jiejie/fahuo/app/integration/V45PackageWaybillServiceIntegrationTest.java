@@ -657,7 +657,7 @@ class V45PackageWaybillServiceIntegrationTest {
     }
 
     @Test
-    void partiallyShippedMultiOrderBlocksWholeOrderRefundCreation() {
+    void partiallyShippedMultiOrderBlocksWholeOrderRefundCreation() throws Exception {
         var label=createLabel(fulfillmentA,packageA,"shunfeng","V50P02-PARTIAL-REFUND-LABEL-0001");
         waybills.confirmPrint(merchantId,actorId,fulfillmentA,packageA,label.waybillId(),false);
         waybills.confirmShipped(merchantId,actorId,fulfillmentA,packageA);
@@ -692,7 +692,7 @@ class V45PackageWaybillServiceIntegrationTest {
     }
 
     @Test
-    void unshippedMultiWarehouseRestockRequiresPackageWaybillsVoidedAndRestoresStock() {
+    void unshippedMultiWarehouseRestockRequiresPackageWaybillsVoidedAndRestoresStock() throws Exception {
         var label=createLabel(fulfillmentA,packageA,"shunfeng","V50P02-RESTOCK-LABEL-0001");
         long skuId=jdbc.queryForObject(
                 "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='V45IT-SKU'",
