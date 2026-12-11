@@ -13,6 +13,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -23,7 +24,8 @@ class V40MigrationRecoveryTest {
             .withDatabaseName("fahuo_v40_migration_test")
             .withUsername("test")
             .withPassword("test")
-            .withEnv("MYSQL_ROOT_HOST","%");
+            .withEnv("MYSQL_ROOT_HOST","%")
+            .withTmpFs(Map.of("/var/lib/mysql", "rw,noexec,nosuid,size=4g"));
 
     @org.junit.jupiter.api.extension.RegisterExtension
     static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
