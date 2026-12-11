@@ -27,6 +27,7 @@ import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.SchemeEPriceManagementService;
 import java.math.BigDecimal;
 import java.util.Base64;
+import java.util.Map;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.DefaultApplicationArguments;
@@ -46,7 +47,8 @@ class Stage0MysqlIntegrationTest {
     @Container
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("fahuo_test").withUsername("test").withPassword("test")
-            .withEnv("MYSQL_ROOT_HOST","%");
+            .withEnv("MYSQL_ROOT_HOST","%")
+            .withTmpFs(Map.of("/var/lib/mysql", "rw,noexec,nosuid,size=4g"));
 
     @org.junit.jupiter.api.extension.RegisterExtension
     static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
