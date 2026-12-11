@@ -356,7 +356,7 @@ public class AdminFulfillmentService {
     }
 
     private Map<Long,Long> normalizePackageItems(List<TaskItem> expected,List<PackageItemCommand> lines) {
-        if(lines==null||lines.size()>1000)
+        if(lines==null||lines.isEmpty()||lines.size()>1000)
             bad("FULFILLMENT_PACKAGE_ITEMS_INVALID","包裹商品明细无效");
         Set<Long> allocated=new java.util.HashSet<>();
         for(TaskItem item:expected)allocated.add(item.orderItemId());
