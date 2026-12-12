@@ -16,6 +16,7 @@ on:
       - fix/v51-return-p1
       - fix/v40-2a-final-cross-warehouse-concurrency
       - fix/v45-3-return-closure
+      - feat/v51-admin-dashboard-todo
   pull_request:
     branches:
       - main

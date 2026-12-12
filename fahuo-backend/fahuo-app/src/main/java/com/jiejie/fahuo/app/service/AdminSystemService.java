@@ -69,6 +69,18 @@ public class AdminSystemService {
    (r,n)->new Notice(kind+":"+r.getLong(1),title,r.getLong(1),route,r.getBoolean(2)),m,m,u,kind));
  }
  public void read(StaffPrincipal p,String key){if(key==null||notices(p).stream().noneMatch(n->n.key().equals(key)))throw BusinessException.notFound("NOTICE_NOT_FOUND","消息不存在或已处理");jdbc.update("INSERT IGNORE INTO sys_notification_read(merchant_id,staff_id,event_key) VALUES(?,?,?)",p.merchantId(),p.staffId(),key);}
+ // Dashboard todo overview: read-only counts, filtered by each module's read
+ // permission; a null count means the staff may not see that module.
+ public Todos todos(StaffPrincipal p){
+  long m=p.merchantId();List<String> perms=p.permissions();
+  Long waiting=perms.contains("SHIPPING_READ")?count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAID' AND payment_status='PAID' AND fulfillment_status IN ('UNFULFILLED','PACKED')",List.of(m)):null;
+  Long aftersale=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM aftersale_case WHERE merchant_id=? AND status='PENDING'",List.of(m)):null;
+  Long refundManual=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND superseded=0 AND (manual_required=1 OR status='ABNORMAL')",List.of(m)):null;
+  Long paymentReview=perms.contains("PAYMENT_EXCEPTION_READ")?count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW'",List.of(m)):null;
+  Long lowStock=perms.contains("WAREHOUSE_READ")?count("SELECT COUNT(*) FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1 WHERE i.merchant_id=? AND i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty",List.of(m)):null;
+  Long labelUnknown=perms.contains("LOGISTICS_READ")?count("SELECT (SELECT COUNT(*) FROM logistics_label_order WHERE merchant_id=? AND status='UNKNOWN')+(SELECT COUNT(*) FROM logistics_package_label_order WHERE merchant_id=? AND status='UNKNOWN')",List.of(m,m)):null;
+  return new Todos(waiting,aftersale,refundManual,paymentReview,lowStock,labelUnknown);
+ }
  private long count(String q,List<?> a){return Objects.requireNonNull(jdbc.queryForObject(q,Long.class,a.toArray()));}
  private void paging(int p,int s){if(p<1||p>100000||s<1||s>100)bad("SYSTEM_PAGE","分页无效");}
  private void bad(String c,String msg){throw BusinessException.badRequest(c,msg);}
@@ -81,5 +93,6 @@ public class AdminSystemService {
  public record Session(long id,long staffId,String username,LocalDateTime createdAt,LocalDateTime expiresAt){}
  public record Audit(long id,long operatorId,String module,String action,String targetType,Long targetId,String description,LocalDateTime createdAt){}
  public record Notice(String key,String title,long targetId,String route,boolean read){}
+ public record Todos(Long waitingShipment,Long aftersalePending,Long refundManual,Long paymentReview,Long lowStock,Long labelUnknown){}
  public record Page<T>(List<T> items,long total){}
 }

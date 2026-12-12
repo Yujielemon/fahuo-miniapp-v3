@@ -31,6 +31,9 @@ public class AdminSystemController{
  public ApiResponse<List<AdminSystemService.Notice>> notices(@AuthenticationPrincipal StaffPrincipal p){return ApiResponse.success(s.notices(p));}
  @PostMapping("/notifications/read") @PreAuthorize("hasAuthority('SYS_NOTIFICATION_READ')")
  public ApiResponse<Void> read(@AuthenticationPrincipal StaffPrincipal p,@RequestBody Read c){s.read(p,c.key());return ApiResponse.success();}
+ // Workbench todo counts; per-module read permissions filter inside the service.
+ @GetMapping("/dashboard/todos")
+ public ApiResponse<AdminSystemService.Todos> todos(@AuthenticationPrincipal StaffPrincipal p){return ApiResponse.success(s.todos(p));}
  public record Revoke(long staffId){}
  public record Read(String key){}
 }
