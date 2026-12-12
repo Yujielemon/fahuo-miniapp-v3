@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { http } from '../../api/http'
@@ -101,7 +101,13 @@ const route=useRoute()
 onMounted(()=>{
   const id=Number(route.query.customerId)
   if(Number.isSafeInteger(id)&&id>0)customerId.value=id
+  // 顶栏订单搜索直达：/orders?orderNo=xxx
+  if(typeof route.query.orderNo==='string'&&route.query.orderNo)orderNo.value=route.query.orderNo
   void load()
+})
+// 已在订单页时顶栏再次搜索，同步单号并重新查询
+watch(()=>route.query.orderNo,(value)=>{
+  if(typeof value==='string'&&value&&value!==orderNo.value){orderNo.value=value;search()}
 })
 </script>
 <template>
