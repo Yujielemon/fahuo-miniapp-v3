@@ -14,6 +14,7 @@ on:
       - fix/v50-p0-2-package-fulfillment
       - fix/v51-return-p0
       - fix/v51-return-p1
+      - fix/v52-payment-history-cleanup
       - fix/v40-2a-final-cross-warehouse-concurrency
   pull_request:
     branches:

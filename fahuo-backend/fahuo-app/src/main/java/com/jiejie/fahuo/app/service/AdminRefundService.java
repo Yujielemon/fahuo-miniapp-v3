@@ -382,6 +382,17 @@ public class AdminRefundService {
                 log.error("superseded refund {} turned SUCCESS after rebuild; check for double refund",no);
                 return;
             }
+            // Defense in depth for legacy refund rows: PAYMENT_REVIEW stock may
+            // only be released after the original payment has been fully refunded.
+            // New requests already enforce this in create(); this also blocks
+            // pre-existing partial refunds retried or reconciled after V46.
+            String orderStatus = SalesOrderLock.byId(jdbc, merchantId, locator[0], "order_status",
+                    rs -> rs.next() ? rs.getString(1) : null);
+            if ("PAYMENT_REVIEW".equals(orderStatus) && "SUCCESS".equals(remote.status())
+                    && r.amount().compareTo(r.total()) != 0) {
+                throw BusinessException.conflict("REFUND_REVIEW_REQUIRED",
+                        "支付异常订单仅允许原支付单全额退款；部分退款结果不得释放库存预占");
+            }
             if ("CLOSED".equals(r.status()) && !"CLOSED".equals(remote.status()))
                 throw BusinessException.conflict("REFUND_STATE_CONFLICT","已关闭退款状态异常，需人工核实");
             if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) return;

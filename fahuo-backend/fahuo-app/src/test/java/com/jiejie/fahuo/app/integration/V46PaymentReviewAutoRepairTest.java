@@ -14,37 +14,48 @@ import com.jiejie.fahuo.product.SchemeEPricingService;
 import com.wechat.pay.java.service.payments.model.Transaction;
 import com.wechat.pay.java.service.payments.model.TransactionAmount;
 import com.wechat.pay.java.service.payments.model.TransactionPayer;
+import com.wechat.pay.java.core.exception.ServiceException;
 import org.flywaydb.core.Flyway;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * V46: PAYMENT_REVIEW auto-verify + reservation repair.
  *
- * Runs against a scratch MySQL given by -Dv46.test.jdbc.url (user/password
- * default "test"/"test", overridable with -Dv46.test.jdbc.user/password).
- * Skipped when the property is absent, so CI without that database is
- * unaffected. Never point it at the live fahuo_v3_test database.
+ * Every test uses an isolated MySQL 8.4 Testcontainer. Docker being unavailable
+ * disables this class at the JUnit level, but the CI XML gate requires all nine
+ * tests to execute with zero skips; an unavailable Docker runtime therefore
+ * fails acceptance instead of silently accepting an untested payment path.
  */
+@Testcontainers(disabledWithoutDocker = true)
 class V46PaymentReviewAutoRepairTest {
 
+    @Container
+    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+            .withDatabaseName("fahuo_v46_test")
+            .withUsername("test")
+            .withPassword("test")
+            .withEnv("MYSQL_ROOT_HOST", "%");
+
     private JdbcTemplate freshDatabase() {
-        String url = System.getProperty("v46.test.jdbc.url");
-        Assumptions.assumeTrue(url != null && !url.isBlank(), "V46 scratch MySQL not configured");
-        JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(url,
-                System.getProperty("v46.test.jdbc.user", "test"),
-                System.getProperty("v46.test.jdbc.password", "test")));
+        JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(
+                MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
                 .cleanDisabled(false).load().clean();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
@@ -55,6 +66,7 @@ class V46PaymentReviewAutoRepairTest {
     private record Fixture(JdbcTemplate jdbc, long merchantId, long customerId,
                            long warehouseId, long warehouse2Id, long skuId,
                            ConsumerPrincipal principal,
+                           ConsumerOrderService orders,
                            com.jiejie.fahuo.app.service.ConsumerOrderService.OrderView order,
                            ConsumerPaymentService payments,
                            AtomicReference<Transaction> paymentRemote,
@@ -169,7 +181,7 @@ class V46PaymentReviewAutoRepairTest {
                 jdbc, gateway, orders, new ObjectMapper(),
                 new DataSourceTransactionManager(jdbc.getDataSource()), "v46-test");
         return new Fixture(jdbc, merchantId, customerId, warehouseId, warehouse2Id, skuId,
-                principal, order, payments, paymentRemote, outTradeNo,
+                principal, orders, order, payments, paymentRemote, outTradeNo,
                 "4200000000000000000000000000000046");
     }
 
@@ -190,6 +202,32 @@ class V46PaymentReviewAutoRepairTest {
         paid.setPayer(payer);
         paid.setSuccessTime(OffsetDateTime.now(ZoneOffset.ofHours(8)).toString());
         return paid;
+    }
+
+
+    private ConsumerPaymentService paymentService(Fixture f, WechatPayGateway gateway) {
+        return new ConsumerPaymentService(f.jdbc(), gateway, f.orders(), new ObjectMapper(),
+                new DataSourceTransactionManager(f.jdbc().getDataSource()), "v46-test");
+    }
+
+    private Transaction remoteState(Fixture f, Transaction.TradeStateEnum state) {
+        Transaction remote = new Transaction();
+        remote.setAppid("wx-v46-test");
+        remote.setMchid("1900000001");
+        remote.setOutTradeNo(f.outTradeNo());
+        remote.setTradeState(state);
+        return remote;
+    }
+
+    private void expireOrder(Fixture f) {
+        // Preserve ck_sales_order_payment_deadline (payment_deadline_at > created_at):
+        // move both timestamps back while keeping the 15-minute window coherent.
+        f.jdbc().update("""
+                UPDATE sales_order
+                SET created_at=DATE_SUB(NOW(3), INTERVAL 20 MINUTE),
+                    payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 5 MINUTE)
+                WHERE merchant_id=? AND id=?
+                """, f.merchantId(), f.order().orderId());
     }
 
     private String orderStatus(Fixture f) {
@@ -381,4 +419,147 @@ class V46PaymentReviewAutoRepairTest {
                 WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='RELEASE'
                 """, Integer.class, f.merchantId(), f.order().orderId()));
     }
+
+    @Test
+    void legacyPartialRefundSuccessCannotReleasePaymentReviewReservations() {
+        Fixture f = fixture();
+        // Reproduce a paid PAYMENT_REVIEW order with a legacy partial refund row.
+        f.jdbc().update("UPDATE sales_order_item_reservation SET quantity=1 WHERE order_id=?",
+                f.order().orderId());
+        f.paymentRemote().set(paidTransaction(f, f.outTradeNo(), f.transactionId()));
+        assertEquals("SUCCESS:PAYMENT_REVIEW",
+                f.payments().verifyExceptionPayment(f.merchantId(), f.outTradeNo()));
+
+        Long paymentId = f.jdbc().queryForObject("""
+                SELECT id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?
+                """, Long.class, f.merchantId(), f.outTradeNo());
+        String refundNo = "v52-legacy-partial-001";
+        f.jdbc().update("""
+                INSERT INTO payment_refund
+                    (merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason,status)
+                VALUES(?,?,1,?,?,50.00,'历史遗留部分退款','UNKNOWN')
+                """, f.merchantId(), paymentId, "v52-legacy-partial-key", refundNo);
+
+        WechatRefundGateway gateway = new WechatRefundGateway() {
+            @Override public boolean refundCreationEnabled() { return true; }
+            @Override public boolean isEnabled() { return true; }
+            @Override public RefundResult createRefund(String transactionId, String no,
+                    long refundFen, long totalFen, String reason) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public RefundResult queryRefund(String no) {
+                return new RefundResult(no, f.outTradeNo(), f.transactionId(),
+                        "refund-" + no, "SUCCESS", 5000L, 10000L, "CNY");
+            }
+            @Override public String parseRefundNotification(String serial, String nonce,
+                    String signature, String timestamp, String signType, String body) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var refunds = new AdminRefundService(f.jdbc(), gateway,
+                new DataSourceTransactionManager(f.jdbc().getDataSource()));
+
+        assertThrows(BusinessException.class, () -> refunds.sync(f.merchantId(), refundNo));
+        assertEquals("UNKNOWN", f.jdbc().queryForObject("""
+                SELECT status FROM payment_refund WHERE merchant_id=? AND out_refund_no=?
+                """, String.class, f.merchantId(), refundNo));
+        assertEquals("PAYMENT_REVIEW", orderStatus(f));
+        assertEquals("RESERVED", f.jdbc().queryForObject("""
+                SELECT status FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?
+                """, String.class, f.merchantId(), f.order().orderId()));
+        assertArrayEquals(new long[]{10L, 2L}, stock(f, f.warehouseId()));
+        assertEquals(0, f.jdbc().queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='RELEASE'
+                """, Integer.class, f.merchantId(), f.order().orderId()));
+    }
+
+
+    @Test
+    void expiredOrderRemainsReservedWhileWechatReportsUserPaying() {
+        Fixture f = fixture();
+        expireOrder(f);
+        AtomicInteger queryCalls = new AtomicInteger();
+        AtomicInteger closeCalls = new AtomicInteger();
+        WechatPayGateway gateway = new WechatPayGateway() {
+            @Override public boolean isEnabled() { return true; }
+            @Override public String appId() { return "wx-v46-test"; }
+            @Override public String merchantId() { return "1900000001"; }
+            @Override public WechatPayGateway.PaymentInvocation createPrepay(
+                    String no, int fen, String openid, String description, String timeExpire) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public Transaction query(String no) {
+                queryCalls.incrementAndGet();
+                return remoteState(f, Transaction.TradeStateEnum.USERPAYING);
+            }
+            @Override public void close(String no) { closeCalls.incrementAndGet(); }
+            @Override public Transaction parseNotification(String serial, String nonce, String signature,
+                    String timestamp, String signatureType, String rawBody) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        assertEquals(0, paymentService(f, gateway).closeExpiredOrders());
+        assertEquals(1, queryCalls.get());
+        assertEquals(0, closeCalls.get());
+        assertEquals("PENDING_PAYMENT", orderStatus(f));
+        assertEquals("UNPAID", f.jdbc().queryForObject(
+                "SELECT payment_status FROM sales_order WHERE id=?", String.class, f.order().orderId()));
+        assertEquals("RESERVED", f.jdbc().queryForObject("""
+                SELECT status FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?
+                """, String.class, f.merchantId(), f.order().orderId()));
+        assertArrayEquals(new long[]{10L, 2L}, stock(f, f.warehouseId()));
+    }
+
+    @Test
+    void closeOrderRaceWithWechatPaidRequeriesAndSettlesExactlyOnce() {
+        Fixture f = fixture();
+        expireOrder(f);
+        AtomicInteger queryCalls = new AtomicInteger();
+        ServiceException orderPaid = mock(ServiceException.class);
+        when(orderPaid.getErrorCode()).thenReturn("ORDERPAID");
+        WechatPayGateway gateway = new WechatPayGateway() {
+            @Override public boolean isEnabled() { return true; }
+            @Override public String appId() { return "wx-v46-test"; }
+            @Override public String merchantId() { return "1900000001"; }
+            @Override public WechatPayGateway.PaymentInvocation createPrepay(
+                    String no, int fen, String openid, String description, String timeExpire) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public Transaction query(String no) {
+                if (queryCalls.incrementAndGet() == 1) {
+                    return remoteState(f, Transaction.TradeStateEnum.NOTPAY);
+                }
+                return paidTransaction(f, f.outTradeNo(), f.transactionId());
+            }
+            @Override public void close(String no) { throw orderPaid; }
+            @Override public Transaction parseNotification(String serial, String nonce, String signature,
+                    String timestamp, String signatureType, String rawBody) {
+                throw new UnsupportedOperationException();
+            }
+        };
+
+        assertEquals(0, paymentService(f, gateway).closeExpiredOrders());
+        assertEquals(2, queryCalls.get(), "ORDERPAID must trigger a second authoritative WeChat query");
+        assertEquals("PAID", orderStatus(f));
+        assertEquals("PAID", f.jdbc().queryForObject(
+                "SELECT payment_status FROM sales_order WHERE id=?", String.class, f.order().orderId()));
+        assertArrayEquals(new long[]{8L, 0L}, stock(f, f.warehouseId()));
+        assertEquals("DEDUCTED", f.jdbc().queryForObject("""
+                SELECT status FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?
+                """, String.class, f.merchantId(), f.order().orderId()));
+        assertEquals(1, f.jdbc().queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='DEDUCT'
+                """, Integer.class, f.merchantId(), f.order().orderId()));
+        assertEquals(0, f.jdbc().queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='RELEASE'
+                """, Integer.class, f.merchantId(), f.order().orderId()));
+    }
+
 }
