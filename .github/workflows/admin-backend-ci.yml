@@ -38,6 +38,7 @@ on:
       - fix/v50-p0-2-package-fulfillment
       - fix/v51-return-p0
       - fix/v51-return-p1
+      - feat/v51-admin-dashboard-todo
   pull_request:
     branches:
       - main
