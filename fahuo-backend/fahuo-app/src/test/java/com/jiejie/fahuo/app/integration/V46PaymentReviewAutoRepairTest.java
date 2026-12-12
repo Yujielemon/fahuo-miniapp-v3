@@ -219,6 +219,17 @@ class V46PaymentReviewAutoRepairTest {
         return remote;
     }
 
+    private void expireOrder(Fixture f) {
+        // Preserve ck_sales_order_payment_deadline (payment_deadline_at > created_at):
+        // move both timestamps back while keeping the 15-minute window coherent.
+        f.jdbc().update("""
+                UPDATE sales_order
+                SET created_at=DATE_SUB(NOW(3), INTERVAL 20 MINUTE),
+                    payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 5 MINUTE)
+                WHERE merchant_id=? AND id=?
+                """, f.merchantId(), f.order().orderId());
+    }
+
     private String orderStatus(Fixture f) {
         return f.jdbc().queryForObject("SELECT order_status FROM sales_order WHERE id=?",
                 String.class, f.order().orderId());
@@ -468,10 +479,7 @@ class V46PaymentReviewAutoRepairTest {
     @Test
     void expiredOrderRemainsReservedWhileWechatReportsUserPaying() {
         Fixture f = fixture();
-        f.jdbc().update("""
-                UPDATE sales_order SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
-                WHERE merchant_id=? AND id=?
-                """, f.merchantId(), f.order().orderId());
+        expireOrder(f);
         AtomicInteger queryCalls = new AtomicInteger();
         AtomicInteger closeCalls = new AtomicInteger();
         WechatPayGateway gateway = new WechatPayGateway() {
@@ -508,10 +516,7 @@ class V46PaymentReviewAutoRepairTest {
     @Test
     void closeOrderRaceWithWechatPaidRequeriesAndSettlesExactlyOnce() {
         Fixture f = fixture();
-        f.jdbc().update("""
-                UPDATE sales_order SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
-                WHERE merchant_id=? AND id=?
-                """, f.merchantId(), f.order().orderId());
+        expireOrder(f);
         AtomicInteger queryCalls = new AtomicInteger();
         ServiceException orderPaid = mock(ServiceException.class);
         when(orderPaid.getErrorCode()).thenReturn("ORDERPAID");
