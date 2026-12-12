@@ -1,3 +1,4 @@
+# ci: tmpfs verification run
 name: Admin and Backend CI
 
 # PR #19 uses push runs for repeatable same-tree verification commits.
