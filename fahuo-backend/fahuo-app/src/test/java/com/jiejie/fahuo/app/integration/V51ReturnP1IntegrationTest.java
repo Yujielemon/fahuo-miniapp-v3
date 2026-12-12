@@ -94,7 +94,8 @@ class V51ReturnP1IntegrationTest {
         seed();
         payGateway = new FakePayGateway();
         refundGateway = new FakeRefundGateway();
-        aftersale = new AdminAftersaleService(jdbc, tm, logs);
+        aftersale = new AdminAftersaleService(jdbc, tm, logs,
+                new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc, tm, logs));
         refunds = new AdminRefundService(jdbc, refundGateway, tm, logs);
         payments = new ConsumerPaymentService(jdbc, payGateway, orders, new ObjectMapper(),
                 tm, MERCHANT_CODE, aftersale, refunds);

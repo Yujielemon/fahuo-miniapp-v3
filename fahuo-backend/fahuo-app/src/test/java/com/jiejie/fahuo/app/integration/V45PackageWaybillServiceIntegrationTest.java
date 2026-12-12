@@ -433,13 +433,14 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals("SHIPPED", packageStatus(packageA));
         assertEquals("PACKED", packageStatus(packageB),
                 "仓库 A 的包裹发货不得改变仓库 B 的包裹状态");
-        // V45-3: unshipped part refunded + cancelled, remaining shipped
-        // package drives the order to SHIPPED/SHIPPED (not stuck in
-        // PARTIALLY_SHIPPED), so the shipped part can later be returned.
-        assertEquals("SHIPPED", jdbc.queryForObject(
+        // No refund/cancellation here: package B is still PACKED, so the
+        // order stays PAID/PARTIALLY_SHIPPED until B ships (the V45-3
+        // recompute to SHIPPED only applies after the unshipped part is
+        // refunded and cancelled).
+        assertEquals("PAID", jdbc.queryForObject(
                 "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId));
-        assertEquals("SHIPPED", jdbc.queryForObject(
+        assertEquals("PARTIALLY_SHIPPED", jdbc.queryForObject(
                 "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId),
                 "部分包裹发货后订单履约状态必须为 PARTIALLY_SHIPPED");
@@ -946,10 +947,14 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals(stockBBefore + 1, jdbc.queryForObject(
                 "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
                 Long.class, merchantId, warehouseB, skuId));
-        assertEquals("PAID", jdbc.queryForObject(
+        // V45-3: partial refund does not close the order; with the
+        // unshipped package cancelled and the remaining package shipped,
+        // fulfillment recomputes to SHIPPED/SHIPPED so the shipped part
+        // can later be signed (COMPLETED) and returned.
+        assertEquals("SHIPPED", jdbc.queryForObject(
                 "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId), "部分退款不关单，已发部分继续履约");
-        assertEquals("PARTIALLY_SHIPPED", jdbc.queryForObject(
+        assertEquals("SHIPPED", jdbc.queryForObject(
                 "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId));
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();

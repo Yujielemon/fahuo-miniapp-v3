@@ -473,8 +473,12 @@ public class AdminRefundService {
             if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) return;
             // Once WeChat acknowledges the refund, not-found resend attempts
             // no longer count against the ABNORMAL/CLOSED rebuild budget.
-            jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,retry_count=IF(? IN ('PROCESSING','SUCCESS'),0,retry_count),updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
-                    remote.status(),remote.refundId(),remote.status(),merchantId,no);
+            // A rebuilt row (idempotency_key 'retry-...') keeps its rebuild
+            // count, otherwise PROCESSING would reset it and the
+            // 3-rebuilds-then-manual cap could never be reached.
+            boolean rebuilt=r.idempotencyKey()!=null&&r.idempotencyKey().startsWith("retry-");
+            jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,retry_count=IF(? IN ('PROCESSING','SUCCESS') AND ?=0,0,retry_count),updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                    remote.status(),remote.refundId(),remote.status(),rebuilt?1:0,merchantId,no);
             // V46: only once a PAYMENT_REVIEW refund is confirmed SUCCESS may
             // the order's still-RESERVED reservations be released. Stock is
             // never released on refund creation, PROCESSING, or failure.
@@ -544,7 +548,7 @@ public class AdminRefundService {
     private static final String SELECT="""
             SELECT r.merchant_id,r.payment_id,r.out_refund_no,r.refund_id,r.amount,r.reason,r.status,
                    p.out_trade_no,p.transaction_id,p.amount AS total,
-                   r.retry_count,r.manual_required,r.superseded,r.operator_id
+                   r.retry_count,r.manual_required,r.superseded,r.operator_id,r.idempotency_key
             FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
             """;
     private RefundRow find(long merchantId,String no,boolean lock) {
@@ -565,7 +569,7 @@ public class AdminRefundService {
                 rs.getString("refund_id"),rs.getBigDecimal("amount"),rs.getString("reason"),rs.getString("status"),
                 rs.getString("out_trade_no"),rs.getString("transaction_id"),rs.getBigDecimal("total"),
                 rs.getInt("retry_count"),rs.getInt("manual_required")==1,rs.getInt("superseded")==1,
-                rs.getLong("operator_id"));
+                rs.getLong("operator_id"),rs.getString("idempotency_key"));
     }
     private RefundView view(RefundRow r){return new RefundView(r.no(),r.tradeNo(),r.refundId(),r.amount(),r.reason(),r.status());}
     private long fen(BigDecimal a){return a.movePointRight(2).longValueExact();}
@@ -574,6 +578,7 @@ public class AdminRefundService {
     private record Pending(long merchantId,String no){}
     private record RefundRow(long merchantId,long paymentId,String no,String refundId,BigDecimal amount,String reason,
                              String status,String tradeNo,String transactionId,BigDecimal total,
-                             int retryCount,boolean manualRequired,boolean superseded,long operatorId){}
+                             int retryCount,boolean manualRequired,boolean superseded,long operatorId,
+                             String idempotencyKey){}
     public record RefundView(String outRefundNo,String outTradeNo,String refundId,BigDecimal amount,String reason,String status){}
 }
