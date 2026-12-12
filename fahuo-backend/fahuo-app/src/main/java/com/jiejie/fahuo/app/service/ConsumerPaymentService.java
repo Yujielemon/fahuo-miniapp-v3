@@ -402,7 +402,7 @@ public class ConsumerPaymentService {
             if (candidate.outTradeNo() == null
                     || "CLOSED".equals(candidate.paymentState())
                     || "FAILED".equals(candidate.paymentState())) {
-                if (orders.closeExpiredOrder(candidate.orderId())) closed++;
+                if (closeExpiredOrderInTransaction(candidate)) closed++;
                 continue;
             }
             if (!wechat.isEnabled()) {
@@ -422,7 +422,7 @@ public class ConsumerPaymentService {
                         try {
                             wechat.close(candidate.outTradeNo());
                             markAttemptClosed(candidate.outTradeNo());
-                            if (orders.closeExpiredOrder(candidate.orderId())) closed++;
+                            if (closeExpiredOrderInTransaction(candidate)) closed++;
                         } catch (ServiceException exception) {
                             if (isOrderPaid(exception)) {
                                 reconcileAfterCloseRace(candidate);
@@ -434,7 +434,7 @@ public class ConsumerPaymentService {
                     }
                     case CLOSED, REVOKED, PAYERROR -> {
                         markAttemptClosed(candidate.outTradeNo());
-                        if (orders.closeExpiredOrder(candidate.orderId())) closed++;
+                        if (closeExpiredOrderInTransaction(candidate)) closed++;
                     }
                     case USERPAYING, ACCEPT -> log.info(
                             "微信订单仍在支付处理中，暂不关闭本地订单，订单号={}", candidate.orderNo());
@@ -453,6 +453,10 @@ public class ConsumerPaymentService {
             }
         }
         return closed;
+    }
+
+    private boolean closeExpiredOrderInTransaction(ExpiredCandidate candidate) {
+        return Boolean.TRUE.equals(inTransaction(() -> orders.closeExpiredOrder(candidate.orderId())));
     }
 
     private PaymentLaunchView createPrepay(PreparedPayment prepared) {
