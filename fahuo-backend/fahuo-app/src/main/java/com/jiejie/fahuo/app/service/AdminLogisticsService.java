@@ -45,6 +45,12 @@ public class AdminLogisticsService {
             &&(t.description().contains("拒收")||t.description().contains("拒签")
                ||t.description().contains("退签")));
     }
+    // Signed = any 300003 track (same predicate as the V49 signed SMS and
+    // the MULTI package aggregation). Shared by callback/admin sync/consumer
+    // refresh so the SINGLE completion rule cannot diverge per entry point.
+    static boolean isSigned(java.util.List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks){
+        return tracks!=null&&tracks.stream().anyMatch(t->t.type()==300003);
+    }
     private void linkRefusalCase(long m,long orderId,String carrier,String tracking){
         if(aftersale==null)return;
         try{
@@ -290,10 +296,22 @@ public class AdminLogisticsService {
             track=json.writeValueAsString(tracks);
         }catch(Exception ignored){}
         String result=track;
+        java.util.List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> fetchedTracks=fetched;
         Waybill synced=tx.execute(s->{
             lock(m,id);
+            int saved=0;
             if(result==null)jdbc.update("UPDATE logistics_waybill SET sync_status='FAILED' WHERE merchant_id=? AND id=? AND sync_key=?",m,id,key);
-            else jdbc.update("UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3) WHERE merchant_id=? AND id=? AND sync_key=?",result,m,id,key);
+            else saved=jdbc.update("UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3) WHERE merchant_id=? AND id=? AND sync_key=?",result,m,id,key);
+            // V45-6 W04: a signed observation on the admin sync path completes
+            // the SINGLE order in the same transaction (callback parity).
+            if(saved==1&&isSigned(fetchedTracks)){
+                Long orderId=jdbc.query("""
+                    SELECT t.order_id FROM logistics_waybill w
+                    JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                    WHERE w.merchant_id=? AND w.id=?
+                    """,r->r.next()?r.getLong(1):null,m,id);
+                if(orderId!=null)signedAggregator.completeSingleOrderOnSigned(m,orderId,"ADMIN_SYNC");
+            }
             log(m,actor,result==null?"TRACK_FAILED":"TRACK_RESULT",id);
             return get(m,id);
         });
@@ -443,8 +461,19 @@ public class AdminLogisticsService {
             // V49: a signed track (actionType 300003) in the callback is the
             // clean trigger for the signed SMS. The outbox insert is deduped
             // per waybill, and manual refreshes do not trigger it.
-            if(smsService!=null&&payload.tracks().stream().anyMatch(t->t.type()==300003)){
+            if(smsService!=null&&isSigned(payload.tracks())){
                 smsService.enqueueSignedSms(merchantId,waybillId);
+            }
+            // V45-6 W04: SINGLE orders complete on the signed callback, in
+            // the same transaction as the track persistence (MULTI parity).
+            if(isSigned(payload.tracks())){
+                Long signedOrderId=jdbc.query("""
+                    SELECT t.order_id FROM logistics_waybill w
+                    JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                    WHERE w.merchant_id=? AND w.id=?
+                    """,r->r.next()?r.getLong(1):null,merchantId,waybillId);
+                if(signedOrderId!=null)
+                    signedAggregator.completeSingleOrderOnSigned(merchantId,signedOrderId,"TRACK_CALLBACK");
             }
             jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                 merchantId,eventHash);

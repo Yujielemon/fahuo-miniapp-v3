@@ -187,4 +187,58 @@ public class PackageSignedAggregator {
                 orderNo, packageNo, source, packageSigned, taskSigned, orderCompleted);
         return new Result(packageSigned, taskSigned, orderCompleted);
     }
+
+    /**
+     * V45-6 W04: SINGLE (legacy shipping_task/logistics_waybill) orders had
+     * no signed completion at all — a 300003 track only refreshed track_json
+     * (and the signed SMS), so the order stayed SHIPPED forever, completed_at
+     * was never set and the 7-day return window had no anchor, while MULTI
+     * orders completed through aggregateSigned above. Complete the order
+     * here so callback, admin sync and consumer refresh share one rule.
+     *
+     * shipping_task deliberately keeps status SHIPPED: its CHECK constraint
+     * has no SIGNED value and consumer/admin logistics queries key off
+     * SHIPPED. Only the order advances, exactly like the MULTI end state
+     * (COMPLETED/SIGNED + completed_at), so aftersale sees one model.
+     *
+     * Caller contract: an active transaction; the order row is locked here.
+     * Idempotent: an already-completed order is a no-op returning false.
+     * Returns true only when this call performed the transition.
+     */
+    public boolean completeSingleOrderOnSigned(long merchantId, long orderId, String source) {
+        String[] state = jdbc.query("""
+                SELECT order_no,fulfillment_mode,order_status,fulfillment_status
+                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
+                """, r -> r.next() ? new String[]{r.getString(1), r.getString(2),
+                        r.getString(3), r.getString(4)} : null, merchantId, orderId);
+        if (state == null) {
+            log.error("single signed completion: order {} not found via {}", orderId, source);
+            return false;
+        }
+        if (!"SINGLE".equals(state[1])) {
+            log.warn("[{}] single signed completion skipped: fulfillment_mode={} via {}",
+                    state[0], state[1], source);
+            return false;
+        }
+        if ("COMPLETED".equals(state[2]) && "SIGNED".equals(state[3])) return false;
+        if (!"SHIPPED".equals(state[2]) || !"SHIPPED".equals(state[3])) {
+            // Refunded/closed/review orders must not be resurrected by a late
+            // signed track; the track data itself is already persisted.
+            log.warn("[{}] single signed completion skipped: order_status={} fulfillment_status={} via {}",
+                    state[0], state[2], state[3], source);
+            return false;
+        }
+        int changed = jdbc.update("""
+                UPDATE sales_order SET order_status='COMPLETED',fulfillment_status='SIGNED',
+                completed_at=COALESCE(completed_at,NOW(3)),updated_at=NOW(3)
+                WHERE merchant_id=? AND id=? AND fulfillment_mode='SINGLE'
+                  AND order_status='SHIPPED' AND fulfillment_status='SHIPPED'
+                """, merchantId, orderId);
+        if (changed != 1) {
+            log.error("[{}] single signed completion lost transition via {}", state[0], source);
+            return false;
+        }
+        log.info("[{}] single order signed and completed via {}", state[0], source);
+        return true;
+    }
 }

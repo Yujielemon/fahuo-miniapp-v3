@@ -356,9 +356,25 @@ public class AdminWarehouseService {
         return new Page<>(jdbc.query(OP_SELECT+where+" ORDER BY id DESC LIMIT ? OFFSET ?",(r,n)->mapOp(r),args.toArray()),total);
     }
     public Page<Flow> flows(long m,Long warehouse,Long sku,int page,int size){
+        return flows(m,warehouse,sku,null,null,page,size);
+    }
+    // V45-6: reference filter so one order/case/operation's stock movements
+    // are traceable without scanning the whole ledger (log-first principle).
+    // Operator/before-after balances still need a schema change; see the
+    // V45-6 checklist document for that deferred design.
+    public Page<Flow> flows(long m,Long warehouse,Long sku,String referenceType,Long referenceId,int page,int size){
         validatePage(page,size);List<Object> args=new ArrayList<>();args.add(m);String where=" WHERE merchant_id=?";
         if(warehouse!=null){where+=" AND warehouse_id=?";args.add(warehouse);}
         if(sku!=null){where+=" AND sku_id=?";args.add(sku);}
+        if(referenceType!=null&&!referenceType.isBlank()){
+            if(!referenceType.matches("[A-Z][A-Z0-9_]{0,31}"))
+                throw BusinessException.badRequest("INVENTORY_QUERY_INVALID","流水引用类型无效");
+            where+=" AND reference_type=?";args.add(referenceType);
+        }
+        if(referenceId!=null){
+            if(referenceId<=0)throw BusinessException.badRequest("INVENTORY_QUERY_INVALID","流水引用编号无效");
+            where+=" AND reference_id=?";args.add(referenceId);
+        }
         long total=count("SELECT COUNT(*) FROM inventory_txn"+where,args);args.add(size);args.add((long)(page-1)*size);
         return new Page<>(jdbc.query("""
             SELECT id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark,created_at FROM inventory_txn

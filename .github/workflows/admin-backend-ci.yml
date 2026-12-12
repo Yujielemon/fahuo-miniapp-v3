@@ -42,6 +42,7 @@ on:
       - feat/v51-admin-dashboard-todo
       - fix/v45-4-concurrency
       - fix/v45-5-cost
+      - fix/v45-6-fullchain
   pull_request:
     branches:
       - main
@@ -187,6 +188,11 @@ jobs:
                   "TEST-com.jiejie.fahuo.app.integration.V455CostClosureTest.xml",
                   8,
                   "V45-5 cost closure MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V456FullChainClosureTest.xml",
+                  6,
+                  "V45-6 full-chain closure MySQL integration suite",
           ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")

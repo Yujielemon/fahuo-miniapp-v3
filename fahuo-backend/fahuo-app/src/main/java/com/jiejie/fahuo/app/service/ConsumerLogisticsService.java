@@ -85,7 +85,8 @@ public class ConsumerLogisticsService {
                 LEFT JOIN logistics_waybill l ON l.merchant_id=t.merchant_id AND l.task_id=t.id
                     AND l.status='ACTIVE' AND l.carrier_code=t.carrier_code AND l.tracking_no=t.tracking_no
                 WHERE o.merchant_id=? AND o.customer_id=? AND o.order_no=?
-                  AND o.order_status='SHIPPED' AND o.fulfillment_status='SHIPPED'
+                  AND ((o.order_status='SHIPPED' AND o.fulfillment_status='SHIPPED')
+                    OR (o.order_status='COMPLETED' AND o.fulfillment_status='SIGNED'))
                   AND t.status='SHIPPED' AND c.status=1 AND m.status=1 AND m.merchant_code=?
                 """, rs -> rs.next() ? new ShippedRow(
                     rs.getLong(1), rs.getString(2), rs.getString(3), rs.getLong(4),
@@ -160,10 +161,30 @@ public class ConsumerLogisticsService {
                 throw new IllegalStateException("物流轨迹响应无效");
             }
             String trackJson = json.writeValueAsString(tracks);
-            Integer saved = tx.execute(status -> jdbc.update("""
-                UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3)
-                WHERE merchant_id=? AND id=? AND sync_key=?
-                """, trackJson, principal.merchantId(), input.waybillId(), key));
+            boolean signedObserved = AdminLogisticsService.isSigned(tracks);
+            Integer saved = tx.execute(status -> {
+                int updated = jdbc.update("""
+                    UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3)
+                    WHERE merchant_id=? AND id=? AND sync_key=?
+                    """, trackJson, principal.merchantId(), input.waybillId(), key);
+                // V45-6 W04: consumer refresh observing signed completes the
+                // SINGLE order in the same transaction (callback parity).
+                // The refresh gate above also admits COMPLETED/SIGNED so a
+                // signed order keeps a working refresh, like MULTI packages.
+                if (updated == 1 && signedObserved) {
+                    Long orderId = jdbc.query("""
+                        SELECT t.order_id FROM logistics_waybill w
+                        JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                        WHERE w.merchant_id=? AND w.id=?
+                        """, r -> r.next() ? r.getLong(1) : null,
+                        principal.merchantId(), input.waybillId());
+                    if (orderId != null) {
+                        new PackageSignedAggregator(jdbc).completeSingleOrderOnSigned(
+                                principal.merchantId(), orderId, "CONSUMER_REFRESH");
+                    }
+                }
+                return updated;
+            });
             // V51 P1 refusal detection on the consumer refresh path too.
             if (aftersale != null && saved != null && saved == 1
                     && AdminLogisticsService.isRefusal(tracks)) {

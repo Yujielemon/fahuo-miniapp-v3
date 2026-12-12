@@ -19,6 +19,7 @@ on:
       - feat/v51-admin-dashboard-todo
       - fix/v45-4-concurrency
       - fix/v45-5-cost
+      - fix/v45-6-fullchain
   pull_request:
     branches:
       - main
