@@ -60,7 +60,7 @@ public class PackageKuaidi100SubscriptionWorker {
             } else if("DEAD".equals(job.status())) {
                 jdbc.update("""
                         UPDATE logistics_package_provider_job SET status='PENDING',attempt_count=0,last_error=NULL,
-                        next_attempt_at=NOW(3),updated_at=NOW(3)
+                        lease_token=NULL,claimed_at=NULL,next_attempt_at=NOW(3),updated_at=NOW(3)
                         WHERE merchant_id=? AND package_waybill_id=? AND job_type='TRACK_SUBSCRIBE'
                         """,merchantId,waybillId);
             } else {
@@ -88,13 +88,17 @@ public class PackageKuaidi100SubscriptionWorker {
                     WHERE (status IN ('PENDING','RETRY') AND next_attempt_at<=NOW(3))
                        OR (status='PROCESSING' AND updated_at<=DATE_SUB(NOW(3),INTERVAL 5 MINUTE))
                     ORDER BY id LIMIT 10 FOR UPDATE SKIP LOCKED
-                    """,(r,n)->new Job(r.getLong(1),r.getLong(2),r.getLong(3),r.getInt(4)+1,r.getInt(5)));
-            // PROCESSING is a five-minute lease. Reclaim stale rows left behind by a crashed runner.
+                    """,(r,n)->new Job(r.getLong(1),r.getLong(2),r.getLong(3),r.getInt(4)+1,r.getInt(5),
+                            java.util.UUID.randomUUID().toString()));
+            // PROCESSING is a five-minute lease. Reclaim stale rows left behind by a
+            // crashed runner; the lease token makes terminal writes from a previous
+            // (reclaimed) executor match 0 rows instead of overwriting the new owner.
             for(Job job:due)jdbc.update("""
-                    UPDATE logistics_package_provider_job SET status='PROCESSING',attempt_count=?,updated_at=NOW(3)
+                    UPDATE logistics_package_provider_job
+                    SET status='PROCESSING',attempt_count=?,lease_token=?,claimed_at=NOW(3),updated_at=NOW(3)
                     WHERE id=? AND (status IN ('PENDING','RETRY')
                        OR (status='PROCESSING' AND updated_at<=DATE_SUB(NOW(3),INTERVAL 5 MINUTE)))
-                    """,job.attempt(),job.id());
+                    """,job.attempt(),job.leaseToken(),job.id());
             return due;
         });
         if(jobs==null||jobs.isEmpty())return;
@@ -104,46 +108,64 @@ public class PackageKuaidi100SubscriptionWorker {
     private void process(Job job) {
         try {
             Subscription subscription=jdbc.query("""
-                    SELECT w.carrier_code,w.tracking_no,o.recipient_phone_snapshot
+                    SELECT w.carrier_code,w.tracking_no,o.recipient_phone_snapshot,o.order_no,p.package_no
                     FROM logistics_package_waybill w
                     JOIN logistics_package p ON p.merchant_id=w.merchant_id AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
                     JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
                     JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
                     WHERE w.merchant_id=? AND w.id=? AND w.status='ACTIVE' AND p.status IN ('SHIPPED','SIGNED')
-                    """,r->r.next()?new Subscription(r.getString(1),r.getString(2),r.getString(3)):null,
+                    """,r->r.next()?new Subscription(r.getString(1),r.getString(2),r.getString(3),
+                            r.getString(4),r.getString(5)):null,
                     job.merchantId(),job.waybillId());
             if(subscription==null) {
-                finish(job.id(),"DEAD","包裹运单不存在、已作废或尚未发货");
+                finish(job,"DEAD","包裹运单不存在、已作废或尚未发货");
+                log.error("package subscription job {} DEAD waybillId={}: waybill missing/void/unshipped",
+                        job.id(),job.waybillId());
                 return;
             }
             gateway.subscribe(subscription.carrierCode(),subscription.trackingNo(),subscription.recipientPhone(),null);
-            finish(job.id(),"SUCCEEDED",null);
+            finish(job,"SUCCEEDED",null);
+            log.info("[{}/{}] package track subscription succeeded jobId={} waybillId={} carrier={} trackingNo={} attempt={}",
+                    subscription.orderNo(),subscription.packageNo(),job.id(),job.waybillId(),
+                    subscription.carrierCode(),subscription.trackingNo(),job.attempt());
         } catch(IllegalArgumentException ex) {
-            finish(job.id(),"DEAD",sanitize(ex.getMessage()));
-            log.error("Package Kuaidi100 subscription job {} has a permanent error",job.id(),ex);
+            finish(job,"DEAD",sanitize(ex.getMessage()));
+            log.error("package subscription job {} DEAD waybillId={} permanent error",job.id(),job.waybillId(),ex);
         } catch(RuntimeException ex) {
             String message=sanitize(ex.getMessage());
             if(job.attempt()>=job.maxAttempts()) {
-                finish(job.id(),"DEAD",message);
-                log.error("Package Kuaidi100 subscription job {} exhausted retries",job.id(),ex);
+                finish(job,"DEAD",message);
+                log.error("package subscription job {} DEAD waybillId={} exhausted {} attempts",
+                        job.id(),job.waybillId(),job.attempt(),ex);
             } else {
                 long delay=Math.min(3600L,15L<<Math.min(8,Math.max(0,job.attempt()-1)));
-                tx.executeWithoutResult(status->jdbc.update("""
+                Integer changed=tx.execute(status->jdbc.update("""
                         UPDATE logistics_package_provider_job SET status='RETRY',last_error=?,
-                        next_attempt_at=DATE_ADD(NOW(3),INTERVAL ? SECOND),updated_at=NOW(3)
-                        WHERE id=? AND status='PROCESSING'
-                        """,message,delay,job.id()));
-                log.warn("Package Kuaidi100 subscription job {} will retry in {} seconds",job.id(),delay);
+                        lease_token=NULL,next_attempt_at=DATE_ADD(NOW(3),INTERVAL ? SECOND),updated_at=NOW(3)
+                        WHERE id=? AND status='PROCESSING' AND lease_token=?
+                        """,message,delay,job.id(),job.leaseToken()));
+                if(changed==null||changed!=1)
+                    log.warn("package subscription job {} retry write skipped: lease lost waybillId={}",
+                            job.id(),job.waybillId());
+                else
+                    log.warn("package subscription job {} will retry in {} seconds waybillId={} attempt={}",
+                            job.id(),delay,job.waybillId(),job.attempt());
             }
         }
     }
 
-    private void finish(long id,String state,String error) {
+    private void finish(Job job,String state,String error) {
         tx.executeWithoutResult(status->{
-            jdbc.update("""
-                    UPDATE logistics_package_provider_job SET status=?,last_error=?,updated_at=NOW(3)
-                    WHERE id=? AND status='PROCESSING'
-                    """,state,error,id);
+            int changed=jdbc.update("""
+                    UPDATE logistics_package_provider_job
+                    SET status=?,last_error=?,lease_token=NULL,updated_at=NOW(3)
+                    WHERE id=? AND status='PROCESSING' AND lease_token=?
+                    """,state,error,job.id(),job.leaseToken());
+            if(changed!=1) {
+                log.warn("package subscription job {} finish {} skipped: lease lost waybillId={}",
+                        job.id(),state,job.waybillId());
+                return;
+            }
             if("DEAD".equals(state)||"SUCCEEDED".equals(state)) {
                 jdbc.update("""
                         UPDATE logistics_package_waybill w
@@ -152,7 +174,7 @@ public class PackageKuaidi100SubscriptionWorker {
                         SET w.sync_status=CASE WHEN w.sync_status='SUCCESS' THEN 'SUCCESS'
                           WHEN ?='DEAD' THEN 'FAILED' ELSE 'PENDING' END
                         WHERE j.id=? AND w.status='ACTIVE'
-                        """,state,id);
+                        """,state,job.id());
             }
         });
     }
@@ -163,8 +185,8 @@ public class PackageKuaidi100SubscriptionWorker {
         return safe.length()>200?safe.substring(0,200):safe;
     }
 
-    private record Job(long id,long merchantId,long waybillId,int attempt,int maxAttempts) {}
+    private record Job(long id,long merchantId,long waybillId,int attempt,int maxAttempts,String leaseToken) {}
     private record PackageWaybill(String waybillStatus,String packageStatus) {}
-    private record Subscription(String carrierCode,String trackingNo,String recipientPhone) {}
+    private record Subscription(String carrierCode,String trackingNo,String recipientPhone,String orderNo,String packageNo) {}
     public record JobView(long id,String status,int attemptCount,int maxAttempts) {}
 }

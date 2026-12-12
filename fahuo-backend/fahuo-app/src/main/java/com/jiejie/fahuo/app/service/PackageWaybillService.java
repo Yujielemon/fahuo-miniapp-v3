@@ -7,6 +7,9 @@ import com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient;
 import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -30,6 +33,7 @@ import java.util.Set;
 
 @Service
 public class PackageWaybillService {
+    private static final Logger log=LoggerFactory.getLogger(PackageWaybillService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
@@ -42,6 +46,8 @@ public class PackageWaybillService {
     private final String callbackUrl;
     private final String callbackSalt;
     private final String merchantCode;
+    private final PackageSignedAggregator signedAggregator;
+    private final boolean autoApplyEnabled;
 
     public PackageWaybillService(JdbcTemplate jdbc, PlatformTransactionManager manager,
             AdminOrderService orders, Kuaidi100AccountService accounts,
@@ -50,6 +56,19 @@ public class PackageWaybillService {
             @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String callbackUrl,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode) {
+        this(jdbc,manager,orders,accounts,client,logisticsGateway,cipher,logs,json,
+                callbackUrl,callbackSalt,merchantCode,new PackageSignedAggregator(jdbc),true);
+    }
+    @Autowired
+    public PackageWaybillService(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            AdminOrderService orders, Kuaidi100AccountService accounts,
+            Kuaidi100ElectronicWaybillClient client, Kuaidi100LogisticsGateway logisticsGateway,
+            Kuaidi100CredentialCipher cipher, OperationLogService logs, ObjectMapper json,
+            @Value("${fahuo.logistics.kuaidi100.label-callback-url:}") String callbackUrl,
+            @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
+            PackageSignedAggregator signedAggregator,
+            @Value("${fahuo.logistics.kuaidi100.label-auto-apply-enabled:true}") boolean autoApplyEnabled) {
         this.jdbc=jdbc;
         this.tx=new TransactionTemplate(manager);
         this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -63,6 +82,41 @@ public class PackageWaybillService {
         this.callbackUrl=trim(callbackUrl);
         this.callbackSalt=trim(callbackSalt);
         this.merchantCode=trim(merchantCode);
+        this.signedAggregator=signedAggregator==null?new PackageSignedAggregator(jdbc):signedAggregator;
+        this.autoApplyEnabled=autoApplyEnabled;
+    }
+
+    /**
+     * V50-P0-2: MULTI counterpart of the V49 auto label. Triggered after a task
+     * reaches PACKED, outside the packing transaction, once per package in
+     * sequence. The deterministic request key AUTO-PKG-%012d (21 chars, inside
+     * the 16-36 limit) makes a re-trigger return the existing waybill instead
+     * of ordering twice. Failures are logged and swallowed: packing must never
+     * fail because of a label; the FAILED/UNKNOWN label_order row stays visible
+     * for manual retry or reconcile.
+     */
+    public WaybillView autoApplyForPackage(long merchantId,long actor,long fulfillmentId,long packageId) {
+        if(!autoApplyEnabled) {
+            log.info("package auto label skipped (switch off) fulfillmentId={} packageId={}",fulfillmentId,packageId);
+            return null;
+        }
+        String requestKey=String.format("AUTO-PKG-%012d",packageId);
+        try {
+            WaybillView view=createLabel(merchantId,actor,fulfillmentId,packageId,
+                    new CreateCommand(null,requestKey,null,null,null));
+            log.info("[{}/{}] package auto label applied waybillId={} carrier={} trackingNo={}",
+                    view.orderNo(),view.packageNo(),view.waybillId(),view.carrierCode(),view.trackingNo());
+            return view;
+        } catch(RuntimeException ex) {
+            log.warn("package auto label failed fulfillmentId={} packageId={} requestKey={}: {}",
+                    fulfillmentId,packageId,requestKey,ex.getMessage());
+            return null;
+        }
+    }
+
+    public void autoApplyForTask(long merchantId,long actor,long fulfillmentId,List<Long> packageIds) {
+        if(packageIds==null||packageIds.isEmpty())return;
+        for(Long packageId:packageIds)autoApplyForPackage(merchantId,actor,fulfillmentId,packageId);
     }
 
     public WaybillView createLabel(long merchantId,long actor,long fulfillmentId,long packageId,
@@ -76,7 +130,13 @@ public class PackageWaybillService {
         PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
         List<Kuaidi100AccountService.ResolvedPolicy> policies=
                 accounts.resolvePolicies(merchantId,locator.warehouseId(),command.carrierCode());
-        if(policies.isEmpty())bad("KUAIDI100_POLICY_NOT_FOUND","该包裹所属仓库没有匹配的启用快递账号策略");
+        if(policies.isEmpty()) {
+            log.warn("[{}/{}] package label rejected: no enabled carrier policy in warehouse {}",
+                    locator.orderNo(),locator.packageNo(),locator.warehouseId());
+            bad("KUAIDI100_POLICY_NOT_FOUND","该包裹所属仓库没有匹配的启用快递账号策略");
+        }
+        log.info("[{}/{}] package label apply started carrier={} requestKey={} candidates={}",
+                locator.orderNo(),locator.packageNo(),command.carrierCode(),command.requestKey(),policies.size());
 
         Kuaidi100ElectronicWaybillClient.ProviderRejectedException last=null;
         for(Kuaidi100AccountService.ResolvedPolicy policy:policies) {
@@ -93,6 +153,8 @@ public class PackageWaybillService {
                 if(changed!=1)bad("PACKAGE_LABEL_STATE","面单申请状态已变化，请刷新后重试");
             } catch(RuntimeException ex) {
                 markAttempt(merchantId,prepared.labelOrderId(),"FAILED","LOCAL_VALIDATION",ex.getMessage(),null);
+                log.warn("[{}/{}] package label local validation failed carrier={} labelOrderId={}: {}",
+                        locator.orderNo(),locator.packageNo(),policy.carrierCode(),prepared.labelOrderId(),ex.getMessage());
                 throw ex;
             }
             try {
@@ -100,6 +162,9 @@ public class PackageWaybillService {
                 return persistSuccess(merchantId,actor,prepared,response);
             } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
                 markAttempt(merchantId,prepared.labelOrderId(),"FAILED",rejected.providerCode(),rejected.getMessage(),null);
+                log.warn("[{}/{}] package label rejected by carrier={} labelOrderId={} code={}: {}",
+                        locator.orderNo(),locator.packageNo(),policy.carrierCode(),prepared.labelOrderId(),
+                        rejected.providerCode(),rejected.getMessage());
                 last=rejected;
                 if(command.carrierCode()!=null&&!command.carrierCode().isBlank())
                     throw BusinessException.conflict("PACKAGE_LABEL_REJECTED","快递100拒绝下单："+rejected.getMessage());
@@ -108,10 +173,14 @@ public class PackageWaybillService {
             } catch(RuntimeException unknown) {
                 markAttempt(merchantId,prepared.labelOrderId(),"UNKNOWN","NETWORK_UNKNOWN",
                         "快递100下单结果未知，必须使用原请求编号核对，禁止直接重下",null);
+                log.error("[{}/{}] package label result UNKNOWN carrier={} labelOrderId={}; frozen for reconcile",
+                        locator.orderNo(),locator.packageNo(),policy.carrierCode(),prepared.labelOrderId(),unknown);
                 throw BusinessException.conflict("PACKAGE_LABEL_UNKNOWN",
                         "快递100下单结果未知，系统已冻结本次申请；请使用核对功能，不要重新申请");
             }
         }
+        log.warn("[{}/{}] package label rejected by all candidate carriers requestKey={}",
+                locator.orderNo(),locator.packageNo(),command.requestKey());
         throw BusinessException.conflict("PACKAGE_LABEL_ALL_CARRIERS_REJECTED",
                 last==null?"没有可用的快递账号策略":"所有候选快递均拒绝下单："+last.getMessage());
     }
@@ -129,7 +198,7 @@ public class PackageWaybillService {
             PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
             if(parcel.warehouseId()!=task.warehouseId()||parcel.orderId()!=order.id())
                 bad("PACKAGE_SCOPE_MISMATCH","包裹与仓库履约任务关联不一致");
-            if(!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())||!"PACKED".equals(parcel.status()))
+            if(!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status())||!"PACKED".equals(parcel.status()))
                 bad("PACKAGE_LABEL_STATE","只有已打包且尚未发货的包裹可以申请电子面单");
 
             Long active=jdbc.query("""
@@ -142,7 +211,7 @@ public class PackageWaybillService {
                         r->r.next()?r.getString(1):null,merchantId,active);
                 if(command.carrierCode()!=null&&!command.carrierCode().isBlank()&&!command.carrierCode().equals(carrier))
                     bad("PACKAGE_ACTIVE_CARRIER_MISMATCH","包裹已有其他快递公司的有效面单，请先取消原面单");
-                return new Prepared(0,fulfillmentId,packageId,order.id(),order.orderNo(),task.warehouseId(),
+                return new Prepared(0,fulfillmentId,packageId,order.id(),order.orderNo(),parcel.packageNo(),task.warehouseId(),
                         order.recipientName(),order.recipientPhone(),order.addressSnapshot(),senderForExisting(),policy,Map.of(),"","AUTO",active);
             }
             Long pending=jdbc.query("""
@@ -200,8 +269,10 @@ public class PackageWaybillService {
                     policy.carrierCode(),policy.accountId(),writeJson(snapshot),actor);
             long labelOrderId=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_SUBMIT","LOGISTICS_PACKAGE",packageId,
-                    "提交包裹级快递100电子面单："+policy.carrierCode(),null,null);
-            return new Prepared(labelOrderId,fulfillmentId,packageId,order.id(),order.orderNo(),
+                    "["+order.orderNo()+"/"+parcel.packageNo()+"] 提交包裹级快递100电子面单："+policy.carrierCode(),null,null);
+            log.info("[{}/{}] package label submitted carrier={} labelOrderId={} providerOrderNo={}",
+                    order.orderNo(),parcel.packageNo(),policy.carrierCode(),labelOrderId,providerOrderNo);
+            return new Prepared(labelOrderId,fulfillmentId,packageId,order.id(),order.orderNo(),parcel.packageNo(),
                     task.warehouseId(),order.recipientName(),order.recipientPhone(),order.addressSnapshot(),
                     sender,policy,credentials,providerOrderNo,
                     command.carrierCode()==null||command.carrierCode().isBlank()?"AUTO":"MANUAL",null);
@@ -284,9 +355,11 @@ public class PackageWaybillService {
                     SELECT status FROM logistics_package_label_order WHERE merchant_id=? AND id=? FOR UPDATE
                     """,r->r.next()?r.getString(1):null,merchantId,p.labelOrderId());
             boolean stateOk=order!=null&&task!=null&&parcel!=null&&parcel.orderId()==p.orderId()
-                    &&"PACKED".equals(parcel.status())&&Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())
+                    &&"PACKED".equals(parcel.status())
+                    &&Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status())
                     &&"PAID".equals(order.orderStatus())&&"PAID".equals(order.paymentStatus())
-                    &&"UNFULFILLED".equals(order.fulfillmentStatus())&&active==null
+                    &&Set.of("UNFULFILLED","PACKED","PARTIALLY_SHIPPED").contains(order.fulfillmentStatus())
+                    &&active==null
                     &&Set.of("PENDING","UNKNOWN","SUCCESS").contains(labelState)&&guardOk;
             if(!stateOk) {
                 jdbc.update("""
@@ -297,6 +370,11 @@ public class PackageWaybillService {
                         WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
                         """,response.trackingNo(),response.taskId(),response.carrierOrderNo(),response.labelUrl(),
                         responseJson,merchantId,p.labelOrderId());
+                log.error("[{}/{}] package label frozen UNKNOWN after provider success: local state changed "
+                        + "labelOrderId={} trackingNo={} orderStatus={} fulfillmentStatus={} taskStatus={} parcelStatus={} guardOk={}",
+                        p.orderNo(),p.packageNo(),p.labelOrderId(),response.trackingNo(),
+                        order==null?null:order.orderStatus(),order==null?null:order.fulfillmentStatus(),
+                        task==null?null:task.status(),parcel==null?null:parcel.status(),guardOk);
                 return null;
             }
             jdbc.update("""
@@ -321,7 +399,10 @@ public class PackageWaybillService {
                     WHERE merchant_id=? AND fulfillment_id=? AND id=?
                     """,p.policy().carrierCode(),p.policy().accountId(),p.selectionMode(),merchantId,p.fulfillmentId(),p.packageId());
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_SUCCESS","LOGISTICS_PACKAGE_WAYBILL",id,
-                    "包裹级快递100面单申请成功："+p.policy().carrierCode(),null,null);
+                    "["+p.orderNo()+"/"+p.packageNo()+"] 包裹级快递100面单申请成功："+p.policy().carrierCode()
+                            +" 运单号 "+response.trackingNo(),null,null);
+            log.info("[{}/{}] package label success waybillId={} carrier={} trackingNo={}",
+                    p.orderNo(),p.packageNo(),id,p.policy().carrierCode(),response.trackingNo());
             return id;
         });
         if(waybillId==null)throw BusinessException.conflict("PACKAGE_LABEL_LOCAL_STATE_CHANGED",
@@ -352,7 +433,7 @@ public class PackageWaybillService {
             if(row==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
             if("VOID".equals(row.status())&&"SUCCESS".equals(row.cancelStatus()))return row;
             if(!"ACTIVE".equals(row.status())||!"PACKED".equals(parcel.status())
-                    ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
+                    ||!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status()))
                 bad("PACKAGE_WAYBILL_CANCEL_SCOPE","仅未发货的有效包裹运单允许取消");
             if(!"SUCCESS".equals(row.labelStatus()))
                 bad("PACKAGE_CANCEL_LABEL_STATE","面单申请状态不是成功，请先核对原申请记录");
@@ -370,6 +451,9 @@ public class PackageWaybillService {
             return row;
         });
         if("VOID".equals(c.status())&&"SUCCESS".equals(c.cancelStatus()))return get(merchantId,fulfillmentId,packageId,waybillId);
+        PackageLocator cancelLocator=locate(merchantId,fulfillmentId,packageId);
+        log.info("[{}/{}] package label cancel started waybillId={} carrier={} trackingNo={} reason={}",
+                cancelLocator.orderNo(),cancelLocator.packageNo(),waybillId,c.carrierCode(),c.trackingNo(),reason.trim());
         Map<String,String> credentials=accounts.credentialsForAccount(merchantId,c.accountId());
         Map<String,Object> values=new LinkedHashMap<>();
         put(values,"partnerId",credentials.get("partnerId"));put(values,"partnerKey",credentials.get("partnerKey"));
@@ -394,13 +478,20 @@ public class PackageWaybillService {
                         """,merchantId,c.providerOrderNo());
                 if(labelChanged!=1)throw new IllegalStateException("面单申请状态已变化，取消结果需要人工核对");
                 logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_CANCEL_SUCCESS","LOGISTICS_PACKAGE_WAYBILL",
-                        waybillId,"快递100包裹面单取消成功",null,null);
+                        waybillId,"["+cancelLocator.orderNo()+"/"+cancelLocator.packageNo()+"] 快递100包裹面单取消成功 运单号 "
+                                +c.trackingNo(),null,null);
+                log.info("[{}/{}] package label cancel success waybillId={} trackingNo={}",
+                        cancelLocator.orderNo(),cancelLocator.packageNo(),waybillId,c.trackingNo());
             });
         } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
             markCancel(merchantId,waybillId,"FAILED",rejected.providerCode(),rejected.getMessage());
+            log.warn("[{}/{}] package label cancel rejected waybillId={} code={}: {}",
+                    cancelLocator.orderNo(),cancelLocator.packageNo(),waybillId,rejected.providerCode(),rejected.getMessage());
             throw BusinessException.conflict("PACKAGE_LABEL_CANCEL_REJECTED","快递100拒绝取消："+rejected.getMessage());
         } catch(RuntimeException unknown) {
             markCancel(merchantId,waybillId,"UNKNOWN","NETWORK_UNKNOWN","取消结果未知，请到快递100核对");
+            log.error("[{}/{}] package label cancel result UNKNOWN waybillId={}; waybill stays ACTIVE",
+                    cancelLocator.orderNo(),cancelLocator.packageNo(),waybillId,unknown);
             throw BusinessException.conflict("PACKAGE_LABEL_CANCEL_UNKNOWN","取消结果未知，本地运单保持有效，请先到快递100核对");
         }
         return get(merchantId,fulfillmentId,packageId,waybillId);
@@ -445,7 +536,7 @@ public class PackageWaybillService {
                 if(labelChanged!=1)bad("PACKAGE_CANCEL_LABEL_STATE","面单申请状态已变化，无法确认取消完成");
             } else {
                 if(!"PACKED".equals(parcel.status())
-                        ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
+                        ||!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status()))
                     bad("PACKAGE_CANCEL_RECONCILE_SCOPE","包裹已不处于可继续履约状态，不能恢复有效运单");
                 int changed=jdbc.update("""
                         UPDATE logistics_package_waybill SET cancel_status='FAILED',
@@ -457,7 +548,10 @@ public class PackageWaybillService {
             }
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_CANCEL_RECONCILED",
                     "LOGISTICS_PACKAGE_WAYBILL",waybillId,
-                    resolutionDescription("取消核对",normalizedDecision,evidenceReference,note),null,null);
+                    "["+locator.orderNo()+"/"+locator.packageNo()+"] "
+                            +resolutionDescription("取消核对",normalizedDecision,evidenceReference,note),null,null);
+            log.info("[{}/{}] package cancel reconciled waybillId={} decision={}",
+                    locator.orderNo(),locator.packageNo(),waybillId,normalizedDecision);
             return get(merchantId,fulfillmentId,packageId,waybillId);
         });
     }
@@ -489,7 +583,7 @@ public class PackageWaybillService {
                     &&Set.of("CLOUD","ORDERFIRST").contains(current.printType());
             if(!"ACTIVE".equals(current.status())||!"SUCCESS".equals(current.labelOrderStatus())
                     ||!"SUCCESS".equals(current.labelRequestStatus())||!"PACKED".equals(parcel.status())
-                    ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())
+                    ||!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status())
                     ||(!"UNKNOWN".equals(current.printStatus())&&!cloudPending))
                 bad("PACKAGE_PRINT_RECONCILE_STATE","只有打印结果未知，或云打印回调超时的未发货包裹允许人工核对");
             String next="CONFIRMED_PRINTED".equals(normalizedDecision)?"SUCCESS":"FAILED";
@@ -503,7 +597,10 @@ public class PackageWaybillService {
             if(changed!=1)bad("PACKAGE_PRINT_RECONCILE_RACE","打印状态已变化，请刷新后重新核对");
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_PRINT_RECONCILED",
                     "LOGISTICS_PACKAGE_WAYBILL",waybillId,
-                    resolutionDescription("打印核对",normalizedDecision,evidenceReference,note),null,null);
+                    "["+locator.orderNo()+"/"+locator.packageNo()+"] "
+                            +resolutionDescription("打印核对",normalizedDecision,evidenceReference,note),null,null);
+            log.info("[{}/{}] package print reconciled waybillId={} decision={} printStatus={}",
+                    locator.orderNo(),locator.packageNo(),waybillId,normalizedDecision,next);
             return get(merchantId,fulfillmentId,packageId,waybillId);
         });
     }
@@ -514,18 +611,19 @@ public class PackageWaybillService {
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
             Fulfillment task=lockFulfillment(merchantId,fulfillmentId,locator.orderId());
             PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            // FOR UPDATE OF w: never lock the shared carrier dictionary row.
             PrintContext c=jdbc.query("""
                     SELECT w.status,w.label_order_status,w.label_url,w.print_status,
                            JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),carrier.supports_label_template
                     FROM logistics_package_waybill w
                     JOIN logistics_package_label_order l ON l.merchant_id=w.merchant_id AND l.id=w.label_order_id
                     JOIN logistics_carrier carrier ON carrier.carrier_code=w.carrier_code
-                    WHERE w.merchant_id=? AND w.fulfillment_id=? AND w.package_id=? AND w.id=? FOR UPDATE
+                    WHERE w.merchant_id=? AND w.fulfillment_id=? AND w.package_id=? AND w.id=? FOR UPDATE OF w
                     """,r->r.next()?new PrintContext(r.getString(1),r.getString(2),r.getString(3),
                     r.getString(4),r.getString(5),r.getBoolean(6)):null,merchantId,fulfillmentId,packageId,waybillId);
             if(c==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
             if(!"ACTIVE".equals(c.status())||!"SUCCESS".equals(c.labelStatus())||!"PACKED".equals(parcel.status())
-                    ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
+                    ||!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status()))
                 bad("PACKAGE_PRINT_STATE","当前包裹运单不允许确认打印");
             if(providerPrint) {
                 if(!"NON".equals(c.printType()))
@@ -542,7 +640,11 @@ public class PackageWaybillService {
                     provider_error_message=NULL WHERE merchant_id=? AND id=? AND status='ACTIVE'
                     """,merchantId,waybillId);
             logs.record(merchantId,actor,"LOGISTICS",providerPrint?"PACKAGE_PROVIDER_PRINT_CONFIRMED":"PACKAGE_LOCAL_PRINT_CONFIRMED",
-                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,providerPrint?"确认网点已打印包裹面单":"确认本地已打印包裹面单",null,null);
+                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,
+                    "["+locator.orderNo()+"/"+locator.packageNo()+"] "
+                            +(providerPrint?"确认网点已打印包裹面单":"确认本地已打印包裹面单"),null,null);
+            log.info("[{}/{}] package print confirmed waybillId={} providerPrint={}",
+                    locator.orderNo(),locator.packageNo(),waybillId,providerPrint);
             return get(merchantId,fulfillmentId,packageId,waybillId);
         });
     }
@@ -566,7 +668,7 @@ public class PackageWaybillService {
                     merchantId,fulfillmentId,packageId,waybillId);
             if(row==null)throw BusinessException.notFound("PACKAGE_WAYBILL_NOT_FOUND","包裹运单不存在");
             if(!"ACTIVE".equals(row.status())||!"PACKED".equals(parcel.status())
-                    ||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status())
+                    ||!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status())
                     ||!Set.of("CLOUD","ORDERFIRST").contains(row.printType())||!StringUtils.hasText(row.taskId()))
                 bad("PACKAGE_REPRINT_SCOPE","仅未发货且支持云打印/先下单后打印的包裹运单允许平台复打");
             if("PENDING".equals(row.printStatus())||"UNKNOWN".equals(row.printStatus()))
@@ -575,15 +677,27 @@ public class PackageWaybillService {
                     merchantId,waybillId);
             return row;
         });
+        PackageLocator reprintLocator=locate(merchantId,fulfillmentId,packageId);
+        log.info("[{}/{}] package label reprint started waybillId={} carrier={}",
+                reprintLocator.orderNo(),reprintLocator.packageNo(),waybillId,c.carrierCode());
         try {
             client.reprint(c.taskId(),c.siid());
         } catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
             markPrint(merchantId,waybillId,"FAILED",rejected.providerCode(),rejected.getMessage());
+            log.warn("[{}/{}] package label reprint rejected waybillId={} code={}: {}",
+                    reprintLocator.orderNo(),reprintLocator.packageNo(),waybillId,
+                    rejected.providerCode(),rejected.getMessage());
             throw BusinessException.conflict("PACKAGE_REPRINT_REJECTED","快递100拒绝复打："+rejected.getMessage());
         } catch(RuntimeException unknown) {
             markPrint(merchantId,waybillId,"UNKNOWN","NETWORK_UNKNOWN","复打结果未知，请先核对快递100");
+            log.error("[{}/{}] package label reprint result UNKNOWN waybillId={}",
+                    reprintLocator.orderNo(),reprintLocator.packageNo(),waybillId,unknown);
             throw BusinessException.conflict("PACKAGE_REPRINT_UNKNOWN","复打结果未知，请勿重复提交");
         }
+        logs.record(merchantId,actor,"LOGISTICS","PACKAGE_LABEL_REPRINT","LOGISTICS_PACKAGE_WAYBILL",waybillId,
+                "["+reprintLocator.orderNo()+"/"+reprintLocator.packageNo()+"] 提交包裹面单云打印复打",null,null);
+        log.info("[{}/{}] package label reprint submitted waybillId={}",
+                reprintLocator.orderNo(),reprintLocator.packageNo(),waybillId);
         return get(merchantId,fulfillmentId,packageId,waybillId);
     }
 
@@ -623,20 +737,31 @@ public class PackageWaybillService {
         if(c.waybillId()!=null)return get(merchantId,fulfillmentId,packageId,c.waybillId());
         final Map<String,Object> parameters;
         try { parameters=json.readValue(cipher.decrypt(c.payload()),new TypeReference<Map<String,Object>>(){}); }
-        catch(Exception ex){throw BusinessException.conflict("PACKAGE_RECONCILE_DECRYPT_FAILED","原始请求无法解密，请检查服务端密钥");}
+        catch(Exception ex){
+            log.error("package label reconcile decrypt failed labelOrderId={} packageId={}",labelOrderId,packageId,ex);
+            throw BusinessException.conflict("PACKAGE_RECONCILE_DECRYPT_FAILED","原始请求无法解密，请检查服务端密钥");
+        }
+        PackageLocator reconcileLocator=locate(merchantId,fulfillmentId,packageId);
+        log.info("[{}/{}] package label reconcile started labelOrderId={} carrier={}",
+                reconcileLocator.orderNo(),reconcileLocator.packageNo(),labelOrderId,c.carrierCode());
         final Kuaidi100ElectronicWaybillClient.LabelOrderResponse response;
         try { response=client.order(parameters); }
         catch(Kuaidi100ElectronicWaybillClient.ProviderRejectedException rejected) {
             markAttempt(merchantId,labelOrderId,"FAILED",rejected.providerCode(),rejected.getMessage(),null);
+            log.warn("[{}/{}] package label reconcile rejected labelOrderId={} code={}: {}",
+                    reconcileLocator.orderNo(),reconcileLocator.packageNo(),labelOrderId,
+                    rejected.providerCode(),rejected.getMessage());
             throw BusinessException.conflict("PACKAGE_RECONCILE_REJECTED","快递100核对请求被拒绝："+rejected.getMessage());
         } catch(RuntimeException unknown) {
             markAttempt(merchantId,labelOrderId,"UNKNOWN","NETWORK_UNKNOWN","核对结果仍未知",null);
+            log.error("[{}/{}] package label reconcile result still UNKNOWN labelOrderId={}",
+                    reconcileLocator.orderNo(),reconcileLocator.packageNo(),labelOrderId,unknown);
             throw BusinessException.conflict("PACKAGE_RECONCILE_UNKNOWN","核对结果仍未知，请稍后再试");
         }
         if("SUCCESS".equals(c.status())&&!Objects.equals(c.trackingNo(),response.trackingNo()))
             throw BusinessException.conflict("PACKAGE_RECONCILE_TRACKING_MISMATCH","快递100返回运单号与原记录不一致，停止自动更新");
         PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
-        Prepared prepared=new Prepared(labelOrderId,fulfillmentId,packageId,locator.orderId(),locator.orderNo(),locator.warehouseId(),"","",null,
+        Prepared prepared=new Prepared(labelOrderId,fulfillmentId,packageId,locator.orderId(),locator.orderNo(),locator.packageNo(),locator.warehouseId(),"","",null,
                 new Kuaidi100AccountService.SenderProfile(locator.warehouseId(),"","","","","","","",null),
                 new Kuaidi100AccountService.ResolvedPolicy(0,c.carrierCode(),c.accountId(),1,null,null,"NON",null,null,null,null,"服装",null,Map.of(),"reconcile"),
                 Map.of(),c.providerOrderNo(),"MANUAL",null);
@@ -681,20 +806,25 @@ public class PackageWaybillService {
                     """,syncKey,merchantId,waybillId);
             if(changed!=1)bad("PACKAGE_TRACK_QUERY_LIMIT","物流轨迹查询间隔至少为60秒，请稍后重试");
             logs.record(merchantId,actor,"LOGISTICS","PACKAGE_TRACK_QUERY_START",
-                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,"开始手动查询包裹物流轨迹",null,null);
+                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,
+                    "["+locator.orderNo()+"/"+locator.packageNo()+"] 开始手动查询包裹物流轨迹",null,null);
+            log.info("[{}/{}] package track sync started waybillId={} carrier={} trackingNo={}",
+                    locator.orderNo(),locator.packageNo(),waybillId,row.carrierCode(),row.trackingNo());
             return new TrackSyncInput(row.carrierCode(),row.trackingNo(),recipientPhone);
         });
         String trackJson=null;
         String failure=null;
+        java.util.List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> queried=null;
         try {
-            var tracks=logisticsGateway.query(input.carrierCode(),input.trackingNo(),input.recipientPhone());
-            if(tracks==null)failure="快递100未返回物流轨迹";
-            else trackJson=writeJson(tracks);
+            queried=logisticsGateway.query(input.carrierCode(),input.trackingNo(),input.recipientPhone());
+            if(queried==null)failure="快递100未返回物流轨迹";
+            else trackJson=writeJson(queried);
         } catch(Exception ex) {
             failure=sanitize(ex.getMessage()==null?"快递100轨迹查询失败":ex.getMessage());
         }
         String result=trackJson;
         String error=failure;
+        boolean signedObserved=queried!=null&&queried.stream().anyMatch(t->t.type()==300003);
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
@@ -716,10 +846,26 @@ public class PackageWaybillService {
                           AND status='ACTIVE' AND sync_key=?
                         """,result,merchantId,fulfillmentId,packageId,waybillId,syncKey);
             }
-            if(changed==1)logs.record(merchantId,actor,"LOGISTICS",
-                    result==null?"PACKAGE_TRACK_QUERY_FAILED":"PACKAGE_TRACK_QUERY_SUCCESS",
-                    "LOGISTICS_PACKAGE_WAYBILL",waybillId,
-                    result==null?"包裹物流轨迹查询失败："+error:"包裹物流轨迹查询成功",null,null);
+            if(changed==1) {
+                logs.record(merchantId,actor,"LOGISTICS",
+                        result==null?"PACKAGE_TRACK_QUERY_FAILED":"PACKAGE_TRACK_QUERY_SUCCESS",
+                        "LOGISTICS_PACKAGE_WAYBILL",waybillId,
+                        "["+locator.orderNo()+"/"+locator.packageNo()+"] "
+                                +(result==null?"包裹物流轨迹查询失败："+error:"包裹物流轨迹查询成功"),null,null);
+                if(result==null)log.warn("[{}/{}] package track sync failed waybillId={}: {}",
+                        locator.orderNo(),locator.packageNo(),waybillId,error);
+                else log.info("[{}/{}] package track sync success waybillId={} signedObserved={}",
+                        locator.orderNo(),locator.packageNo(),waybillId,signedObserved);
+                // Manual sync shares the callback's signed aggregation so a lost
+                // callback can be repaired here. User-action path: an inconsistent
+                // state throws and rolls back instead of silently half-advancing.
+                if(result!=null&&signedObserved)
+                    signedAggregator.aggregateSigned(merchantId,fulfillmentId,locator.orderId(),
+                            locator.orderNo(),packageId,locator.packageNo(),"MANUAL_SYNC");
+            } else {
+                log.info("[{}/{}] package track sync result discarded (newer callback won) waybillId={}",
+                        locator.orderNo(),locator.packageNo(),waybillId);
+            }
             // A callback may replace sync_key while the HTTP query is in flight.
             // In that case its newer result wins and this stale response is discarded.
             return get(merchantId,fulfillmentId,packageId,waybillId);
@@ -730,9 +876,9 @@ public class PackageWaybillService {
         return tx.execute(status->{
             PackageLocator locator=locate(merchantId,fulfillmentId,packageId);
             SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
-            orders.requireMultiWarehouseFulfillable(merchantId,locator.orderNo());
             Fulfillment task=lockFulfillment(merchantId,fulfillmentId,locator.orderId());
             PackageRow parcel=lockPackage(merchantId,fulfillmentId,packageId);
+            // FOR UPDATE OF w: never lock the shared carrier dictionary row.
             Shipment shipment=jdbc.query("""
                     SELECT w.id,w.carrier_code,w.tracking_no,w.status,w.label_order_status,w.print_status,
                            JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.printType')),c.supports_label_template,
@@ -741,18 +887,40 @@ public class PackageWaybillService {
                     JOIN logistics_package_label_order l ON l.merchant_id=w.merchant_id AND l.id=w.label_order_id
                     JOIN logistics_carrier c ON c.carrier_code=w.carrier_code
                     WHERE w.merchant_id=? AND w.fulfillment_id=? AND w.package_id=? AND w.status='ACTIVE'
-                    FOR UPDATE
+                    FOR UPDATE OF w
                     """,r->r.next()?new Shipment(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),
                     r.getString(5),r.getString(6),r.getString(7),r.getBoolean(8),r.getString(9),r.getString(10)):null,
                     merchantId,fulfillmentId,packageId);
-            if(!"PACKED".equals(parcel.status())||!Set.of("PACKED","PARTIALLY_SHIPPED").contains(task.status()))
+            // Idempotent repeat: an already shipped/signed package returns its
+            // ACTIVE waybill without re-running guards or side effects. The
+            // order/task/package locks above serialize concurrent callers, so
+            // exactly one caller performs the transition and outbox insert.
+            if(Set.of("SHIPPED","SIGNED").contains(parcel.status())) {
+                if(shipment==null) {
+                    log.error("[{}/{}] confirmShipped idempotent return impossible: package {} without ACTIVE waybill",
+                            locator.orderNo(),parcel.packageNo(),parcel.status());
+                    bad("PACKAGE_SHIP_WAYBILL_NOT_READY","已发货包裹缺少有效运单，请人工核实");
+                }
+                log.info("[{}/{}] confirmShipped idempotent return waybillId={} packageStatus={}",
+                        locator.orderNo(),parcel.packageNo(),shipment.id(),parcel.status());
+                return get(merchantId,fulfillmentId,packageId,shipment.id());
+            }
+            orders.requireMultiWarehouseFulfillable(merchantId,locator.orderNo());
+            if(!"PACKED".equals(parcel.status())
+                    ||!Set.of("PACKED","PARTIALLY_SHIPPED","PARTIALLY_SIGNED").contains(task.status()))
                 bad("PACKAGE_SHIP_STATE","只有尚未发货的已打包包裹可以确认发货");
             if(shipment==null||!"ACTIVE".equals(shipment.status())||!"SUCCESS".equals(shipment.labelStatus())
                     ||!"SUCCESS".equals(shipment.labelOrderStatus())||"SUCCESS".equals(shipment.cancelStatus())
-                    ||"PENDING".equals(shipment.cancelStatus())||"UNKNOWN".equals(shipment.cancelStatus()))
+                    ||"PENDING".equals(shipment.cancelStatus())||"UNKNOWN".equals(shipment.cancelStatus())) {
+                log.warn("[{}/{}] confirmShipped rejected: waybill not ready shipment={}",
+                        locator.orderNo(),parcel.packageNo(),shipment==null?"none":shipment.id());
                 bad("PACKAGE_SHIP_WAYBILL_NOT_READY","包裹没有可用的有效面单，或面单取消结果未知");
-            if(!"SUCCESS".equals(shipment.printStatus()))
+            }
+            if(!"SUCCESS".equals(shipment.printStatus())) {
+                log.warn("[{}/{}] confirmShipped rejected: print not confirmed waybillId={} printStatus={}",
+                        locator.orderNo(),parcel.packageNo(),shipment.id(),shipment.printStatus());
                 bad("PACKAGE_SHIP_PRINT_NOT_READY","面单尚未确认打印成功，禁止确认发货");
+            }
             int changed=jdbc.update("""
                     UPDATE logistics_package SET status='SHIPPED'
                     WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='PACKED'
@@ -760,19 +928,34 @@ public class PackageWaybillService {
             if(changed!=1)bad("PACKAGE_SHIP_STATE_CHANGED","包裹状态已变化，发货未生效");
             // Always persist the subscription intent. If the provider is temporarily disabled,
             // the outbox remains PENDING and can be processed when the integration is enabled.
-            jdbc.update("""
+            int waybillChanged=jdbc.update("""
                     UPDATE logistics_package_waybill SET shipped_by=?,shipped_at=NOW(3),sync_status='PENDING'
                     WHERE merchant_id=? AND id=? AND status='ACTIVE'
                     """,actor,merchantId,shipment.id());
-            Integer remaining=jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM logistics_package
-                    WHERE merchant_id=? AND fulfillment_id=? AND status NOT IN ('SHIPPED','SIGNED','CANCELLED')
-                    """,Integer.class,merchantId,fulfillmentId);
-            String taskStatus=remaining!=null&&remaining==0?"SHIPPED":"PARTIALLY_SHIPPED";
-            jdbc.update("""
+            if(waybillChanged!=1) {
+                log.error("[{}/{}] confirmShipped waybill update matched 0 rows waybillId={}",
+                        locator.orderNo(),parcel.packageNo(),shipment.id());
+                throw new IllegalStateException("包裹运单状态已变化，发货未生效");
+            }
+            // Derive the task state from its packages (same rule as signed aggregation).
+            List<String> packageStates=jdbc.query("""
+                    SELECT status FROM logistics_package
+                    WHERE merchant_id=? AND fulfillment_id=? AND status<>'CANCELLED'
+                    ORDER BY id FOR UPDATE
+                    """,(r,n)->r.getString(1),merchantId,fulfillmentId);
+            boolean allShippedOrSigned=!packageStates.isEmpty()
+                    &&packageStates.stream().allMatch(st->Set.of("SHIPPED","SIGNED").contains(st));
+            boolean anySigned=packageStates.stream().anyMatch("SIGNED"::equals);
+            String taskStatus=allShippedOrSigned?(anySigned?"PARTIALLY_SIGNED":"SHIPPED"):"PARTIALLY_SHIPPED";
+            int taskChanged=jdbc.update("""
                     UPDATE order_fulfillment SET status=?
-                    WHERE merchant_id=? AND id=? AND status IN ('PACKED','PARTIALLY_SHIPPED')
+                    WHERE merchant_id=? AND id=? AND status IN ('PACKED','PARTIALLY_SHIPPED','PARTIALLY_SIGNED')
                     """,taskStatus,merchantId,fulfillmentId);
+            if(taskChanged!=1) {
+                log.error("[{}/{}] confirmShipped task transition to {} matched 0 rows from {}",
+                        locator.orderNo(),parcel.packageNo(),taskStatus,task.status());
+                throw new IllegalStateException("履约任务状态已变化，发货未生效");
+            }
             jdbc.update("""
                     INSERT IGNORE INTO logistics_package_provider_job
                     (merchant_id,package_waybill_id,job_type,status,next_attempt_at)
@@ -780,19 +963,54 @@ public class PackageWaybillService {
                     """,merchantId,shipment.id());
             // Aggregate at the warehouse-task level, not only over packages that already exist.
             // Another warehouse may still be WAITING/PICKING and have no package yet.
-            Integer orderRemaining=jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM order_fulfillment
-                    WHERE merchant_id=? AND order_id=? AND status NOT IN ('SHIPPED','SIGNED','CANCELLED')
-                    """,Integer.class,merchantId,locator.orderId());
-            if(orderRemaining!=null&&orderRemaining==0) {
-                jdbc.update("""
-                        UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED'
-                        WHERE merchant_id=? AND id=? AND order_status='PAID'
-                          AND payment_status='PAID' AND fulfillment_status='UNFULFILLED'
-                        """,merchantId,locator.orderId());
+            List<String> taskStates=jdbc.query("""
+                    SELECT status FROM order_fulfillment
+                    WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
+                    ORDER BY id FOR UPDATE
+                    """,(r,n)->r.getString(1),merchantId,locator.orderId());
+            boolean allTasksShipped=!taskStates.isEmpty()&&taskStates.stream()
+                    .allMatch(st->Set.of("SHIPPED","PARTIALLY_SIGNED","SIGNED").contains(st));
+            boolean anyTaskShipped=taskStates.stream()
+                    .anyMatch(st->Set.of("PARTIALLY_SHIPPED","SHIPPED","PARTIALLY_SIGNED","SIGNED").contains(st));
+            String orderFulfillment=allTasksShipped?"SHIPPED":anyTaskShipped?"PARTIALLY_SHIPPED":null;
+            if(orderFulfillment!=null) {
+                // Read current state under the order lock to distinguish an
+                // idempotent no-op (already at target) from a lost transition.
+                String[] orderState=jdbc.query("""
+                        SELECT order_status,fulfillment_status FROM sales_order
+                        WHERE merchant_id=? AND id=? FOR UPDATE
+                        """,r->r.next()?new String[]{r.getString(1),r.getString(2)}:null,
+                        merchantId,locator.orderId());
+                boolean alreadyAtTarget=orderState!=null&&orderFulfillment.equals(orderState[1])
+                        &&(!"SHIPPED".equals(orderFulfillment)||"SHIPPED".equals(orderState[0]));
+                if(!alreadyAtTarget) {
+                    int orderChanged="SHIPPED".equals(orderFulfillment)
+                        ?jdbc.update("""
+                            UPDATE sales_order SET order_status='SHIPPED',fulfillment_status='SHIPPED'
+                            WHERE merchant_id=? AND id=? AND order_status='PAID'
+                              AND payment_status='PAID'
+                              AND fulfillment_status IN ('UNFULFILLED','PACKED','PARTIALLY_SHIPPED')
+                            """,merchantId,locator.orderId())
+                        :jdbc.update("""
+                            UPDATE sales_order SET fulfillment_status='PARTIALLY_SHIPPED'
+                            WHERE merchant_id=? AND id=? AND order_status='PAID'
+                              AND payment_status='PAID'
+                              AND fulfillment_status IN ('UNFULFILLED','PACKED')
+                            """,merchantId,locator.orderId());
+                    if(orderChanged!=1) {
+                        log.error("[{}/{}] confirmShipped order transition to {} matched 0 rows "
+                                        + "(order_status={}, fulfillment_status={})",
+                                locator.orderNo(),parcel.packageNo(),orderFulfillment,
+                                orderState==null?null:orderState[0],orderState==null?null:orderState[1]);
+                        throw new IllegalStateException("订单状态已变化，发货聚合未生效");
+                    }
+                }
             }
             logs.record(merchantId,actor,"SHIPPING","MULTI_PACKAGE_SHIPPED","LOGISTICS_PACKAGE",packageId,
-                    "确认包裹发货："+parcel.packageNo(),null,null);
+                    "["+locator.orderNo()+"/"+parcel.packageNo()+"] 确认包裹发货 运单号 "+shipment.trackingNo(),null,null);
+            log.info("[{}/{}] package shipped waybillId={} trackingNo={} taskStatus={} orderFulfillment={}",
+                    locator.orderNo(),parcel.packageNo(),shipment.id(),shipment.trackingNo(),
+                    taskStatus,orderFulfillment);
             return get(merchantId,fulfillmentId,packageId,shipment.id());
         });
     }
@@ -807,7 +1025,7 @@ public class PackageWaybillService {
         if(merchantId==null)return false;
         return Boolean.TRUE.equals(tx.execute(status->{
             PackageCallbackLocator locator=jdbc.query("""
-                    SELECT f.id,f.order_id,o.order_no,p.id
+                    SELECT f.id,f.order_id,o.order_no,p.id,p.package_no
                     FROM logistics_package_waybill w
                     JOIN logistics_package p ON p.merchant_id=w.merchant_id
                       AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
@@ -816,7 +1034,7 @@ public class PackageWaybillService {
                     WHERE w.merchant_id=? AND w.kuaidi100_task_id=? AND w.provider='KUAIDI100'
                       AND w.status='ACTIVE'
                     ORDER BY w.id DESC LIMIT 1
-                    """,r->r.next()?new PackageCallbackLocator(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4)):null,
+                    """,r->r.next()?new PackageCallbackLocator(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5)):null,
                     merchantId,taskId);
             Long waybillId=null;
             if(locator!=null) {
@@ -846,30 +1064,58 @@ public class PackageWaybillService {
             if(waybillId==null) {
                 jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
                         merchantId,hash);
+                log.warn("package print callback unmatched taskId={} kind={}",taskId,kind);
                 return false;
             }
-            if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
-                jdbc.update("""
+            // Print callback guard: a late exception/unknown callback must never
+            // downgrade a confirmed SUCCESS, and print state is frozen once the
+            // package has shipped. Only PENDING/UNKNOWN/FAILED may transition,
+            // and FAILED may only move to SUCCESS.
+            String parcelStatus=jdbc.query("""
+                    SELECT status FROM logistics_package
+                    WHERE merchant_id=? AND fulfillment_id=? AND id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,locator.fulfillmentId(),locator.packageId());
+            String currentPrint=jdbc.query("""
+                    SELECT print_status FROM logistics_package_waybill WHERE merchant_id=? AND id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,waybillId);
+            boolean printFrozen=Set.of("SHIPPED","SIGNED").contains(parcelStatus)
+                    ||"SUCCESS".equals(currentPrint);
+            if(printFrozen) {
+                log.info("[{}/{}] print callback ignored (frozen) waybillId={} parcelStatus={} printStatus={} kind={}",
+                        locator.orderNo(),locator.packageNo(),waybillId,parcelStatus,currentPrint,kind);
+            } else if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
+                int changed=jdbc.update("""
                         UPDATE logistics_package_waybill SET print_status='FAILED',
                         provider_error_code='KUAIDI100_CALLBACK',
                         provider_error_message='快递100推送打印异常，请核对账号余额及订阅状态'
                         WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                          AND (print_status IS NULL OR print_status IN ('PENDING','UNKNOWN'))
                         """,merchantId,waybillId);
+                log.warn("[{}/{}] print exception callback waybillId={} applied={}",
+                        locator.orderNo(),locator.packageNo(),waybillId,changed==1);
             } else {
                 try {
                     Map<String,Object> payload=json.readValue(rawParam,new TypeReference<Map<String,Object>>(){});
                     String remote=String.valueOf(payload.getOrDefault("status",""));
                     String state="200".equals(remote)?"SUCCESS":"201".equals(remote)?"FAILED":"UNKNOWN";
-                    jdbc.update("""
+                    int changed=jdbc.update("""
                             UPDATE logistics_package_waybill SET print_status=?,provider_error_message=?
                             WHERE merchant_id=? AND id=? AND status='ACTIVE'
-                            """,state,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,waybillId);
+                              AND (print_status IS NULL OR print_status IN ('PENDING','UNKNOWN')
+                                   OR (print_status='FAILED' AND ?='SUCCESS'))
+                            """,state,trimToNull(String.valueOf(payload.getOrDefault("message",""))),
+                            merchantId,waybillId,state);
+                    log.info("[{}/{}] print callback waybillId={} remoteStatus={} printStatus={} applied={}",
+                            locator.orderNo(),locator.packageNo(),waybillId,remote,state,changed==1);
                 } catch(Exception ex) {
-                    jdbc.update("""
+                    int changed=jdbc.update("""
                             UPDATE logistics_package_waybill SET print_status='UNKNOWN',
                             provider_error_message='快递100打印回调格式无法识别'
                             WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                              AND (print_status IS NULL OR print_status IN ('PENDING','UNKNOWN'))
                             """,merchantId,waybillId);
+                    log.warn("[{}/{}] print callback unparsable waybillId={} applied={}",
+                            locator.orderNo(),locator.packageNo(),waybillId,changed==1,ex);
                 }
             }
             jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
@@ -945,11 +1191,11 @@ public class PackageWaybillService {
 
     private PackageLocator locate(long merchantId,long fulfillmentId,long packageId) {
         PackageLocator locator=jdbc.query("""
-                SELECT f.order_id,o.order_no,f.warehouse_id
+                SELECT f.order_id,o.order_no,f.warehouse_id,p.package_no
                 FROM order_fulfillment f JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
                 JOIN logistics_package p ON p.merchant_id=f.merchant_id AND p.fulfillment_id=f.id
                 WHERE f.merchant_id=? AND f.id=? AND p.id=?
-                """,r->r.next()?new PackageLocator(r.getLong(1),r.getString(2),r.getLong(3)):null,
+                """,r->r.next()?new PackageLocator(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4)):null,
                 merchantId,fulfillmentId,packageId);
         if(locator==null)throw BusinessException.notFound("FULFILLMENT_PACKAGE_NOT_FOUND","多仓履约包裹不存在");
         return locator;
@@ -987,24 +1233,36 @@ public class PackageWaybillService {
     }
 
     private void markAttempt(long merchantId,long id,String state,String code,String message,String response) {
-        tx.executeWithoutResult(s->jdbc.update("""
-                UPDATE logistics_package_label_order SET status=?,provider_code=?,provider_message=?,response_snapshot=?
+        // Never overwrite a terminal SUCCESS/CANCELLED, and never erase a stored
+        // response snapshot with a null from a later failure path.
+        Integer changed=tx.execute(s->jdbc.update("""
+                UPDATE logistics_package_label_order SET status=?,provider_code=?,provider_message=?,
+                response_snapshot=COALESCE(?,response_snapshot)
                 WHERE merchant_id=? AND id=? AND status IN ('PENDING','UNKNOWN')
                 """,state,trimToNull(code),sanitize(message),response,merchantId,id));
+        if(changed==null||changed!=1)
+            log.warn("markAttempt skipped (terminal or missing) labelOrderId={} targetState={}",id,state);
     }
 
     private void markCancel(long merchantId,long id,String state,String code,String message) {
-        tx.executeWithoutResult(s->jdbc.update("""
+        // Only an in-flight PENDING cancel may resolve; a late failure must not
+        // overwrite a confirmed SUCCESS/VOID.
+        Integer changed=tx.execute(s->jdbc.update("""
                 UPDATE logistics_package_waybill SET cancel_status=?,provider_error_code=?,provider_error_message=?
-                WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                WHERE merchant_id=? AND id=? AND status='ACTIVE' AND cancel_status='PENDING'
                 """,state,trimToNull(code),sanitize(message),merchantId,id));
+        if(changed==null||changed!=1)
+            log.warn("markCancel skipped (not pending) waybillId={} targetState={}",id,state);
     }
 
     private void markPrint(long merchantId,long id,String state,String code,String message) {
-        tx.executeWithoutResult(s->jdbc.update("""
+        // Only an in-flight PENDING print may resolve; never downgrade SUCCESS.
+        Integer changed=tx.execute(s->jdbc.update("""
                 UPDATE logistics_package_waybill SET print_status=?,provider_error_code=?,provider_error_message=?
-                WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                WHERE merchant_id=? AND id=? AND status='ACTIVE' AND print_status='PENDING'
                 """,state,trimToNull(code),sanitize(message),merchantId,id));
+        if(changed==null||changed!=1)
+            log.warn("markPrint skipped (not pending) waybillId={} targetState={}",id,state);
     }
 
     private String writeJson(Object value) {
@@ -1062,17 +1320,17 @@ public class PackageWaybillService {
             String cancelStatus,String providerTaskId,String providerErrorCode,String providerErrorMessage,
             LocalDateTime labelCreatedAt,LocalDateTime shippedAt,LocalDateTime cancelledAt,long labelOrderId,String requestStatus,
             String syncStatus,String trackJson,LocalDateTime trackAt,String subscriptionStatus) {}
-    private record PackageLocator(long orderId,String orderNo,long warehouseId) {}
-    private record PackageCallbackLocator(long fulfillmentId,long orderId,String orderNo,long packageId) {}
+    private record PackageLocator(long orderId,String orderNo,long warehouseId,String packageNo) {}
+    private record PackageCallbackLocator(long fulfillmentId,long orderId,String orderNo,long packageId,String packageNo) {}
     private record Fulfillment(long id,long orderId,long warehouseId,String status) {}
     private record PackageRow(long id,long orderId,long warehouseId,String packageNo,String status) {}
     private record OrderContext(long id,String orderNo,String orderStatus,String paymentStatus,String fulfillmentStatus,
             String recipientName,String recipientPhone,String addressSnapshot) {}
-    private record Prepared(long labelOrderId,long fulfillmentId,long packageId,long orderId,String orderNo,long warehouseId,
+    private record Prepared(long labelOrderId,long fulfillmentId,long packageId,long orderId,String orderNo,String packageNo,long warehouseId,
             String recipientName,String recipientPhone,String addressSnapshot,Kuaidi100AccountService.SenderProfile sender,
             Kuaidi100AccountService.ResolvedPolicy policy,Map<String,String> credentials,String providerOrderNo,
             String selectionMode,Long existingWaybillId) {
-        static Prepared existing(long id){return new Prepared(0,0,0,0,"",0,"","",null,null,null,Map.of(),"","AUTO",id);}
+        static Prepared existing(long id){return new Prepared(0,0,0,0,"","",0,"","",null,null,null,Map.of(),"","AUTO",id);}
     }
     private record TrackSyncInput(String carrierCode,String trackingNo,String recipientPhone) {}
     private record CancelResolutionContext(String status,String cancelStatus,long labelOrderId) {}

@@ -409,7 +409,8 @@ public class ConsumerOrderService {
              WHEN o.order_status='PENDING_PAYMENT' THEN 'UNPAID'
              WHEN o.order_status='COMPLETED' THEN 'COMPLETED'
              WHEN o.order_status='SHIPPED' THEN 'SHIPPED'
-             WHEN o.order_status='PAID' AND o.fulfillment_status='UNFULFILLED' THEN 'WAIT_SHIP'
+             WHEN o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') THEN 'WAIT_SHIP'
+             WHEN o.order_status='PAID' AND o.fulfillment_status='PARTIALLY_SHIPPED' THEN 'SHIPPED'
              ELSE 'OTHER' END
         """;
     private static final java.util.Set<String> ORDER_FILTERS=java.util.Set.of("ALL","UNPAID","WAIT_SHIP","SHIPPED","AFTERSALE","COMPLETED","CLOSED","REVIEW","OTHER");

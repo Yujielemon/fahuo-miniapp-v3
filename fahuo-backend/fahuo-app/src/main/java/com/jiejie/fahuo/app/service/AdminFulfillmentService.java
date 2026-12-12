@@ -2,6 +2,9 @@ package com.jiejie.fahuo.app.service;
 
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -19,13 +22,22 @@ import java.util.Set;
 
 @Service
 public class AdminFulfillmentService {
+    private static final Logger log=LoggerFactory.getLogger(AdminFulfillmentService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final AdminOrderService orders;
     private final OperationLogService logs;
+    private final PackageWaybillService packageWaybills;
 
     public AdminFulfillmentService(JdbcTemplate jdbc,PlatformTransactionManager manager,
                                    AdminOrderService orders,OperationLogService logs) {
+        this(jdbc,manager,orders,logs,null);
+    }
+
+    @Autowired
+    public AdminFulfillmentService(JdbcTemplate jdbc,PlatformTransactionManager manager,
+                                   AdminOrderService orders,OperationLogService logs,
+                                   PackageWaybillService packageWaybills) {
         this.jdbc=jdbc;
         this.tx=new TransactionTemplate(manager);
         // Each statement must see the latest committed state after waiting for the order lock.
@@ -33,6 +45,14 @@ public class AdminFulfillmentService {
         this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.orders=orders;
         this.logs=logs;
+        this.packageWaybills=packageWaybills;
+    }
+
+    // Auto label runs after the packing transaction commits, sequentially per
+    // package; failures are logged inside autoApplyForPackage and never fail packing.
+    private void autoApplyAfterPack(long merchantId,long actor,long fulfillmentId,List<Long> packageIds) {
+        if(packageWaybills==null||packageIds==null||packageIds.isEmpty())return;
+        packageWaybills.autoApplyForTask(merchantId,actor,fulfillmentId,packageIds);
     }
 
     private static final String SELECT="""
@@ -61,7 +81,7 @@ public class AdminFulfillmentService {
                 ||(orderNo!=null&&orderNo.length()>32)||(warehouseId!=null&&warehouseId<=0))
             bad("FULFILLMENT_QUERY_INVALID","筛选参数无效");
         if(state==null||state.isBlank())state="WAITING";
-        if(!Set.of("WAITING","PICKING","PACKED","PARTIALLY_SHIPPED","SHIPPED","SIGNED","CANCELLED","ALL").contains(state))
+        if(!Set.of("WAITING","PICKING","PACKED","PARTIALLY_SHIPPED","SHIPPED","PARTIALLY_SIGNED","SIGNED","CANCELLED","ALL").contains(state))
             bad("FULFILLMENT_QUERY_INVALID","履约任务状态无效");
         StringBuilder where=new StringBuilder(" WHERE f.merchant_id=? AND o.fulfillment_mode='MULTI'");
         List<Object> args=new ArrayList<>();args.add(merchantId);
@@ -115,7 +135,8 @@ public class AdminFulfillmentService {
      * New V40 clients should use create/update/packPackage to split a task into parcels.
      */
     public TaskRow pack(long merchantId,long fulfillmentId,long actor,List<CheckItem> checks) {
-        return tx.execute(status->{
+        java.util.concurrent.atomic.AtomicReference<List<Long>> autoApply=new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        TaskRow result=tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
             requireWarehouseExists(merchantId,locked.warehouseId());
@@ -155,11 +176,14 @@ public class AdminFulfillmentService {
             if(updated!=1)
                 bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，打包未生效");
             event(merchantId,locked,actor,"PACKAGE_PACK","单包裹已完成数量核对及打包");
-            completeTaskIfAllPackagesPacked(merchantId,locked,actor);
+            autoApply.set(completeTaskIfAllPackagesPacked(merchantId,locked,actor));
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACK",
-                    "ORDER_FULFILLMENT",fulfillmentId,"多仓履约任务以单包裹方式完成打包",null,null);
+                    "ORDER_FULFILLMENT",fulfillmentId,
+                    "["+locked.orderNo()+"] 多仓履约任务以单包裹方式完成打包",null,null);
             return require(merchantId,fulfillmentId);
         });
+        autoApplyAfterPack(merchantId,actor,fulfillmentId,autoApply.get());
+        return result;
     }
 
     public PackageWorkspace packageWorkspace(long merchantId,long fulfillmentId) {
@@ -289,7 +313,8 @@ public class AdminFulfillmentService {
     }
 
     public PackageWorkspace packPackage(long merchantId,long fulfillmentId,long packageId,long actor) {
-        return tx.execute(status->{
+        java.util.concurrent.atomic.AtomicReference<List<Long>> autoApply=new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        PackageWorkspace result=tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             orders.requireMultiWarehouseFulfillable(merchantId,locked.orderNo());
             requireWarehouseExists(merchantId,locked.warehouseId());
@@ -310,14 +335,18 @@ public class AdminFulfillmentService {
                 bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，打包未生效");
             event(merchantId,locked,actor,"PACKAGE_PACK","包裹 "+parcel.packageNo()+" 已完成打包");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_PACK",
-                    "LOGISTICS_PACKAGE",packageId,"包裹完成打包 "+parcel.packageNo(),null,null);
-            completeTaskIfAllPackagesPacked(merchantId,locked,actor);
+                    "LOGISTICS_PACKAGE",packageId,
+                    "["+locked.orderNo()+"/"+parcel.packageNo()+"] 包裹完成打包",null,null);
+            autoApply.set(completeTaskIfAllPackagesPacked(merchantId,locked,actor));
             return packageWorkspace(merchantId,fulfillmentId);
         });
+        autoApplyAfterPack(merchantId,actor,fulfillmentId,autoApply.get());
+        return result;
     }
 
     public PackageWorkspace cancelPackage(long merchantId,long fulfillmentId,long packageId,long actor) {
-        return tx.execute(status->{
+        java.util.concurrent.atomic.AtomicReference<List<Long>> autoApply=new java.util.concurrent.atomic.AtomicReference<>(List.of());
+        PackageWorkspace result=tx.execute(status->{
             LockedTask locked=lockTask(merchantId,fulfillmentId);
             PackageLock parcel=lockPackage(merchantId,fulfillmentId,packageId);
             if("CANCELLED".equals(parcel.status()))return packageWorkspace(merchantId,fulfillmentId);
@@ -334,10 +363,13 @@ public class AdminFulfillmentService {
                 bad("FULFILLMENT_PACKAGE_STATE_CHANGED","包裹状态已变化，取消未生效");
             event(merchantId,locked,actor,"PACKAGE_CANCEL","取消草稿包裹 "+parcel.packageNo()+"，释放商品数量分配");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_PACKAGE_CANCEL",
-                    "LOGISTICS_PACKAGE",packageId,"取消草稿包裹 "+parcel.packageNo(),null,null);
-            completeTaskIfAllPackagesPacked(merchantId,locked,actor);
+                    "LOGISTICS_PACKAGE",packageId,
+                    "["+locked.orderNo()+"/"+parcel.packageNo()+"] 取消草稿包裹，释放商品数量分配",null,null);
+            autoApply.set(completeTaskIfAllPackagesPacked(merchantId,locked,actor));
             return packageWorkspace(merchantId,fulfillmentId);
         });
+        autoApplyAfterPack(merchantId,actor,fulfillmentId,autoApply.get());
+        return result;
     }
 
     private void requirePackageEditingTask(long merchantId,LockedTask locked) {
@@ -439,7 +471,14 @@ public class AdminFulfillmentService {
             result.put(rs.getLong(1),rs.getLong(2));return result;},merchantId,fulfillmentId);
     }
 
-    private void completeTaskIfAllPackagesPacked(long merchantId,LockedTask task,long actor) {
+    /**
+     * Returns the package ids to auto-apply labels for when this call performs
+     * the task PICKING -> PACKED transition; empty otherwise. Also aggregates
+     * the order to PACKED once every non-cancelled task is exactly PACKED
+     * (never pulls PARTIALLY_SHIPPED back: that state implies a task beyond
+     * PACKED, so the all-PACKED condition cannot hold).
+     */
+    private List<Long> completeTaskIfAllPackagesPacked(long merchantId,LockedTask task,long actor) {
         List<TaskItem> expected=items(merchantId,task.id(),task.orderId(),task.warehouseId());
         Map<Long,Long> assigned=packageQuantityTotals(merchantId,task.id(),false);
         Map<Long,Long> packed=packageQuantityTotals(merchantId,task.id(),true);
@@ -455,15 +494,60 @@ public class AdminFulfillmentService {
                 &&expected.stream().allMatch(item->
                     assigned.getOrDefault(item.orderItemId(),0L)==item.quantity()
                     &&packed.getOrDefault(item.orderItemId(),0L)==item.quantity());
+        List<Long> autoApply=List.of();
         if(complete&&"PICKING".equals(task.status())) {
-            jdbc.update("""
+            int changed=jdbc.update("""
                     UPDATE order_fulfillment SET status='PACKED',packed_by=?,packed_at=NOW(3)
                     WHERE merchant_id=? AND id=? AND status='PICKING'
                     """,actor,merchantId,task.id());
+            if(changed!=1) {
+                log.error("[{}] task PACKED transition matched 0 rows fulfillmentId={}",
+                        task.orderNo(),task.id());
+                throw new IllegalStateException("履约任务状态已变化，打包完成未生效");
+            }
             event(merchantId,task,actor,"PACK","本仓库所有包裹均已打包，且商品数量完整覆盖仓库分配");
             logs.record(merchantId,actor,"SHIPPING","FULFILLMENT_ALL_PACKAGES_PACKED",
-                    "ORDER_FULFILLMENT",task.id(),"本仓库全部包裹打包完成",null,null);
+                    "ORDER_FULFILLMENT",task.id(),
+                    "["+task.orderNo()+"] 本仓库全部包裹打包完成",null,null);
+            log.info("[{}] fulfillment task PACKED fulfillmentId={} warehouseId={}",
+                    task.orderNo(),task.id(),task.warehouseId());
+            autoApply=jdbc.query("""
+                    SELECT id FROM logistics_package
+                    WHERE merchant_id=? AND fulfillment_id=? AND status='PACKED'
+                    ORDER BY id
+                    """,(r,n)->r.getLong(1),merchantId,task.id());
         }
+        if(complete)aggregateOrderPacked(merchantId,task,actor);
+        return autoApply;
+    }
+
+    private void aggregateOrderPacked(long merchantId,LockedTask task,long actor) {
+        List<String> taskStates=jdbc.query("""
+                SELECT status FROM order_fulfillment
+                WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
+                ORDER BY id FOR UPDATE
+                """,(r,n)->r.getString(1),merchantId,task.orderId());
+        if(taskStates.isEmpty()||!taskStates.stream().allMatch("PACKED"::equals))return;
+        String current=jdbc.query("""
+                SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
+                """,r->r.next()?r.getString(1):null,merchantId,task.orderId());
+        if("PACKED".equals(current))return;
+        if(!"UNFULFILLED".equals(current)) {
+            log.error("[{}] all tasks PACKED but order fulfillment_status={}; not rewriting",
+                    task.orderNo(),current);
+            return;
+        }
+        int changed=jdbc.update("""
+                UPDATE sales_order SET fulfillment_status='PACKED'
+                WHERE merchant_id=? AND id=? AND order_status='PAID' AND fulfillment_status='UNFULFILLED'
+                """,merchantId,task.orderId());
+        if(changed!=1) {
+            log.error("[{}] order PACKED transition matched 0 rows",task.orderNo());
+            throw new IllegalStateException("订单状态已变化，打包聚合未生效");
+        }
+        logs.record(merchantId,actor,"SHIPPING","MULTI_ORDER_PACKED","SALES_ORDER",task.orderId(),
+                "["+task.orderNo()+"] 全部仓库任务打包完成，订单进入已打包",null,null);
+        log.info("[{}] order fulfillment PACKED (all warehouse tasks packed)",task.orderNo());
     }
 
     private void validateWeight(java.math.BigDecimal weight) {

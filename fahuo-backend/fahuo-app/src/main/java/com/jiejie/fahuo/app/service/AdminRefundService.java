@@ -60,7 +60,7 @@ public class AdminRefundService {
             if(order!=null&&"MULTI".equals(order.fulfillmentMode())) {
                 List<Long> shippedTasks=jdbc.query("""
                     SELECT id FROM order_fulfillment
-                    WHERE merchant_id=? AND order_id=? AND status IN ('PARTIALLY_SHIPPED','SHIPPED','SIGNED')
+                    WHERE merchant_id=? AND order_id=? AND status IN ('PARTIALLY_SHIPPED','SHIPPED','PARTIALLY_SIGNED','SIGNED')
                     ORDER BY id FOR UPDATE
                     """,(rs,n)->rs.getLong(1),merchantId,orderId);
                 List<Long> shippedPackages=jdbc.query("""
@@ -68,16 +68,21 @@ public class AdminRefundService {
                     WHERE merchant_id=? AND order_id=? AND status IN ('SHIPPED','SIGNED')
                     ORDER BY fulfillment_id,id FOR UPDATE
                     """,(rs,n)->rs.getLong(1),merchantId,orderId);
-                if(!shippedTasks.isEmpty()||!shippedPackages.isEmpty())
+                if(!shippedTasks.isEmpty()||!shippedPackages.isEmpty()) {
+                    log.warn("refund create blocked: MULTI order {} partially shipped tasks={} packages={}",
+                            orderId,shippedTasks,shippedPackages);
                     throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已有包裹发货，不能按未发货整单退款；请走退货退款审批");
+                }
             }
             if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),merchantId,orderId).isEmpty())
                 throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","存在有效售后申请，须通过审批");
             // V46: a PAYMENT_REVIEW order (paid, unfulfilled, reservation repair
             // failed) may be refunded too, but only in full for that payment
             // attempt. Normal PAID orders keep the previous eligibility.
+            // P0-4: fully packed but unshipped MULTI orders stay refundable.
             boolean normalPaid = order != null && "PAID".equals(order.status()) && "PAID".equals(order.paymentStatus())
-                    && "UNFULFILLED".equals(order.fulfillment());
+                    && ("UNFULFILLED".equals(order.fulfillment())
+                        || ("MULTI".equals(order.fulfillmentMode()) && "PACKED".equals(order.fulfillment())));
             boolean reviewRefund = order != null && "PAYMENT_REVIEW".equals(order.status()) && "PAID".equals(order.paymentStatus())
                     && "UNFULFILLED".equals(order.fulfillment());
             if (order == null || !(normalPaid || reviewRefund)
@@ -119,7 +124,9 @@ public class AdminRefundService {
         RefundRow row=tx.execute(s->{
             Long oid=jdbc.query("SELECT order_id FROM aftersale_case WHERE merchant_id=? AND id=?",r->r.next()?r.getLong(1):null,m,caseId);
             if(oid==null)throw BusinessException.notFound("AFTERSALE_NOT_FOUND","售后单不存在");
-            String state=SalesOrderLock.byId(jdbc,m,oid,"order_status",r->r.next()?r.getString(1):null);
+            String[] orderState=SalesOrderLock.byId(jdbc,m,oid,"order_status,fulfillment_status,fulfillment_mode,order_no",
+                r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3),r.getString(4)}:null);
+            String state=orderState==null?null:orderState[0];
             String no=jdbc.query("SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND id=? AND order_id=? AND status='APPROVED' FOR UPDATE",r->r.next()?r.getString(1):null,m,caseId,oid);
             if(no==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
             Long paymentId=jdbc.query("SELECT payment_id FROM payment_refund WHERE merchant_id=? AND out_refund_no=?",
@@ -131,6 +138,16 @@ public class AdminRefundService {
             if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款记录缺失");
             if(Set.of("CREATING","UNKNOWN").contains(r.status())&&!Set.of("PAID","SHIPPED").contains(state))
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","订单出现异常，先核实原退款");
+            // Defense in depth: a REFUND_ONLY approval must never execute once a
+            // MULTI package has shipped, even if approval predates the shipment.
+            String caseType=jdbc.query("SELECT case_type FROM aftersale_case WHERE merchant_id=? AND id=?",
+                x->x.next()?x.getString(1):null,m,caseId);
+            if("REFUND_ONLY".equals(caseType)&&orderState!=null&&"MULTI".equals(orderState[2])
+                    &&Set.of("PARTIALLY_SHIPPED","SHIPPED","SIGNED").contains(orderState[1])) {
+                log.error("[{}] approved REFUND_ONLY execution blocked: MULTI order fulfillment={}",
+                        orderState[3],orderState[1]);
+                throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已有包裹发货，不能执行未发货整单退款；请走退货退款审批");
+            }
             return r;
         });
         return execute(row);

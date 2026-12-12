@@ -5,6 +5,7 @@ import com.jiejie.fahuo.app.logistics.Kuaidi100CredentialCipher;
 import com.jiejie.fahuo.app.logistics.Kuaidi100ElectronicWaybillClient;
 import com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway;
 import com.jiejie.fahuo.app.logistics.PackageKuaidi100SubscriptionWorker;
+import com.jiejie.fahuo.app.service.AdminAftersaleService;
 import com.jiejie.fahuo.app.service.AdminLogisticsService;
 import com.jiejie.fahuo.app.service.AdminOrderService;
 import com.jiejie.fahuo.app.service.ConsumerAddressService;
@@ -230,7 +231,7 @@ class V45PackageWaybillServiceIntegrationTest {
         orderId = order.orderId();
         orderNo = order.orderNo();
 
-        String tradeNo = "V45IT00000000000000000000000001";
+        String tradeNo = "V45IT000000000000000000000000001"; // 32 chars: refund entry requires it
         jdbc.update("""
                 INSERT INTO payment_transaction
                     (merchant_id,order_id,customer_id,payment_channel,attempt_no,out_trade_no,amount,currency,status)
@@ -435,6 +436,10 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals("PAID", jdbc.queryForObject(
                 "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId));
+        assertEquals("PARTIALLY_SHIPPED", jdbc.queryForObject(
+                "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class, merchantId, orderId),
+                "部分包裹发货后订单履约状态必须为 PARTIALLY_SHIPPED");
         assertEquals(1L, providerJobCount(replacement.waybillId()));
         assertEquals(0L, providerJobCount(cloud.waybillId()));
 
@@ -511,10 +516,17 @@ class V45PackageWaybillServiceIntegrationTest {
                 "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class,merchantId,orderId));
 
-        var signedWarehouseA=new Kuaidi100LogisticsGateway.CallbackPayload(
-                "shunfeng",replacement.trackingNo(),
-                List.of(new WechatLogisticsGateway.Track(Instant.now().getEpochSecond()+3,300003,"V50-P0-2 仓库 A 包裹已签收")));
-        assertTrue(adminLogistics.applyKuaidi100Callback(MERCHANT_CODE,signedWarehouseA));
+        // Warehouse A signed callback is "lost": manual sync must advance the
+        // same aggregation and complete the order.
+        logisticsGateway.signedTracks=true;
+        jdbc.update("""
+                UPDATE logistics_package_waybill
+                SET sync_at=DATE_SUB(NOW(3),INTERVAL 61 SECOND)
+                WHERE merchant_id=? AND id=?
+                """,merchantId,replacement.waybillId());
+        var manualSigned=waybills.syncTrack(
+                merchantId,actorId,fulfillmentA,packageA,replacement.waybillId());
+        assertEquals("SUCCESS",manualSigned.syncStatus());
         assertEquals("SIGNED",packageStatus(packageA));
         assertEquals("SIGNED",jdbc.queryForObject(
                 "SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
@@ -547,8 +559,11 @@ class V45PackageWaybillServiceIntegrationTest {
             start.countDown();
             List<String> results = List.of(
                     first.get(20, TimeUnit.SECONDS), second.get(20, TimeUnit.SECONDS));
-            assertEquals(1L, results.stream().filter("SHIPPED"::equals).count());
-            assertEquals(1L, results.stream().filter("BLOCKED"::equals).count());
+            // confirmShipped is idempotent: the loser returns the same ACTIVE
+            // waybill; exactly one transition/outbox side effect may exist.
+            assertEquals(2L, results.stream().filter(r -> r.startsWith("SHIPPED:")).count());
+            assertEquals(results.get(0), results.get(1),
+                    "并发重复发货必须返回同一有效运单");
         } finally {
             start.countDown();
             pool.shutdownNow();
@@ -563,10 +578,10 @@ class V45PackageWaybillServiceIntegrationTest {
         ready.countDown();
         if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("ship race start timeout");
         try {
-            waybills.confirmShipped(merchantId, actorId, fulfillmentA, packageA);
-            return "SHIPPED";
+            var view = waybills.confirmShipped(merchantId, actorId, fulfillmentA, packageA);
+            return "SHIPPED:" + view.waybillId();
         } catch (BusinessException blocked) {
-            return "BLOCKED";
+            return "BLOCKED:" + blocked.getCode();
         }
     }
 
@@ -752,6 +767,70 @@ class V45PackageWaybillServiceIntegrationTest {
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
     }
 
+    @Test
+    void partiallyShippedMultiOrderBlocksAftersaleWholeOrderRefund() throws Exception {
+        // Auto-apply (deterministic AUTO-PKG key) creates the label; a repeat
+        // trigger returns the same waybill instead of ordering twice.
+        var auto = waybills.autoApplyForPackage(merchantId, actorId, fulfillmentA, packageA);
+        assertNotNull(auto, "任务打包后自动申请面单应成功");
+        assertEquals("SUCCESS", auto.requestStatus());
+        var autoAgain = waybills.autoApplyForPackage(merchantId, actorId, fulfillmentA, packageA);
+        assertNotNull(autoAgain);
+        assertEquals(auto.waybillId(), autoAgain.waybillId(), "自动申请重复触发必须幂等");
+        assertEquals(1, labelClient.orderCalls.get(), "自动申请不得重复下单");
+
+        waybills.confirmPrint(merchantId, actorId, fulfillmentA, packageA, auto.waybillId(), false);
+        waybills.confirmShipped(merchantId, actorId, fulfillmentA, packageA);
+        assertEquals("PARTIALLY_SHIPPED", jdbc.queryForObject(
+                "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class, merchantId, orderId));
+
+        var aftersale = new AdminAftersaleService(jdbc, transactionManager);
+        BusinessException submitBlocked = assertThrows(BusinessException.class,
+                () -> aftersale.submit(consumerPrincipal, orderNo, "部分发货后申请整单退款"));
+        assertEquals("AFTERSALE_PARTIAL_SHIPMENT", submitBlocked.getCode());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM aftersale_case WHERE merchant_id=? AND order_id=?",
+                Integer.class, merchantId, orderId));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=?",
+                Integer.class, merchantId));
+
+        // Defense in depth: even a pre-existing ACCEPTED REFUND_ONLY case
+        // (inserted directly, as if approved before shipment) cannot be
+        // finance-approved into a whole-order refund after partial shipment.
+        BigDecimal payable = jdbc.queryForObject(
+                "SELECT payable_amount FROM sales_order WHERE merchant_id=? AND id=?",
+                BigDecimal.class, merchantId, orderId);
+        long customerId = consumerPrincipal.customerId();
+        jdbc.update("""
+                INSERT INTO aftersale_case
+                    (merchant_id,order_id,customer_id,case_type,status,reason,amount,reviewed_by,review_note)
+                VALUES(?,?,?,'REFUND_ONLY','ACCEPTED','部分发货前已受理的售后',?,?,'商家已审核')
+                """, merchantId, orderId, customerId, payable, actorId);
+        long caseId = jdbc.queryForObject(
+                "SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=?",
+                Long.class, merchantId, orderId);
+        jdbc.update("""
+                INSERT INTO sys_staff
+                    (merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?, 'v50-p0-2-finance', 'test-only-hash', 'V50-P0-2 财务审批人', 1, 0, NOW(3))
+                """, merchantId);
+        long financeActor = jdbc.queryForObject(
+                "SELECT id FROM sys_staff WHERE merchant_id=? AND username='v50-p0-2-finance'",
+                Long.class, merchantId);
+        BusinessException approveBlocked = assertThrows(BusinessException.class,
+                () -> aftersale.approve(merchantId, caseId, financeActor, "资金审批"));
+        assertEquals("AFTERSALE_PARTIAL_SHIPMENT", approveBlocked.getCode());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=?",
+                Integer.class, merchantId));
+        assertEquals("ACCEPTED", jdbc.queryForObject(
+                "SELECT status FROM aftersale_case WHERE merchant_id=? AND id=?",
+                String.class, merchantId, caseId));
+        DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
     private static final class FakeLabelClient extends Kuaidi100ElectronicWaybillClient {
         private final AtomicInteger orderCalls = new AtomicInteger();
         private final AtomicInteger cancelCalls = new AtomicInteger();
@@ -815,6 +894,7 @@ class V45PackageWaybillServiceIntegrationTest {
         private final AtomicInteger queryCalls = new AtomicInteger();
         private final AtomicInteger subscribeCalls = new AtomicInteger();
         private final AtomicInteger failSubscriptions = new AtomicInteger();
+        private volatile boolean signedTracks;
 
         @Override public boolean enabled() { return true; }
         @Override public boolean subscriptionEnabled() { return true; }
@@ -824,6 +904,11 @@ class V45PackageWaybillServiceIntegrationTest {
         public List<WechatLogisticsGateway.Track> query(
                 String carrierCode, String trackingNo, String recipientPhone) {
             queryCalls.incrementAndGet();
+            if (signedTracks) return List.of(
+                    new WechatLogisticsGateway.Track(
+                            Instant.now().getEpochSecond(), 1, "Fake Kuaidi100 track: 已揽收"),
+                    new WechatLogisticsGateway.Track(
+                            Instant.now().getEpochSecond() + 1, 300003, "Fake Kuaidi100 track: 已签收"));
             return List.of(new WechatLogisticsGateway.Track(
                     Instant.now().getEpochSecond(), 1, "Fake Kuaidi100 track: 已揽收"));
         }

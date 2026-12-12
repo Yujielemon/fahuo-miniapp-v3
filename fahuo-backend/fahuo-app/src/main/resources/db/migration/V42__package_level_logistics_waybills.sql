@@ -76,7 +76,10 @@ CREATE TABLE logistics_package_waybill (
     UNIQUE KEY uk_package_waybill_merchant_id(merchant_id,id),
     UNIQUE KEY uk_package_waybill_active(merchant_id,package_id,active_slot),
     UNIQUE KEY uk_package_waybill_provider_order(merchant_id,provider_order_no),
-    UNIQUE KEY uk_package_waybill_tracking(merchant_id,carrier_code,tracking_no),
+    -- Tracking numbers are unique only among ACTIVE waybills: after a cancel the
+    -- carrier may re-issue the same number, and the VOID row (active_slot NULL)
+    -- must not block the replacement ACTIVE row.
+    UNIQUE KEY uk_package_waybill_tracking(merchant_id,carrier_code,tracking_no,active_slot),
     KEY idx_package_waybill_callback(merchant_id,kuaidi100_task_id),
     KEY idx_package_waybill_fulfillment(merchant_id,fulfillment_id,package_id,status),
     CONSTRAINT fk_package_waybill_package FOREIGN KEY(merchant_id,fulfillment_id,package_id)
@@ -105,6 +108,8 @@ CREATE TABLE logistics_package_provider_job (
     attempt_count INT NOT NULL DEFAULT 0,
     max_attempts INT NOT NULL DEFAULT 8,
     next_attempt_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    lease_token VARCHAR(64) NULL COMMENT 'claim lease token; terminal writes must match it',
+    claimed_at DATETIME(3) NULL,
     last_error VARCHAR(255) NULL,
     created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
     updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),

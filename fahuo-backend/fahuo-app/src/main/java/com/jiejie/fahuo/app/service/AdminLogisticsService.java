@@ -18,13 +18,19 @@ public class AdminLogisticsService {
     private final AdminOrderService orders;
     private final OperationLogService logs;
     private final Kuaidi100SmsService smsService;
+    private final PackageSignedAggregator signedAggregator;
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AdminLogisticsService.class);
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs){
         this(jdbc,manager,orders,logs,null);
     }
-    @org.springframework.beans.factory.annotation.Autowired
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService){
+        this(jdbc,manager,orders,logs,smsService,new PackageSignedAggregator(jdbc));
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService,PackageSignedAggregator signedAggregator){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;this.smsService=smsService;
+        this.signedAggregator=signedAggregator==null?new PackageSignedAggregator(jdbc):signedAggregator;
     }
     private static final String WAY="""
         SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
@@ -358,33 +364,22 @@ public class AdminLogisticsService {
                     track_json=?,track_at=NOW(3),provider_error_code=NULL,provider_error_message=NULL
                     WHERE merchant_id=? AND id=? AND status='ACTIVE'
                     """,callbackKey,trackJson,merchantId,packageWaybillId);
-                long latestAction=payload.tracks().stream()
-                    .max(java.util.Comparator.comparingLong(com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track::time))
-                    .map(com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track::type).orElse(-1);
-                if(latestAction==300003) {
-                    jdbc.update("""
-                        UPDATE logistics_package SET status='SIGNED'
-                        WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status='SHIPPED'
-                        """,merchantId,locator.fulfillmentId(),locator.packageId());
-                    Integer remainingPackages=jdbc.queryForObject("""
-                        SELECT COUNT(*) FROM logistics_package
-                        WHERE merchant_id=? AND fulfillment_id=? AND status NOT IN ('SIGNED','CANCELLED')
-                        """,Integer.class,merchantId,locator.fulfillmentId());
-                    if(remainingPackages!=null&&remainingPackages==0) {
-                        jdbc.update("""
-                            UPDATE order_fulfillment SET status='SIGNED'
-                            WHERE merchant_id=? AND id=? AND status IN ('SHIPPED','PARTIALLY_SHIPPED')
-                            """,merchantId,locator.fulfillmentId());
-                    }
-                    Integer remainingTasks=jdbc.queryForObject("""
-                        SELECT COUNT(*) FROM order_fulfillment
-                        WHERE merchant_id=? AND order_id=? AND status NOT IN ('SIGNED','CANCELLED')
-                        """,Integer.class,merchantId,locator.orderId());
-                    if(remainingTasks!=null&&remainingTasks==0) {
-                        jdbc.update("""
-                            UPDATE sales_order SET order_status='COMPLETED',fulfillment_status='SIGNED',updated_at=NOW(3)
-                            WHERE merchant_id=? AND id=? AND order_status='SHIPPED' AND fulfillment_status='SHIPPED'
-                            """,merchantId,locator.orderId());
+                // Signed = any 300003 track (same predicate as the V49 signed SMS).
+                // The previous latest-by-time rule could be undone by a later
+                // non-signed trace and then never advance.
+                if(payload.tracks().stream().anyMatch(t->t.type()==300003)) {
+                    String packageNo=jdbc.query("""
+                        SELECT package_no FROM logistics_package
+                        WHERE merchant_id=? AND fulfillment_id=? AND id=?
+                        """,r->r.next()?r.getString(1):null,merchantId,locator.fulfillmentId(),locator.packageId());
+                    try {
+                        signedAggregator.aggregateSigned(merchantId,locator.fulfillmentId(),locator.orderId(),
+                            locator.orderNo(),locator.packageId(),packageNo,"TRACK_CALLBACK");
+                    } catch(RuntimeException aggregationFailure) {
+                        // Callback path: keep the track data, log error, still ack.
+                        // Manual syncTrack re-runs the same aggregation and can repair.
+                        log.error("[{}/{}] signed aggregation failed in track callback; "
+                            + "track persisted, manual sync can repair",locator.orderNo(),packageNo,aggregationFailure);
                     }
                 }
                 jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",

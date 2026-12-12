@@ -2958,4 +2958,29 @@ class Stage0MysqlIntegrationTest {
                 """,Integer.class));
     }
 
+    @Test
+    void v42PackageWaybillTrackingUniqueIsActiveOnlyAndJobHasLeaseColumns() {
+        JdbcTemplate jdbc=freshDatabase();
+        Flyway.configure().dataSource(jdbc.getDataSource())
+                .locations("classpath:db/migration").load().migrate();
+
+        // Tracking uniqueness is scoped to ACTIVE rows via active_slot, so a
+        // carrier re-issuing the same number after cancel is not blocked by VOID.
+        assertEquals(4,jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT seq_in_index) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
+                  AND index_name='uk_package_waybill_tracking' AND non_unique=0
+                """,Integer.class));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.statistics
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_waybill'
+                  AND index_name='uk_package_waybill_tracking' AND column_name='active_slot'
+                """,Integer.class));
+        assertEquals(2,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM information_schema.columns
+                WHERE table_schema=DATABASE() AND table_name='logistics_package_provider_job'
+                  AND column_name IN ('lease_token','claimed_at')
+                """,Integer.class));
+    }
+
 }
