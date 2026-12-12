@@ -37,6 +37,7 @@ on:
       - fix/v50-p0-2-package-fulfillment
       - fix/v51-return-p0
       - fix/v51-return-p1
+      - fix/v52-payment-history-cleanup
   pull_request:
     branches:
       - main
@@ -127,6 +128,11 @@ jobs:
                   "TEST-com.jiejie.fahuo.app.integration.V45PackageWaybillServiceIntegrationTest.xml",
                   7,
                   "V50-P0-2 package waybill MySQL service integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V46PaymentReviewAutoRepairTest.xml",
+                  7,
+                  "V46/V52 PAYMENT_REVIEW repair, duplicate-payment and full-refund-only release MySQL integration suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",

@@ -57,8 +57,40 @@ class WechatPaymentPreflightTest {
         assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed());
         env.setProperty(p+"api-v3-key","b".repeat(32));
         if(Files.getFileStore(privateFile).supportsFileAttributeView("posix")){
+            Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("r--------"));
+            assertTrue(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "Owner-read-only 0400 private key must be accepted");
+            assertTrue(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
+            Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-------"));
+            assertTrue(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "Owner read/write 0600 private key must be accepted");
+            assertTrue(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
+            Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r-----"));
+            assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "A private key readable by its group must be rejected");
+            assertFalse(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
             Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r--r--"));
-            assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed());
+            assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed(),
+                    "A private key readable by other users must be rejected");
+            assertFalse(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
         }
     }
+
+    @Test void liveGatewayRejectsGroupReadableMerchantKeyBeforeCallingWeChat() throws Exception {
+        var generator=KeyPairGenerator.getInstance("RSA");generator.initialize(2048);
+        var keys=generator.generateKeyPair();
+        Path privateFile=directory.resolve("runtime-private.pem");
+        Files.writeString(privateFile,"-----BEGIN PRIVATE KEY-----\n"
+                +Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded())
+                +"\n-----END PRIVATE KEY-----");
+        if(!Files.getFileStore(privateFile).supportsFileAttributeView("posix")) return;
+        Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r-----"));
+        var client=new WechatPayClient(true,"wx0123456789abcdef","1900000001","A".repeat(40),
+                privateFile.toString(),"b".repeat(32),
+                "https://example.com/api/v1/payments/wechat/notify");
+        IllegalStateException error=assertThrows(IllegalStateException.class,
+                ()->client.query("12345678901234567890123456789012"));
+        assertTrue(error.getMessage().contains("权限过宽"));
+    }
+
 }
