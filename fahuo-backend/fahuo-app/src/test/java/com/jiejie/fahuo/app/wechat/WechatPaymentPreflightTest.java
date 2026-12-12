@@ -60,15 +60,19 @@ class WechatPaymentPreflightTest {
             Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("r--------"));
             assertTrue(new WechatPaymentPreflight(env).report().localChecksPassed(),
                     "Owner-read-only 0400 private key must be accepted");
+            assertTrue(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
             Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-------"));
             assertTrue(new WechatPaymentPreflight(env).report().localChecksPassed(),
                     "Owner read/write 0600 private key must be accepted");
+            assertTrue(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
             Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r-----"));
             assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed(),
                     "A private key readable by its group must be rejected");
+            assertFalse(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
             Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r--r--"));
             assertFalse(new WechatPaymentPreflight(env).report().localChecksPassed(),
                     "A private key readable by other users must be rejected");
+            assertFalse(WechatPaymentPreflight.validMerchantPrivateKeyFile(privateFile.toString()));
         }
     }
 }
