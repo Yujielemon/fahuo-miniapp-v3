@@ -38,6 +38,10 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Set up Maven 3.9.9
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.9.9
       - name: Build and verify backend
         run: mvn -B -f fahuo-backend/pom.xml clean verify
 
@@ -53,6 +57,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Check JavaScript syntax
         run: find miniprogram -type f -name '*.js' -print0 | xargs -0 -r -n1 node --check
       - name: Validate JSON configuration
