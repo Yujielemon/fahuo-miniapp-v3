@@ -29,7 +29,7 @@ public class WechatPaymentPreflight {
         add(checks,"MCH_ID",val(p+"merchant-id").matches("[0-9]{6,32}"),true);
         add(checks,"MCH_SERIAL_NO",val(p+"merchant-serial-number").matches("[0-9a-fA-F]{8,128}"),true);
         add(checks,"API_V3_KEY",val(p+"api-v3-key").getBytes(StandardCharsets.UTF_8).length==32,true);
-        add(checks,"MERCHANT_PRIVATE_KEY",rsaFile(val(p+"private-key-path"),true),true);
+        add(checks,"MERCHANT_PRIVATE_KEY",validMerchantPrivateKeyFile(val(p+"private-key-path")),true);
         add(checks,"PAY_NOTIFY_URL",validCallback(val(p+"notify-url"),"/api/v1/payments/wechat/notify"),true);
         add(checks,"VERIFICATION_MODE",Set.of("AUTO_CERTIFICATE","PUBLIC_KEY").contains(mode),true);
         if("PUBLIC_KEY".equals(mode)){
@@ -53,6 +53,11 @@ public class WechatPaymentPreflight {
                     &&(u.getPort()==-1||u.getPort()==443)&&path.equals(u.getRawPath());
         }catch(RuntimeException e){return false;}
     }
+    /** Shared by readiness reporting and the live payment adapter fail-closed gate. */
+    public static boolean validMerchantPrivateKeyFile(String path) {
+        return rsaFile(path, true);
+    }
+
     private static boolean rsaFile(String path,boolean privateKey){
         try{
             if(path.isBlank())return false;
