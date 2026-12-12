@@ -255,16 +255,18 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
         if (!enabled) {
             throw new IllegalStateException("微信支付尚未启用，请配置 WECHAT_PAY_ENABLED=true");
         }
+        // Re-check on every gateway operation, including after SDK initialization,
+        // so a later chmod cannot leave an insecure merchant key in active use.
+        requireSetting(privateKeyPath, "WECHAT_PAY_PRIVATE_KEY_PATH");
+        if (!WechatPaymentPreflight.validMerchantPrivateKeyFile(privateKeyPath)) {
+            throw new IllegalStateException("WECHAT_PAY_PRIVATE_KEY_PATH 文件无效或权限过宽，必须为所有者可读且 GROUP/OTHERS 无任何权限");
+        }
         if (service != null && notificationParser != null && refundService != null && billService != null && billHttp != null) {
             return;
         }
         requireSetting(appId, "WECHAT_MINIAPP_APP_ID");
         requireSetting(merchantId, "WECHAT_PAY_MCH_ID");
         requireSetting(merchantSerialNumber, "WECHAT_PAY_MCH_SERIAL_NO");
-        requireSetting(privateKeyPath, "WECHAT_PAY_PRIVATE_KEY_PATH");
-        if (!WechatPaymentPreflight.validMerchantPrivateKeyFile(privateKeyPath)) {
-            throw new IllegalStateException("WECHAT_PAY_PRIVATE_KEY_PATH 文件无效或权限过宽，必须为所有者可读且 GROUP/OTHERS 无任何权限");
-        }
         requireSetting(apiV3Key, "WECHAT_PAY_API_V3_KEY");
         requireSetting(notifyUrl, "WECHAT_PAY_NOTIFY_URL");
 
