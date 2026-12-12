@@ -10,6 +10,7 @@ on:
       - feature/kuaidi100-account-config
       - feature/kuaidi100-electronic-waybill
       - feature/multi-warehouse-fulfillment
+      - main
   pull_request:
     branches:
       - main
@@ -25,7 +26,7 @@ permissions:
 jobs:
   backend-build:
     name: Backend Maven build
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
     steps:
       - name: Configure SHA-256 Git object format
         run: git config --global init.defaultObjectFormat sha256
@@ -42,7 +43,7 @@ jobs:
 
   mini-program-static-check:
     name: Mini Program static checks
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, linux, x64]
     steps:
       - name: Configure SHA-256 Git object format
         run: git config --global init.defaultObjectFormat sha256
