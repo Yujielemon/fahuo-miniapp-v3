@@ -388,4 +388,60 @@ class V46PaymentReviewAutoRepairTest {
                 WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='RELEASE'
                 """, Integer.class, f.merchantId(), f.order().orderId()));
     }
+
+    @Test
+    void legacyPartialRefundSuccessCannotReleasePaymentReviewReservations() {
+        Fixture f = fixture();
+        // Reproduce a paid PAYMENT_REVIEW order with a legacy partial refund row.
+        f.jdbc().update("UPDATE sales_order_item_reservation SET quantity=1 WHERE order_id=?",
+                f.order().orderId());
+        f.paymentRemote().set(paidTransaction(f, f.outTradeNo(), f.transactionId()));
+        assertEquals("SUCCESS:PAYMENT_REVIEW",
+                f.payments().verifyExceptionPayment(f.merchantId(), f.outTradeNo()));
+
+        Long paymentId = f.jdbc().queryForObject("""
+                SELECT id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?
+                """, Long.class, f.merchantId(), f.outTradeNo());
+        String refundNo = "v52-legacy-partial-001";
+        f.jdbc().update("""
+                INSERT INTO payment_refund
+                    (merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason,status)
+                VALUES(?,?,1,?,?,50.00,'历史遗留部分退款','UNKNOWN')
+                """, f.merchantId(), paymentId, "v52-legacy-partial-key", refundNo);
+
+        WechatRefundGateway gateway = new WechatRefundGateway() {
+            @Override public boolean refundCreationEnabled() { return true; }
+            @Override public boolean isEnabled() { return true; }
+            @Override public RefundResult createRefund(String transactionId, String no,
+                    long refundFen, long totalFen, String reason) {
+                throw new UnsupportedOperationException();
+            }
+            @Override public RefundResult queryRefund(String no) {
+                return new RefundResult(no, f.outTradeNo(), f.transactionId(),
+                        "refund-" + no, "SUCCESS", 5000L, 10000L, "CNY");
+            }
+            @Override public String parseRefundNotification(String serial, String nonce,
+                    String signature, String timestamp, String signType, String body) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var refunds = new AdminRefundService(f.jdbc(), gateway,
+                new DataSourceTransactionManager(f.jdbc().getDataSource()));
+
+        assertThrows(BusinessException.class, () -> refunds.sync(f.merchantId(), refundNo));
+        assertEquals("UNKNOWN", f.jdbc().queryForObject("""
+                SELECT status FROM payment_refund WHERE merchant_id=? AND out_refund_no=?
+                """, String.class, f.merchantId(), refundNo));
+        assertEquals("PAYMENT_REVIEW", orderStatus(f));
+        assertEquals("RESERVED", f.jdbc().queryForObject("""
+                SELECT status FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?
+                """, String.class, f.merchantId(), f.order().orderId()));
+        assertArrayEquals(new long[]{10L, 2L}, stock(f, f.warehouseId()));
+        assertEquals(0, f.jdbc().queryForObject("""
+                SELECT COUNT(*) FROM inventory_txn
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='RELEASE'
+                """, Integer.class, f.merchantId(), f.order().orderId()));
+    }
+
 }
