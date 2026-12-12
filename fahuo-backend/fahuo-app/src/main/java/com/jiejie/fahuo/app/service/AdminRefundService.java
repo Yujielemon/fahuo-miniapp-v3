@@ -270,6 +270,17 @@ public class AdminRefundService {
                     || !"CNY".equals(remote.currency()) || remote.status()==null || !REMOTE.contains(remote.status())
                     || (r.refundId()!=null && !r.refundId().equals(remote.refundId())))
                 throw BusinessException.conflict("REFUND_RESULT_MISMATCH","微信退款结果与本地记录不一致");
+            // Defense in depth for legacy refund rows: PAYMENT_REVIEW stock may
+            // only be released after the original payment has been fully refunded.
+            // New requests already enforce this in create(); this also blocks
+            // pre-existing partial refunds retried or reconciled after V46.
+            String orderStatus = SalesOrderLock.byId(jdbc, merchantId, locator[0], "order_status",
+                    rs -> rs.next() ? rs.getString(1) : null);
+            if ("PAYMENT_REVIEW".equals(orderStatus) && "SUCCESS".equals(remote.status())
+                    && r.amount().compareTo(r.total()) != 0) {
+                throw BusinessException.conflict("REFUND_REVIEW_REQUIRED",
+                        "支付异常订单仅允许原支付单全额退款；部分退款结果不得释放库存预占");
+            }
             if ("SUCCESS".equals(r.status())) return;
             if ("CLOSED".equals(r.status()) && !"CLOSED".equals(remote.status()))
                 throw BusinessException.conflict("REFUND_STATE_CONFLICT","已关闭退款状态异常，需人工核实");
