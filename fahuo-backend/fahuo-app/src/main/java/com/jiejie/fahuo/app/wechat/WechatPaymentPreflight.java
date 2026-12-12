@@ -58,10 +58,10 @@ public class WechatPaymentPreflight {
             if(path.isBlank())return false;
             Path p=Path.of(path);
             if(!p.isAbsolute()||!Files.isRegularFile(p)||Files.size(p)>65536)return false;
-            // Refuse overly broad private-key permissions on POSIX systems.
+            // Merchant private keys must not be accessible to any group or other user.
             if(privateKey && Files.getFileStore(p).supportsFileAttributeView("posix")){
                 var permissions=Files.getPosixFilePermissions(p);
-                if(permissions.stream().anyMatch(x->x.name().startsWith("OTHERS_")||x.name().equals("GROUP_WRITE")||x.name().equals("GROUP_EXECUTE")))return false;
+                if(permissions.stream().anyMatch(x->x.name().startsWith("GROUP_")||x.name().startsWith("OTHERS_")))return false;
             }
             String label=privateKey?"PRIVATE KEY":"PUBLIC KEY";
             String pem=Files.readString(p,StandardCharsets.US_ASCII).trim();
