@@ -24,9 +24,13 @@ public class ConsumerOrderExpiryJob {
         // This does not change the pending-payment reconciliation, the
         // 15-minute expiry rule, or the CLOSED-is-terminal rule.
         int reviewed = payments.resolvePaymentReviews();
-        if (paid > 0 || closed > 0 || reviewed > 0) {
-            log.info("Payment reconciliation completed: {} orders marked paid, {} expired orders closed, {} payment-review orders resolved",
-                    paid, closed, reviewed);
+        // P0-3: compensate paid MULTI orders whose warehouse fulfillment
+        // tasks are missing or inconsistent; every candidate, success, skip
+        // and failure is logged with the order number inside the sweep.
+        int tasksRepaired = payments.repairMissingFulfillmentTasks();
+        if (paid > 0 || closed > 0 || reviewed > 0 || tasksRepaired > 0) {
+            log.info("Payment reconciliation completed: {} orders marked paid, {} expired orders closed, {} payment-review orders resolved, {} fulfillment-task orders repaired",
+                    paid, closed, reviewed, tasksRepaired);
         }
     }
 }

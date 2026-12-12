@@ -4,7 +4,12 @@ import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -15,13 +20,22 @@ import java.util.*;
 
 @Service
 public class AdminOrderService {
+    private static final Logger log = LoggerFactory.getLogger(AdminOrderService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final ConsumerOrderService orders;
     private final OperationLogService logs;
+    private final ConsumerPaymentService payments;
     private final ObjectMapper json = new ObjectMapper();
+    @Autowired
+    public AdminOrderService(JdbcTemplate jdbc,PlatformTransactionManager manager,ConsumerOrderService orders,OperationLogService logs,ConsumerPaymentService payments){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;this.payments=payments;
+    }
+    // Kept for existing service-level tests that construct this service
+    // directly; the pending-payment repair scenario needs ConsumerPaymentService
+    // and is only reachable through the Spring-wired constructor above.
     public AdminOrderService(JdbcTemplate jdbc,PlatformTransactionManager manager,ConsumerOrderService orders,OperationLogService logs){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;
+        this(jdbc,manager,orders,logs,null);
     }
     private static final String SELECT="""
         SELECT o.id,o.order_no,o.customer_id,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
@@ -72,7 +86,16 @@ public class AdminOrderService {
                 JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
                 WHERE p.merchant_id=? AND p.order_id=? ORDER BY r.id
                 """,(rs,n)->new Refund(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id);
-            return new Detail(order,items,payments,refunds,fulfillmentBlock(m,order));
+            String fulfillmentMode=jdbc.queryForObject(
+                "SELECT fulfillment_mode FROM sales_order WHERE merchant_id=? AND id=?",String.class,m,id);
+            Long taskCount=jdbc.queryForObject(
+                "SELECT COUNT(*) FROM order_fulfillment WHERE merchant_id=? AND order_id=?",Long.class,m,id);
+            Long deductedWarehouses=jdbc.queryForObject("""
+                SELECT COUNT(DISTINCT warehouse_id) FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? AND status='DEDUCTED'
+                """,Long.class,m,id);
+            return new Detail(order,items,payments,refunds,fulfillmentBlock(m,order),fulfillmentMode,
+                taskCount==null?0:taskCount.intValue(),deductedWarehouses==null?0:deductedWarehouses.intValue());
         });
     }
     public JsonNode address(long m,String no,long actor){
@@ -212,6 +235,155 @@ public class AdminOrderService {
                 """,m,warehouseId,skuId,txnType,onHandDelta,reservedDelta,orderId,remark);
     }
     private record AssignOrder(long id,long warehouseId,String orderStatus,String paymentStatus,String fulfillmentStatus){}
+    /**
+     * P0-3: manual compensation entry for multi-warehouse fulfillment tasks.
+     * Two scenarios are repairable here; everything else is a 409 that names
+     * the current state. Every call is logged (operator, order number,
+     * scenario, outcome) and audited in sys_operation_log, success and
+     * failure alike, because operators work from the log.
+     * Scenario PAID_REPAIR: MULTI order already PAID/PAID/UNFULFILLED with no
+     * review reason — regenerate the warehouse tasks directly (idempotent).
+     * Scenario PENDING_SETTLE: order still PENDING_PAYMENT with a
+     * non-terminal payment attempt — re-query WeChat and re-run settlement
+     * on SUCCESS, which generates the tasks inside the settlement.
+     */
+    public RegenerateResult regenerateFulfillmentTasks(long m,String no,long actor){
+        log.info("手动补生成履约任务开始，操作人={}，订单号={}",actor,no);
+        if(no==null||no.length()>32){
+            log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=参数无效，原因=订单号无效",actor,no);
+            throw BusinessException.badRequest("ORDER_NO_INVALID","订单号无效");
+        }
+        RepairOrder order=jdbc.query("""
+            SELECT id,fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason
+            FROM sales_order WHERE merchant_id=? AND order_no=?
+            """,rs->rs.next()?new RepairOrder(rs.getLong(1),rs.getString(2),rs.getString(3),
+                rs.getString(4),rs.getString(5),rs.getString(6)):null,m,no);
+        if(order==null){
+            log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=订单不存在，原因=订单不存在",actor,no);
+            throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");
+        }
+        if("MULTI".equals(order.mode())&&"PAID".equals(order.orderStatus())
+                &&"PAID".equals(order.paymentStatus())&&"UNFULFILLED".equals(order.fulfillmentStatus())
+                &&order.reviewReason()==null)
+            return regeneratePaidOrder(m,no,actor,order.id());
+        if("PENDING_PAYMENT".equals(order.orderStatus()))
+            return regeneratePendingOrder(m,no,actor,order);
+        String state=order.mode()+"/"+order.orderStatus()+"/"+order.paymentStatus()+"/"+order.fulfillmentStatus()
+                +(order.reviewReason()!=null?"/PAYMENT_REVIEW":"");
+        log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=不适用，原因=订单当前状态不适用补生成，状态={}",
+                actor,no,state);
+        auditRegenerate(m,actor,order.id(),no,"不适用","失败，订单当前状态不适用补生成，状态="+state);
+        throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_NOT_APPLICABLE",
+                "订单当前状态不适用补生成履约任务，状态="+state);
+    }
+    private RegenerateResult regeneratePaidOrder(long m,String no,long actor,long orderId){
+        try{
+            Integer tasks=tx.execute(s->{
+                RepairOrder locked=SalesOrderLock.byNumber(jdbc,m,no,
+                    "id,fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason",
+                    rs->rs.next()?new RepairOrder(rs.getLong(1),rs.getString(2),rs.getString(3),
+                        rs.getString(4),rs.getString(5),rs.getString(6)):null);
+                if(locked==null)throw BusinessException.notFound("ORDER_NOT_FOUND","订单不存在");
+                if(!"MULTI".equals(locked.mode())||!"PAID".equals(locked.orderStatus())
+                        ||!"PAID".equals(locked.paymentStatus())||!"UNFULFILLED".equals(locked.fulfillmentStatus())
+                        ||locked.reviewReason()!=null)
+                    throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_NOT_APPLICABLE",
+                        "订单状态已变化，不再适用补生成履约任务，状态="+locked.mode()+"/"+locked.orderStatus()
+                        +"/"+locked.paymentStatus()+"/"+locked.fulfillmentStatus());
+                int generated=OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,m,orderId);
+                logs.record(m,actor,"ORDER","REGENERATE_FULFILLMENT_TASKS","SALES_ORDER",orderId,
+                    "手动补生成履约任务成功，订单号="+no+"，情形=已付款补生成，任务数="+generated,null,null);
+                return generated;
+            });
+            log.info("手动补生成履约任务成功，操作人={}，订单号={}，情形=已付款补生成，任务数={}",actor,no,tasks);
+            return new RegenerateResult(no,"PAID_REPAIR",tasks,"PAID");
+        }catch(BusinessException e){
+            log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=已付款补生成，错误码={}，原因={}",
+                    actor,no,e.getCode(),e.getMessage());
+            auditRegenerate(m,actor,orderId,no,"已付款补生成","失败，错误码="+e.getCode()+"，原因="+e.getMessage());
+            throw e;
+        }catch(IllegalStateException e){
+            log.error("手动补生成履约任务失败，操作人={}，订单号={}，情形=已付款补生成，原因={}",
+                    actor,no,e.getMessage(),e);
+            auditRegenerate(m,actor,orderId,no,"已付款补生成","失败，原因="+e.getMessage());
+            throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_FAILED",
+                    "履约任务补生成失败："+e.getMessage());
+        }
+    }
+    private RegenerateResult regeneratePendingOrder(long m,String no,long actor,RepairOrder order){
+        RepairAttempt attempt=jdbc.query("""
+            SELECT out_trade_no,status FROM payment_transaction
+            WHERE merchant_id=? AND order_id=? AND payment_channel='WECHAT'
+            ORDER BY attempt_no DESC LIMIT 1
+            """,rs->rs.next()?new RepairAttempt(rs.getString(1),rs.getString(2)):null,m,order.id());
+        if(attempt==null||"CLOSED".equals(attempt.status())||"FAILED".equals(attempt.status())
+                ||"SUCCESS".equals(attempt.status())){
+            String attemptState=attempt==null?"无支付单":attempt.status();
+            log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=待付款查单结算，原因=最新支付单已终态或不存在，支付单状态={}",
+                    actor,no,attemptState);
+            auditRegenerate(m,actor,order.id(),no,"待付款查单结算",
+                "失败，最新支付单已终态或不存在，支付单状态="+attemptState);
+            throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_NOT_APPLICABLE",
+                "订单待付款但最新支付单已终态或不存在，支付单状态="+attemptState+"，无法补生成履约任务");
+        }
+        if(payments==null){
+            log.error("手动补生成履约任务失败，操作人={}，订单号={}，情形=待付款查单结算，原因=支付服务未注入",actor,no);
+            auditRegenerate(m,actor,order.id(),no,"待付款查单结算","失败，支付服务未注入");
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"支付服务不可用，无法查单结算");
+        }
+        String verified;
+        try{
+            verified=payments.verifyExceptionPayment(m,attempt.outTradeNo());
+        }catch(ResponseStatusException e){
+            log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=待付款查单结算，支付单号={}，原因={}",
+                    actor,no,attempt.outTradeNo(),e.getReason());
+            auditRegenerate(m,actor,order.id(),no,"待付款查单结算",
+                "失败，支付单号="+attempt.outTradeNo()+"，原因="+e.getReason());
+            throw e;
+        }catch(RuntimeException e){
+            log.error("手动补生成履约任务失败，操作人={}，订单号={}，情形=待付款查单结算，支付单号={}，原因={}",
+                    actor,no,attempt.outTradeNo(),e.getMessage(),e);
+            auditRegenerate(m,actor,order.id(),no,"待付款查单结算",
+                "失败，支付单号="+attempt.outTradeNo()+"，原因="+e.getMessage());
+            throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_FAILED",
+                "微信查单结算失败："+e.getMessage());
+        }
+        String[] parts=verified.split(":",2);
+        String tradeState=parts[0];
+        String orderState=parts.length>1?parts[1]:"UNKNOWN";
+        if(!"SUCCESS".equals(tradeState)){
+            log.warn("手动补生成履约任务失败，操作人={}，订单号={}，情形=待付款查单结算，支付单号={}，微信状态={}，原因=微信订单尚未付款成功",
+                    actor,no,attempt.outTradeNo(),tradeState);
+            auditRegenerate(m,actor,order.id(),no,"待付款查单结算",
+                "失败，支付单号="+attempt.outTradeNo()+"，微信状态="+tradeState+"，订单尚未付款成功");
+            throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_NOT_APPLICABLE",
+                "微信订单尚未付款成功，微信状态="+tradeState+"，无法补生成履约任务");
+        }
+        Long taskCount=jdbc.queryForObject(
+            "SELECT COUNT(*) FROM order_fulfillment WHERE merchant_id=? AND order_id=?",Long.class,m,order.id());
+        int tasks=taskCount==null?0:taskCount.intValue();
+        auditRegenerate(m,actor,order.id(),no,"待付款查单结算",
+            "成功，支付单号="+attempt.outTradeNo()+"，订单状态="+orderState+"，任务数="+tasks);
+        log.info("手动补生成履约任务成功，操作人={}，订单号={}，情形=待付款查单结算，支付单号={}，订单状态={}，任务数={}",
+                actor,no,attempt.outTradeNo(),orderState,tasks);
+        return new RegenerateResult(no,"PENDING_SETTLE",tasks,orderState);
+    }
+    // Failure audit runs in its own transaction: the repair transaction has
+    // already rolled back, and the audit row must survive it. An audit-write
+    // failure is itself logged and never masks the original outcome.
+    private void auditRegenerate(long m,long actor,long orderId,String no,String scenario,String outcome){
+        try{
+            tx.executeWithoutResult(s->logs.record(m,actor,"ORDER","REGENERATE_FULFILLMENT_TASKS",
+                "SALES_ORDER",orderId,"手动补生成履约任务"+outcome+"，订单号="+no+"，情形="+scenario,null,null));
+        }catch(RuntimeException auditFailure){
+            log.error("手动补生成履约任务审计日志写入失败，操作人={}，订单号={}，情形={}，原因={}",
+                    actor,no,scenario,auditFailure.getMessage(),auditFailure);
+        }
+    }
+    private record RepairOrder(long id,String mode,String orderStatus,String paymentStatus,
+            String fulfillmentStatus,String reviewReason){}
+    private record RepairAttempt(String outTradeNo,String status){}
+
     // This is a reusable guard, not a shipment reservation. Future shipment mutations
     // must invoke it inside the same order-locking transaction as their state change.
     public void requireFulfillable(long m,String no){
@@ -308,5 +480,7 @@ public class AdminOrderService {
     public record Item(long id,String productName,String styleCode,String skuCode,JsonNode specification,BigDecimal unitPrice,int quantity,BigDecimal lineAmount,String priceSource){}
     public record Payment(String outTradeNo,int attemptNo,BigDecimal amount,String status,LocalDateTime successTime){}
     public record Refund(String outRefundNo,String outTradeNo,BigDecimal amount,String status,LocalDateTime createdAt){}
-    public record Detail(Summary order,List<Item> items,List<Payment> payments,List<Refund> refunds,String fulfillmentBlockReason){}
+    public record Detail(Summary order,List<Item> items,List<Payment> payments,List<Refund> refunds,String fulfillmentBlockReason,
+            String fulfillmentMode,int fulfillmentTaskCount,int deductedWarehouseCount){}
+    public record RegenerateResult(String orderNo,String scenario,int taskCount,String orderStatus){}
 }
