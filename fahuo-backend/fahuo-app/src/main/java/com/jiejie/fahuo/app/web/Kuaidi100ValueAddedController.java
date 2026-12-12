@@ -94,6 +94,15 @@ public class Kuaidi100ValueAddedController {
         return ApiResponse.success(intercepts.requestIntercept(p.merchantId(), p.staffId(), id, command));
     }
 
+    // MULTI package waybills: explicit unsupported error (see service).
+    @PostMapping("/package-waybills/{id}/intercept")
+    @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_LABEL_CREATE')")
+    public ApiResponse<Kuaidi100InterceptService.InterceptView> packageIntercept(
+            @AuthenticationPrincipal StaffPrincipal p, @PathVariable long id,
+            @RequestBody Kuaidi100InterceptService.InterceptCommand command) {
+        return ApiResponse.success(intercepts.requestPackageIntercept(p.merchantId(), p.staffId(), id, command));
+    }
+
     @GetMapping("/waybills/{id}/intercept-status")
     public ApiResponse<Kuaidi100InterceptService.InterceptView> interceptStatus(
             @AuthenticationPrincipal StaffPrincipal p, @PathVariable long id) {

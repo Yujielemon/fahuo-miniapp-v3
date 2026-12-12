@@ -29,6 +29,8 @@ public class AdminAftersaleController{
     public ApiResponse<AdminRefundService.RefundView> sync(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(refunds.sync(p.merchantId(),s.approvedRefundNo(p.merchantId(),id)));}
     @PostMapping("/{id}/close-quarantine") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('AFTERSALE_APPROVE')")
     public ApiResponse<AdminAftersaleService.Case> close(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.closeQuarantine(p.merchantId(),id,p.staffId()));}
+    @PostMapping("/{id}/supplement-confirm") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('AFTERSALE_FINANCE_APPROVE')")
+    public ApiResponse<AdminAftersaleService.Case> supplementConfirm(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Note c){return ApiResponse.success(s.confirmSupplement(p.merchantId(),id,p.staffId(),c.note()));}
     public record Review(Boolean approve,String note,String instruction){}
     public record Inspection(String disposition,Boolean allReceived,String note){}
     public record Note(String note){}

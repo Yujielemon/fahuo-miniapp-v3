@@ -21,18 +21,26 @@ public class ConsumerLogisticsService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final Kuaidi100ValueAddedService valueAdded;
+    private final AdminAftersaleService aftersale;
     private final ObjectMapper json = new ObjectMapper();
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(ConsumerLogisticsService.class);
 
     public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager) {
-        this(jdbc, manager, null);
+        this(jdbc, manager, null, null);
+    }
+
+    public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            Kuaidi100ValueAddedService valueAdded) {
+        this(jdbc, manager, valueAdded, null);
     }
 
     @Autowired
     public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager,
-            Kuaidi100ValueAddedService valueAdded) {
+            Kuaidi100ValueAddedService valueAdded, AdminAftersaleService aftersale) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
         this.valueAdded = valueAdded;
+        this.aftersale = aftersale;
     }
 
     public SyncResult refresh(ConsumerPrincipal principal, String orderNo,
@@ -148,6 +156,26 @@ public class ConsumerLogisticsService {
                 UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3)
                 WHERE merchant_id=? AND id=? AND sync_key=?
                 """, trackJson, principal.merchantId(), input.waybillId(), key));
+            // V51 P1 refusal detection on the consumer refresh path too.
+            if (aftersale != null && saved != null && saved == 1
+                    && AdminLogisticsService.isRefusal(tracks)) {
+                try {
+                    Long orderId = jdbc.query("""
+                            SELECT t.order_id FROM logistics_waybill w
+                            JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                            WHERE w.merchant_id=? AND w.id=?
+                            """, r -> r.next() ? r.getLong(1) : null,
+                            principal.merchantId(), input.waybillId());
+                    if (orderId != null) {
+                        Long caseId = aftersale.createSystemReturnCase(principal.merchantId(),
+                                orderId, "REFUSAL", input.carrierCode(), input.trackingNo(),
+                                "消费者拒收，退回验收后退款（扣寄出运费）");
+                        log.info("[{}] refusal linked aftersale caseId={}", orderNo, caseId);
+                    }
+                } catch (RuntimeException ex) {
+                    log.error("[{}] refusal aftersale linkage failed", orderNo, ex);
+                }
+            }
             // V49: best-effort ETA + map nodes on the refresh response. Both
             // are billed per provider call (map track is 30-minute cached), so
             // a failure here never fails the refresh itself.

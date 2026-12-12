@@ -86,6 +86,8 @@
       <view class="bottom-amount"><text>应付金额</text><view>¥{{order.payableAmount}}</view></view>
       <button class="pay-button" loading="{{paying}}" disabled="{{paying||paymentChecking||!paymentView||!paymentView.canPay}}" bindtap="payNow">微信支付</button>
     </view>
+    <button wx:if="{{order.orderStatus === 'PENDING_PAYMENT'||order.orderStatus === 'PAID'}}" class="cart-button" loading="{{cancelling}}" disabled="{{cancelling||paying}}" bindtap="cancelOrderTap">取消订单</button>
+    <view wx:if="{{order.orderStatus === 'SHIPPED'||order.orderStatus === 'COMPLETED'}}" class="payment-hint">已发货订单不能取消，可申请售后退货退款。</view>
     <button wx:if="{{order.orderStatus === 'CLOSED'||order.paymentStatus === 'PAID'}}" class="cart-button" bindtap="goHome">返回首页继续选购</button>
   </block>
 </view>

@@ -1,4 +1,4 @@
-const { getOrder, startWechatPayment, getPaymentStatus, aftersale } = require('../../api/order')
+const { getOrder, startWechatPayment, getPaymentStatus, aftersale, cancelOrder } = require('../../api/order')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {view,remaining,countdown,validLaunch}=require('../../utils/payment-state')
@@ -44,6 +44,7 @@ Page({
     aftersaleCase: null,
     aftersaleError: '',
     aftersaleBusy: false,
+    cancelling: false,
     aftersaleLoaded: false,
     returnNames: RETURN_NAMES,
     returnIndex: 0,
@@ -193,6 +194,18 @@ Page({
     const r = await aftersale(this.orderNo,'POST',data,suffix)
     if (!r || r.code !== 'SUCCESS') throw new Error((r && r.message) || '操作失败')
     await this.loadAftersale()
+  },
+  cancelOrderTap(){
+    const o=this.data.order
+    if(!o||this.data.cancelling)return
+    const paid=o.paymentStatus==='PAID'
+    wx.showModal({title:'取消订单',content:paid?'已付款未发货订单将自动审核并原路退款，确认取消？':'确认取消该订单？',success:async r=>{
+      if(!r.confirm)return
+      this.setData({cancelling:true})
+      try{const res=payload(await cancelOrder(this.orderNo));wx.showToast({title:res&&res.message?res.message:'已取消',icon:'none'});await this.loadOrder()}
+      catch(e){wx.showToast({title:e.message||'取消失败，请刷新后重试',icon:'none'})}
+      finally{this.setData({cancelling:false})}
+    }})
   },
   async cancelAftersale() {
     const c=this.data.aftersaleCase

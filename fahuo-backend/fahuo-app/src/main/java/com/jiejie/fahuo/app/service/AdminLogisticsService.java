@@ -19,6 +19,7 @@ public class AdminLogisticsService {
     private final OperationLogService logs;
     private final Kuaidi100SmsService smsService;
     private final PackageSignedAggregator signedAggregator;
+    private final AdminAftersaleService aftersale;
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AdminLogisticsService.class);
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs){
@@ -27,10 +28,32 @@ public class AdminLogisticsService {
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService){
         this(jdbc,manager,orders,logs,smsService,new PackageSignedAggregator(jdbc));
     }
-    @org.springframework.beans.factory.annotation.Autowired
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService,PackageSignedAggregator signedAggregator){
+        this(jdbc,manager,orders,logs,smsService,signedAggregator,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService,PackageSignedAggregator signedAggregator,AdminAftersaleService aftersale){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;this.smsService=smsService;
         this.signedAggregator=signedAggregator==null?new PackageSignedAggregator(jdbc):signedAggregator;
+        this.aftersale=aftersale;
+    }
+    // V51 P1 refusal detection: a 300004 (signing failed) track whose text
+    // says 拒收/拒签/退签 auto-creates a return-refund case (shipping fee
+    // deducted, refund after inspection). Idempotent via the active case.
+    static boolean isRefusal(java.util.List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks){
+        return tracks!=null&&tracks.stream().anyMatch(t->t.type()==300004&&t.description()!=null
+            &&(t.description().contains("拒收")||t.description().contains("拒签")
+               ||t.description().contains("退签")));
+    }
+    private void linkRefusalCase(long m,long orderId,String carrier,String tracking){
+        if(aftersale==null)return;
+        try{
+            Long caseId=aftersale.createSystemReturnCase(m,orderId,"REFUSAL",carrier,tracking,
+                    "消费者拒收，退回验收后退款（扣寄出运费）");
+            log.info("refusal linked aftersale caseId={} orderId={} tracking={}",caseId,orderId,tracking);
+        }catch(RuntimeException ex){
+            log.error("refusal aftersale linkage failed orderId={} tracking={}",orderId,tracking,ex);
+        }
     }
     private static final String WAY="""
         SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
@@ -253,6 +276,7 @@ public class AdminLogisticsService {
             return new SyncInput(w.providerOrderNo(),openid,w.carrierCode(),w.trackingNo(),recipientPhone,useWechat);
         });
         String track=null;
+        java.util.List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> fetched=null;
         try{
             String wechatCarrier=input.carrier();
             if(input.useWechat()) {
@@ -262,16 +286,26 @@ public class AdminLogisticsService {
             var tracks=input.useWechat()
                 ?gateway.path(input.providerNo(),input.openid(),wechatCarrier,input.tracking())
                 :kuaidi100.query(input.carrier(),input.tracking(),input.recipientPhone());
+            fetched=tracks;
             track=json.writeValueAsString(tracks);
         }catch(Exception ignored){}
         String result=track;
-        return tx.execute(s->{
+        Waybill synced=tx.execute(s->{
             lock(m,id);
             if(result==null)jdbc.update("UPDATE logistics_waybill SET sync_status='FAILED' WHERE merchant_id=? AND id=? AND sync_key=?",m,id,key);
             else jdbc.update("UPDATE logistics_waybill SET sync_status='SUCCESS',track_json=?,track_at=NOW(3) WHERE merchant_id=? AND id=? AND sync_key=?",result,m,id,key);
             log(m,actor,result==null?"TRACK_FAILED":"TRACK_RESULT",id);
             return get(m,id);
         });
+        if(result!=null&&isRefusal(fetched)){
+            Long orderId=jdbc.query("""
+                    SELECT t.order_id FROM logistics_waybill w
+                    JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                    WHERE w.merchant_id=? AND w.id=?
+                    """,r->r.next()?r.getLong(1):null,m,id);
+            if(orderId!=null)linkRefusalCase(m,orderId,synced.carrierCode(),synced.trackingNo());
+        }
+        return synced;
     }
     public Waybill syncByOrderNo(long m,String orderNo,long actor,com.jiejie.fahuo.app.wechat.WechatLogisticsGateway gateway,
             com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsGateway kuaidi100,String merchantCode){
@@ -303,7 +337,8 @@ public class AdminLogisticsService {
             eventHash=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                 .digest((payload.carrierCode()+"|"+payload.trackingNo()+"|"+trackJson).getBytes(StandardCharsets.UTF_8)));
         }catch(Exception ex){throw new IllegalStateException("物流回调摘要计算失败",ex);}
-        return Boolean.TRUE.equals(tx.execute(s->{
+        Object[] refusal=new Object[4];
+        boolean applied=Boolean.TRUE.equals(tx.execute(s->{
             Long merchantId=jdbc.query("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",
                 r->r.next()?r.getLong(1):null,merchantCode);
             if(merchantId==null)return false;
@@ -393,6 +428,10 @@ public class AdminLogisticsService {
                 }
                 jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                     merchantId,eventHash);
+                if(isRefusal(payload.tracks())){
+                    refusal[0]=merchantId;refusal[1]=locator.orderId();
+                    refusal[2]=payload.carrierCode();refusal[3]=payload.trackingNo();
+                }
                 return true;
             }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
@@ -409,8 +448,22 @@ public class AdminLogisticsService {
             }
             jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                 merchantId,eventHash);
+            if(isRefusal(payload.tracks())){
+                Long orderId=jdbc.query("""
+                        SELECT t.order_id FROM logistics_waybill w
+                        JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                        WHERE w.merchant_id=? AND w.id=?
+                        """,r->r.next()?r.getLong(1):null,merchantId,waybillId);
+                if(orderId!=null){
+                    refusal[0]=merchantId;refusal[1]=orderId;
+                    refusal[2]=payload.carrierCode();refusal[3]=payload.trackingNo();
+                }
+            }
             return true;
         }));
+        if(applied&&refusal[0]!=null)
+            linkRefusalCase((Long)refusal[0],(Long)refusal[1],(String)refusal[2],(String)refusal[3]);
+        return applied;
     }
     private record PackageTrackLocator(long fulfillmentId,long orderId,String orderNo,long packageId,long waybillId){}
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}

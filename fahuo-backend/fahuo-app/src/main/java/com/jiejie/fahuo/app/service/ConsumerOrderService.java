@@ -32,6 +32,7 @@ import java.util.UUID;
 
 @Service
 public class ConsumerOrderService {
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(ConsumerOrderService.class);
     private static final int MAX_ORDER_LINES = 50;
     private static final int PAYMENT_TIMEOUT_MINUTES = 15;
     private static final BigDecimal ZERO = new BigDecimal("0.00");
@@ -526,10 +527,34 @@ public class ConsumerOrderService {
                 rs->rs.next()&&rs.getLong(1)==candidate.orderId()
                         &&"PENDING_PAYMENT".equals(rs.getString(3))&&rs.getBoolean(4)
                         ?new ExpiredOrder(rs.getLong(1),rs.getLong(2)):null);
-        return order!=null&&closeExpiredOrderInternal(order);
+        return order!=null&&closeExpiredOrderInternal(order,true);
+    }
+
+    /**
+     * V51 P1: consumer-initiated cancel of an unpaid order before its payment
+     * deadline. The payment layer must already have closed/verified every
+     * remote WeChat attempt; this only releases reservations and closes.
+     */
+    @Transactional(isolation=org.springframework.transaction.annotation.Isolation.READ_COMMITTED)
+    public boolean closeUnpaidOrder(long orderId) {
+        ExpiryCandidate candidate=jdbc.query("SELECT id,merchant_id,order_no FROM sales_order WHERE id=?",
+                rs->rs.next()?new ExpiryCandidate(rs.getLong(1),rs.getLong(2),rs.getString(3)):null,orderId);
+        if(candidate==null)return false;
+        ExpiredOrder order=SalesOrderLock.byNumber(jdbc,candidate.merchantId(),candidate.orderNo(),
+                "id,merchant_id,order_status",
+                rs->rs.next()&&rs.getLong(1)==candidate.orderId()
+                        &&"PENDING_PAYMENT".equals(rs.getString(3))
+                        ?new ExpiredOrder(rs.getLong(1),rs.getLong(2)):null);
+        boolean closed=order!=null&&closeExpiredOrderInternal(order,false);
+        if(closed)log.info("[{}] unpaid order cancelled by consumer, reservations released",candidate.orderNo());
+        return closed;
     }
 
     private boolean closeExpiredOrderInternal(ExpiredOrder order) {
+        return closeExpiredOrderInternal(order,true);
+    }
+
+    private boolean closeExpiredOrderInternal(ExpiredOrder order,boolean requireExpired) {
         // The order row is already locked. All attempts, not just the latest,
         // must be terminal and unpaid before inventory may be released.
         List<String> states = jdbc.query("""
@@ -544,8 +569,8 @@ public class ConsumerOrderService {
                 WHERE id=? AND merchant_id=?
                   AND order_status='PENDING_PAYMENT' AND payment_status='UNPAID'
                   AND paid_amount=0 AND fulfillment_status='UNFULFILLED'
-                  AND payment_deadline_at<=NOW(3)
-                """, order.orderId(), order.merchantId());
+                """+(requireExpired?" AND payment_deadline_at<=NOW(3)":""),
+                order.orderId(), order.merchantId());
         if (changed != 1) return false;
 
         List<ReservationAggregate> reservations = OrderReservationIntegrity
@@ -572,9 +597,10 @@ public class ConsumerOrderService {
                     INSERT INTO inventory_txn
                         (merchant_id, warehouse_id, sku_id, txn_type,
                          on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                    VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, '未付款订单超时释放库存')
+                    VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, ?)
                     """, order.merchantId(), reservation.warehouseId(),
-                    reservation.skuId(), -reservation.quantity(), order.orderId());
+                    reservation.skuId(), -reservation.quantity(), order.orderId(),
+                    requireExpired?"未付款订单超时释放库存":"未付款订单取消释放库存");
         }
 
         jdbc.update("""

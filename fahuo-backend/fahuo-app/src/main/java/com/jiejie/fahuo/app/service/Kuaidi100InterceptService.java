@@ -60,12 +60,23 @@ public class Kuaidi100InterceptService {
     private final String merchantCode;
     private final String interceptCallbackUrl;
     private final String callbackSalt;
+    private final AdminAftersaleService aftersale;
 
     public Kuaidi100InterceptService(JdbcTemplate jdbc, PlatformTransactionManager manager,
             Kuaidi100AccountService accounts, Kuaidi100ValueAddedClient client, ObjectMapper json,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
             @Value("${fahuo.logistics.kuaidi100.intercept-callback-url:}") String interceptCallbackUrl,
             @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt) {
+        this(jdbc,manager,accounts,client,json,merchantCode,interceptCallbackUrl,callbackSalt,null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public Kuaidi100InterceptService(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            Kuaidi100AccountService accounts, Kuaidi100ValueAddedClient client, ObjectMapper json,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
+            @Value("${fahuo.logistics.kuaidi100.intercept-callback-url:}") String interceptCallbackUrl,
+            @Value("${fahuo.logistics.kuaidi100.salt:}") String callbackSalt,
+            AdminAftersaleService aftersale) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
         this.accounts = accounts;
@@ -74,6 +85,51 @@ public class Kuaidi100InterceptService {
         this.merchantCode = merchantCode;
         this.interceptCallbackUrl = interceptCallbackUrl == null ? "" : interceptCallbackUrl.trim();
         this.callbackSalt = callbackSalt == null ? "" : callbackSalt.trim();
+        this.aftersale = aftersale;
+    }
+
+    /**
+     * V51 P1: MULTI package waybills cannot be intercepted online yet (the
+     * provider intercept API is wired to SINGLE logistics_waybill rows).
+     * Fail explicitly instead of silently doing nothing; staff intercept via
+     * the carrier outlet and the return then goes through aftersale.
+     */
+    public InterceptView requestPackageIntercept(long merchantId, long actor, long packageWaybillId,
+            InterceptCommand command) {
+        String orderNo = jdbc.query("""
+                SELECT o.order_no FROM logistics_package_waybill w
+                JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                  AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                JOIN sales_order o ON o.merchant_id=p.merchant_id AND o.id=p.order_id
+                WHERE w.merchant_id=? AND w.id=?
+                """, r -> r.next() ? r.getString(1) : null, merchantId, packageWaybillId);
+        if (orderNo == null) throw BusinessException.notFound("LOGISTICS_NOT_FOUND", "包裹运单不存在");
+        log.warn("[{}] package waybill {} intercept requested but unsupported actor={}",
+                orderNo, packageWaybillId, actor);
+        throw BusinessException.conflict("KUAIDI100_INTERCEPT_PACKAGE_UNSUPPORTED",
+                "多仓包裹运单暂不支持在线拦截，请联系快递网点拦截，退回后走售后验收退款");
+    }
+
+    // A successful return-type intercept auto-creates the return-refund
+    // aftersale case (RETURN_SENT, refund after inspection). Idempotent:
+    // an existing active case is reused by createSystemReturnCase.
+    private void linkInterceptReturnCase(long merchantId, InterceptView view) {
+        if (aftersale == null || !"SUCCESS".equals(view.status())
+                || !Set.of("RETURN_SEND_ADDR", "RETURN_SEND_STATION").contains(view.interceptType())) {
+            return;
+        }
+        Long orderId = jdbc.query("SELECT id FROM sales_order WHERE merchant_id=? AND order_no=?",
+                r -> r.next() ? r.getLong(1) : null, merchantId, view.orderNo());
+        if (orderId == null) {
+            log.error("[{}] intercept success but order not found, no aftersale case", view.orderNo());
+            return;
+        }
+        String returnTracking = StringUtils.hasText(view.returnTrackingNo())
+                ? view.returnTrackingNo() : view.trackingNo();
+        Long caseId = aftersale.createSystemReturnCase(merchantId, orderId, "INTERCEPT",
+                view.carrierCode(), returnTracking, "快递拦截退回，验收后退款");
+        log.info("[{}] intercept return linked aftersale caseId={} returnTracking={}",
+                view.orderNo(), caseId, returnTracking);
     }
 
     public InterceptView requestIntercept(long merchantId, long actor, long waybillId, InterceptCommand command) {
@@ -170,6 +226,7 @@ public class Kuaidi100InterceptService {
             throw BusinessException.notFound("KUAIDI100_INTERCEPT_NOT_FOUND", "该运单没有拦截记录");
         }
         if (Set.of("SUCCESS", "FAILED", "CANCELLED").contains(latest.status())) {
+            linkInterceptReturnCase(merchantId, latest);
             return latest;
         }
         Map<String, Object> param = new LinkedHashMap<>();
@@ -208,7 +265,9 @@ public class Kuaidi100InterceptService {
                 SET status=?,intercept_result_desc=?,return_tracking_no=?
                 WHERE merchant_id=? AND id=? AND status IN ('REQUESTED','INTERCEPTING')
                 """, mapped, desc, returnNo, merchantId, latest.id()));
-        return get(merchantId, latest.id());
+        InterceptView updated = get(merchantId, latest.id());
+        linkInterceptReturnCase(merchantId, updated);
+        return updated;
     }
 
     public InterceptView cancelIntercept(long merchantId, long actor, long waybillId, String reason) {
@@ -293,7 +352,8 @@ public class Kuaidi100InterceptService {
             default -> null;
         };
         if (mapped == null) return false;
-        return Boolean.TRUE.equals(tx.execute(status -> {
+        long[] linked = new long[]{-1L, -1L};
+        boolean applied = Boolean.TRUE.equals(tx.execute(status -> {
             Long merchantId = jdbc.query("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",
                     r -> r.next() ? r.getLong(1) : null, merchantCode);
             if (merchantId == null) return false;
@@ -311,8 +371,20 @@ public class Kuaidi100InterceptService {
                     WHERE merchant_id=? AND id=?
                     """, mapped, result, text(root, "interceptResultDesc"), text(root, "returnKuaidiNum"),
                     rawParam, merchantId, id);
+            linked[0] = merchantId;
+            linked[1] = id;
             return true;
         }));
+        if (applied && linked[0] > 0) {
+            try {
+                linkInterceptReturnCase(linked[0], get(linked[0], linked[1]));
+            } catch (RuntimeException ex) {
+                // The intercept result is stored; case creation is retried on
+                // the next status poll. Do not fail the callback ack.
+                log.error("intercept return aftersale linkage failed interceptId={}", linked[1], ex);
+            }
+        }
+        return applied;
     }
 
     private Map<String, Object> buildInterceptParams(long merchantId, WaybillContext waybill,

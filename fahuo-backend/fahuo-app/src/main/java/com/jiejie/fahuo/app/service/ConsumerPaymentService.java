@@ -48,6 +48,8 @@ public class ConsumerPaymentService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactions;
     private final String merchantCode;
+    private final AdminAftersaleService aftersale;
+    private final AdminRefundService refunds;
 
     public ConsumerPaymentService(
             JdbcTemplate jdbc,
@@ -57,6 +59,20 @@ public class ConsumerPaymentService {
             PlatformTransactionManager transactionManager,
             @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode
     ) {
+        this(jdbc,wechat,orders,objectMapper,transactionManager,merchantCode,null,null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ConsumerPaymentService(
+            JdbcTemplate jdbc,
+            WechatPayGateway wechat,
+            ConsumerOrderService orders,
+            ObjectMapper objectMapper,
+            PlatformTransactionManager transactionManager,
+            @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
+            AdminAftersaleService aftersale,
+            AdminRefundService refunds
+    ) {
         this.jdbc = jdbc;
         this.wechat = wechat;
         this.orders = orders;
@@ -64,6 +80,128 @@ public class ConsumerPaymentService {
         this.transactions = new TransactionTemplate(transactionManager);
         this.transactions.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.merchantCode = merchantCode;
+        this.aftersale = aftersale;
+        this.refunds = refunds;
+    }
+
+    public record CancelView(String status,String refundNo,String message){}
+
+    /**
+     * V51 P1 consumer-initiated cancel. Unpaid: verify/close every remote
+     * WeChat attempt first, then release reservations and close. Paid but
+     * unshipped (PACKED included, free): system auto-review + auto finance
+     * approval of a REFUND_ONLY aftersale case, then execute the refund.
+     * Shipped orders are rejected towards the aftersale return flow.
+     */
+    public CancelView cancelOrder(ConsumerPrincipal principal,String orderNo){
+        requireActiveCustomer(principal);
+        if(orderNo==null||orderNo.isBlank()||orderNo.length()>32)
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"订单不存在");
+        OrderPaymentRow order=findOrder(principal,orderNo);
+        if(order==null)throw new ResponseStatusException(HttpStatus.NOT_FOUND,"订单不存在");
+        long m=principal.merchantId();
+        String fulfillment=jdbc.query("SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                rs->rs.next()?rs.getString(1):null,m,order.id());
+        switch(order.orderStatus()){
+            case "CLOSED" -> { return new CancelView("CLOSED",null,"订单已取消"); }
+            case "REFUNDED" -> { return new CancelView("REFUNDED",null,"订单已退款"); }
+            case "PENDING_PAYMENT" -> {
+                if(!"UNPAID".equals(order.paymentStatus()))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,"订单支付状态异常，请联系商家处理");
+                closeRemoteAttemptsOrThrow(order);
+                if(orders.closeUnpaidOrder(order.id())){
+                    log.info("[{}] unpaid order cancelled by consumer",orderNo);
+                    return new CancelView("CLOSED",null,"订单已取消，库存已释放");
+                }
+                // Raced with payment settlement or expiry close: report truth.
+                OrderPaymentRow now=findOrder(principal,orderNo);
+                if(now!=null&&"CLOSED".equals(now.orderStatus()))
+                    return new CancelView("CLOSED",null,"订单已取消");
+                log.warn("[{}] unpaid cancel raced, order now {}",orderNo,now==null?null:now.orderStatus());
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"订单状态已变化，请刷新后重试");
+            }
+            case "PAID" -> {
+                if(!Set.of("UNFULFILLED","PACKED").contains(fulfillment))
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "订单已发货，不能直接取消，请申请售后退货退款");
+                if(aftersale==null||refunds==null)
+                    throw new IllegalStateException("取消退款服务未装配");
+                var approved=aftersale.autoApproveCancelRefund(m,orderNo,principal.customerId());
+                try{
+                    var refund=refunds.executeApproved(m,approved.id());
+                    log.info("[{}] paid cancel refund executed caseId={} refundNo={} status={}",
+                            orderNo,approved.id(),refund.outRefundNo(),refund.status());
+                    return new CancelView(refund.status(),refund.outRefundNo(),
+                            "SUCCESS".equals(refund.status())?"已取消，退款已到账":"已取消，退款处理中");
+                }catch(com.jiejie.fahuo.common.exception.BusinessException ex){
+                    // Approval stands; refund execution retries via reconcile /
+                    // staff execute. Never pretend the money already moved.
+                    log.error("[{}] paid cancel approved but refund execution deferred caseId={} code={}",
+                            orderNo,approved.id(),ex.getCode());
+                    return new CancelView("APPROVED",approved.refundNo(),
+                            "已取消，退款已受理，商家将尽快处理");
+                }
+            }
+            case "SHIPPED","COMPLETED" -> throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "订单已发货，不能直接取消，请申请售后退货退款");
+            default -> throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "当前订单状态不能取消，请联系商家处理");
+        }
+    }
+
+    // Every non-terminal attempt must be verified with WeChat before local
+    // reservations are released; a paid attempt settles instead of closing.
+    private void closeRemoteAttemptsOrThrow(OrderPaymentRow order){
+        List<String[]> attempts=jdbc.query("""
+                SELECT out_trade_no,status FROM payment_transaction
+                WHERE merchant_id=? AND order_id=? ORDER BY attempt_no
+                """,(rs,n)->new String[]{rs.getString(1),rs.getString(2)},order.merchantId(),order.id());
+        for(String[] attempt:attempts){
+            String tradeNo=attempt[0],status=attempt[1];
+            if(Set.of("CLOSED","FAILED").contains(status))continue;
+            if("SUCCESS".equals(status))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已支付，请刷新后重试");
+            if(!wechat.isEnabled()){
+                log.warn("[{}] unpaid cancel blocked: unverified attempt {} and WeChat pay disabled",
+                        tradeNo,status);
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "支付状态待核实，暂不能取消，请稍后再试");
+            }
+            Transaction remote;
+            try{ remote=wechat.query(tradeNo); }
+            catch(ServiceException ex){
+                if(isOrderNotExist(ex)){ markAttemptClosed(tradeNo); continue; }
+                log.warn("取消订单前微信查单失败，支付单号={}，错误码={}",tradeNo,ex.getErrorCode());
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"支付状态待核实，暂不能取消，请稍后再试");
+            }catch(RuntimeException ex){
+                log.warn("取消订单前微信查单异常，支付单号={}",tradeNo);
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"支付状态待核实，暂不能取消，请稍后再试");
+            }
+            if(!matchesRemote(tradeNo,remote))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"支付状态待核实，暂不能取消，请稍后再试");
+            if(isSuccess(remote)){
+                settleSuccessfulTransaction(remote);
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已支付，请刷新后重试");
+            }
+            switch(remote.getTradeState()){
+                case NOTPAY -> {
+                    try{ wechat.close(tradeNo); markAttemptClosed(tradeNo); }
+                    catch(ServiceException ex){
+                        if(isOrderPaid(ex)){
+                            Transaction latest=wechat.query(tradeNo);
+                            if(matchesRemote(tradeNo,latest)&&isSuccess(latest))
+                                settleSuccessfulTransaction(latest);
+                            throw new ResponseStatusException(HttpStatus.CONFLICT,"订单已支付，请刷新后重试");
+                        }
+                        log.warn("取消订单微信关单失败，支付单号={}，错误码={}",tradeNo,ex.getErrorCode());
+                        throw new ResponseStatusException(HttpStatus.CONFLICT,"微信关单失败，暂不能取消，请稍后再试");
+                    }
+                }
+                case CLOSED,REVOKED,PAYERROR -> markAttemptClosed(tradeNo);
+                default -> throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "支付处理中，暂不能取消，请稍后再试");
+            }
+        }
     }
 
     /**
