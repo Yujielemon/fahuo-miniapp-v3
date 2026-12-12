@@ -66,6 +66,7 @@ class V46PaymentReviewAutoRepairTest {
     private record Fixture(JdbcTemplate jdbc, long merchantId, long customerId,
                            long warehouseId, long warehouse2Id, long skuId,
                            ConsumerPrincipal principal,
+                           ConsumerOrderService orders,
                            com.jiejie.fahuo.app.service.ConsumerOrderService.OrderView order,
                            ConsumerPaymentService payments,
                            AtomicReference<Transaction> paymentRemote,
