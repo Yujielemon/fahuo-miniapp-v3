@@ -1,40 +1,157 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, type MenuInstance } from 'element-plus'
 
-import {
-  House,
-  Goods,
-  User,
-  Tickets,
-  Van,
-  Box,
-  Wallet,
-  DataAnalysis,
-  Setting,
-  Fold,
-  Expand,
-  SwitchButton,
-} from '@element-plus/icons-vue'
+import { Expand, Fold, Search, SwitchButton } from '@element-plus/icons-vue'
 
 import { useAuthStore } from '../stores/auth'
+import { menuGroups, type MenuGroupConfig, type MenuItemConfig } from './menu'
+import { useMenuBadges } from './useMenuBadges'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const { badges } = useMenuBadges()
 
-const collapsed = ref(false)
+// ---------- 折叠状态：localStorage 记忆 + 窄屏自动折叠 ----------
+const COLLAPSED_KEY = 'fahuo-admin-sidebar-collapsed'
+const narrowQuery =
+  typeof window !== 'undefined'
+    ? window.matchMedia('(max-width: 768px)')
+    : null
 
-const displayName = computed(
-  () => auth.user?.displayName || auth.user?.username || '管理员'
+function storedCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(COLLAPSED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+const collapsed = ref(storedCollapsed() || Boolean(narrowQuery?.matches))
+
+function onBreakpointChange(event: MediaQueryListEvent): void {
+  // 进入窄屏自动折叠；离开窄屏恢复用户记忆的折叠态。
+  // 窄屏内手动展开优先，不被后续 resize 覆盖（仅在跨越断点时调整）。
+  collapsed.value = event.matches ? true : storedCollapsed()
+}
+
+onMounted(() => {
+  narrowQuery?.addEventListener('change', onBreakpointChange)
+})
+
+onBeforeUnmount(() => {
+  narrowQuery?.removeEventListener('change', onBreakpointChange)
+})
+
+function toggleCollapsed(): void {
+  collapsed.value = !collapsed.value
+  try {
+    window.localStorage.setItem(COLLAPSED_KEY, collapsed.value ? '1' : '0')
+  } catch {
+    // localStorage 不可用时仅本次会话生效
+  }
+}
+
+// ---------- 菜单解析：标题/权限以路由 meta 为唯一来源 ----------
+interface ResolvedItem extends MenuItemConfig {
+  title: string
+  permission?: string
+}
+
+interface ResolvedGroup extends Omit<MenuGroupConfig, 'items'> {
+  items: ResolvedItem[]
+}
+
+const routeMetaByPath = computed(() => {
+  const map = new Map<string, { title?: string; permission?: string }>()
+  for (const record of router.getRoutes()) {
+    if (record.path && record.meta?.title) {
+      map.set(record.path, {
+        title: record.meta.title as string,
+        permission: record.meta.permission as string | undefined,
+      })
+    }
+  }
+  return map
+})
+
+const resolvedGroups = computed<ResolvedGroup[]>(() =>
+  menuGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.flatMap((item) => {
+        const meta = routeMetaByPath.value.get(item.path)
+        if (!meta) {
+          if (import.meta.env.DEV) {
+            console.warn(`[menu] 菜单路径在路由中不存在，已跳过: ${item.path}`)
+          }
+          return []
+        }
+        return [{ ...item, title: meta.title || item.path, permission: meta.permission }]
+      }),
+    }))
+    .filter((group) => group.items.length > 0),
+)
+
+// 组内任一页面有权限才显示组；无权限页面不渲染，整组为空不渲染组标题。
+// 工作台（/dashboard）与系统管理（/system）无权限要求，恒显示（与改造前一致）。
+const visibleGroups = computed<ResolvedGroup[]>(() =>
+  resolvedGroups.value
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) => !item.permission || auth.hasPermission(item.permission),
+      ),
+    }))
+    .filter((group) => group.items.length > 0),
+)
+
+function itemBadge(item: ResolvedItem): number {
+  return item.badge ? badges.value[item.badge] : 0
+}
+
+function groupBadge(group: ResolvedGroup): number {
+  return group.items.reduce((sum, item) => sum + itemBadge(item), 0)
+}
+
+// ---------- 当前组展开 + 三级面包屑 ----------
+const currentGroup = computed(() =>
+  resolvedGroups.value.find((group) =>
+    group.items.some((item) => item.path === route.path),
+  ),
+)
+
+const menuRef = ref<MenuInstance>()
+
+watch(
+  () => currentGroup.value?.key,
+  (key) => {
+    // 默认展开当前组（用户定版）；不强制收起其他组，尊重手动展开。
+    if (key && !collapsed.value) menuRef.value?.open(key)
+  },
 )
 
 const pageTitle = computed(() => String(route.meta.title || '工作台'))
 
-const roleLabel = computed(
-  () => auth.user?.roles?.join('、') || '暂未分配角色'
+const displayName = computed(
+  () => auth.user?.displayName || auth.user?.username || '管理员',
 )
+
+const roleLabel = computed(
+  () => auth.user?.roles?.join('、') || '暂未分配角色',
+)
+
+// ---------- 顶栏订单搜索 ----------
+const orderSearch = ref('')
+const canSearchOrders = computed(() => auth.hasPermission('ORDER_READ'))
+
+function submitOrderSearch(): void {
+  const orderNo = orderSearch.value.trim()
+  if (!orderNo) return
+  void router.push({ path: '/orders', query: { orderNo } })
+}
 
 async function handleLogout(): Promise<void> {
   await auth.logout()
@@ -45,145 +162,67 @@ async function handleLogout(): Promise<void> {
 
 <template>
   <el-container class="admin-shell">
-    <el-aside
-      :width="collapsed ? '72px' : '232px'"
-      class="admin-aside"
-    >
+    <el-aside :width="collapsed ? '72px' : '232px'" class="admin-aside">
       <div class="admin-brand">
         <div class="admin-brand-icon">发</div>
         <span v-if="!collapsed">发货管理系统</span>
       </div>
 
       <el-menu
+        ref="menuRef"
         :default-active="route.path"
+        :default-openeds="currentGroup ? [currentGroup.key] : []"
         :collapse="collapsed"
         :collapse-transition="false"
         router
         class="admin-menu"
       >
-        <el-menu-item index="/dashboard">
-          <el-icon><House /></el-icon>
-          <template #title>工作台</template>
-        </el-menu-item>
+        <el-sub-menu
+          v-for="group in visibleGroups"
+          :key="group.key"
+          :index="group.key"
+        >
+          <template #title>
+            <el-icon><component :is="group.icon" /></el-icon>
+            <span class="menu-group-title">{{ group.title }}</span>
+            <el-badge
+              v-if="!collapsed && groupBadge(group) > 0"
+              :value="groupBadge(group)"
+              :max="99"
+              class="menu-badge"
+            />
+            <span
+              v-else-if="collapsed && groupBadge(group) > 0"
+              class="menu-badge-dot"
+            />
+          </template>
 
-        <el-menu-item v-if="auth.hasPermission('PRODUCT_READ')" index="/products">
-          <el-icon><Goods /></el-icon>
-          <template #title>商品管理</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PRICE_READ')" index="/price-center">
-          <el-icon><Wallet /></el-icon>
-          <template #title>商品价格中心</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PRICE_READ')" index="/customer-prices">
-          <el-icon><User /></el-icon>
-          <template #title>客户专属价格</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PRICE_READ')" index="/livestream-prices">
-          <el-icon><Tickets /></el-icon>
-          <template #title>直播活动价格</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PRODUCT_SHARE_READ')" index="/share-analytics">
-          <el-icon><DataAnalysis /></el-icon>
-          <template #title>商品分享统计</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PRICE_QUOTE')" index="/price-quote">
-          <el-icon><Wallet /></el-icon>
-          <template #title>价格试算</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('CUSTOMER_READ')" index="/customers">
-          <el-icon><User /></el-icon>
-          <template #title>客户管理</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('ORDER_READ')" index="/orders">
-          <el-icon><Tickets /></el-icon>
-          <template #title>订单管理</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('LOGISTICS_READ')" index="/logistics">
-          <el-icon><Van /></el-icon>
-          <template #title>物流及面单打印</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('LOGISTICS_READ')" index="/logistics/accounts">
-          <el-icon><Setting /></el-icon>
-          <template #title>快递100账号与策略</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('SHIPPING_READ')" index="/shipping">
-          <el-icon><Van /></el-icon>
-          <template #title>发货管理</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('SHIPPING_READ')" index="/fulfillments">
-          <el-icon><Box /></el-icon>
-          <template #title>多仓履约任务</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PURCHASE_READ')" index="/purchase">
-          <el-icon><Box /></el-icon>
-          <template #title>采购及供应商</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('WAREHOUSE_READ')" index="/warehouse">
-          <el-icon><Box /></el-icon>
-          <template #title>仓库库存</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PAYMENT_READ')" index="/payments">
-          <el-icon><Wallet /></el-icon>
-          <template #title>支付记录</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('RECONCILIATION_READ')" index="/reconciliation">
-          <el-icon><Wallet /></el-icon>
-          <template #title>支付对账中心</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('PAYMENT_EXCEPTION_READ')" index="/payment-exceptions">
-          <el-icon><Wallet /></el-icon>
-          <template #title>支付异常处理</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('COST_READ')" index="/cost-center">
-          <el-icon><Wallet /></el-icon>
-          <template #title>成本及订单贡献</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('FINANCE_READ')" index="/finance-center">
-          <el-icon><Wallet /></el-icon>
-          <template #title>财务中心</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('AFTERSALE_CASE_READ')" index="/aftersale-cases">
-          <el-icon><Tickets /></el-icon>
-          <template #title>售后及退款审批</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.hasPermission('AFTERSALE_READ')" index="/aftersale">
-          <el-icon><Tickets /></el-icon>
-          <template #title>退款库存恢复</template>
-        </el-menu-item>
-
-        <el-menu-item v-if="auth.hasPermission('ANALYTICS_READ')" index="/analytics">
-          <el-icon><DataAnalysis /></el-icon>
-          <template #title>经营分析</template>
-        </el-menu-item>
-
-        <el-menu-item index="/system">
-          <el-icon><Setting /></el-icon>
-          <template #title>系统管理</template>
-        </el-menu-item>
+          <el-menu-item
+            v-for="item in group.items"
+            :key="item.path"
+            :index="item.path"
+          >
+            <el-icon><component :is="item.icon" /></el-icon>
+            <template #title>
+              <span class="menu-item-title">{{ item.title }}</span>
+              <el-badge
+                v-if="itemBadge(item) > 0"
+                :value="itemBadge(item)"
+                :max="99"
+                class="menu-badge"
+              />
+            </template>
+          </el-menu-item>
+        </el-sub-menu>
       </el-menu>
 
-      <div v-if="!collapsed" class="aside-footer">
-        FAHUO V3.0
-      </div>
+      <div v-if="!collapsed" class="aside-footer">FAHUO V3.0</div>
     </el-aside>
 
     <el-container class="admin-main">
       <el-header class="admin-header">
         <div class="header-left">
-          <el-button text @click="collapsed = !collapsed">
+          <el-button text @click="toggleCollapsed">
             <el-icon size="20">
               <Expand v-if="collapsed" />
               <Fold v-else />
@@ -192,8 +231,24 @@ async function handleLogout(): Promise<void> {
 
           <el-breadcrumb separator="/">
             <el-breadcrumb-item>商家后台</el-breadcrumb-item>
+            <el-breadcrumb-item v-if="currentGroup">
+              {{ currentGroup.title }}
+            </el-breadcrumb-item>
             <el-breadcrumb-item>{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
+
+          <el-input
+            v-if="canSearchOrders"
+            v-model="orderSearch"
+            class="order-search"
+            placeholder="输入订单号搜索"
+            clearable
+            @keyup.enter="submitOrderSearch"
+          >
+            <template #prefix>
+              <el-icon><Search /></el-icon>
+            </template>
+          </el-input>
         </div>
 
         <div class="header-right">
@@ -208,11 +263,7 @@ async function handleLogout(): Promise<void> {
             </div>
           </div>
 
-          <el-button
-            text
-            type="danger"
-            @click="handleLogout"
-          >
+          <el-button text type="danger" @click="handleLogout">
             <el-icon><SwitchButton /></el-icon>
             退出登录
           </el-button>
@@ -270,10 +321,12 @@ async function handleLogout(): Promise<void> {
   border-right: none;
   background: transparent;
 
+  :deep(.el-sub-menu__title),
   :deep(.el-menu-item) {
     color: #c4d0e2;
   }
 
+  :deep(.el-sub-menu__title:hover),
   :deep(.el-menu-item:hover) {
     color: white;
     background: #294267;
@@ -287,6 +340,37 @@ async function handleLogout(): Promise<void> {
   :deep(.el-menu-item.is-disabled) {
     opacity: 0.4;
   }
+
+  // 折叠态徽标圆点定位到组图标右上角
+  :deep(.el-sub-menu__title) {
+    position: relative;
+  }
+}
+
+.menu-group-title,
+.menu-item-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.menu-badge {
+  margin-left: 8px;
+
+  :deep(.el-badge__content) {
+    border: none;
+  }
+}
+
+.menu-badge-dot {
+  position: absolute;
+  top: 12px;
+  right: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f56c6c;
 }
 
 .aside-footer {
@@ -320,10 +404,15 @@ async function handleLogout(): Promise<void> {
 
 .header-left {
   gap: 20px;
+  min-width: 0;
 }
 
 .header-right {
   gap: 22px;
+}
+
+.order-search {
+  width: 240px;
 }
 
 .user-info {
@@ -367,7 +456,8 @@ async function handleLogout(): Promise<void> {
   }
 
   .user-text,
-  .header-left :deep(.el-breadcrumb) {
+  .header-left :deep(.el-breadcrumb),
+  .order-search {
     display: none;
   }
 
