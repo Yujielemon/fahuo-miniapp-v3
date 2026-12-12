@@ -75,10 +75,22 @@ public class AdminCostService {
         (SELECT COALESCE(SUM(-t.on_hand_delta),0) FROM inventory_txn t WHERE t.merchant_id=o.merchant_id AND t.reference_type='SALES_ORDER' AND t.reference_id=o.id AND t.txn_type='DEDUCT') AS deducted_qty,
         (SELECT COUNT(*) FROM inventory_txn t LEFT JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id WHERE t.merchant_id=o.merchant_id AND t.reference_type='SALES_ORDER' AND t.reference_id=o.id AND t.txn_type='DEDUCT' AND (c.cost_delta IS NULL OR t.on_hand_delta>=0 OR c.cost_delta>0)) AS unknown_count,
         (SELECT SUM(-c.cost_delta) FROM inventory_txn t JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id WHERE t.merchant_id=o.merchant_id AND t.reference_type='SALES_ORDER' AND t.reference_id=o.id AND t.txn_type='DEDUCT') AS sale_cost,
-        (SELECT COUNT(*) FROM refund_restock r WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED') AS restored,
-        (SELECT SUM(c.cost_delta) FROM refund_restock r JOIN inventory_txn t ON t.merchant_id=r.merchant_id AND t.reference_type='REFUND_RESTOCK' AND t.reference_id=r.id AND t.txn_type='REFUND_RESTOCK' JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED') AS restored_cost,
-        (SELECT COALESCE(SUM(t.on_hand_delta),0) FROM refund_restock r JOIN inventory_txn t ON t.merchant_id=r.merchant_id AND t.reference_type='REFUND_RESTOCK' AND t.reference_id=r.id AND t.txn_type='REFUND_RESTOCK' WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED') AS restored_qty,
-        (SELECT COUNT(*) FROM refund_restock r JOIN inventory_txn t ON t.merchant_id=r.merchant_id AND t.reference_type='REFUND_RESTOCK' AND t.reference_id=r.id AND t.txn_type='REFUND_RESTOCK' LEFT JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED' AND (c.cost_delta IS NULL OR c.cost_delta<0)) AS restored_unknown
+        (SELECT COUNT(*) FROM inventory_txn t WHERE t.merchant_id=o.merchant_id AND t.txn_type='REFUND_RESTOCK'
+          AND ((t.reference_type='REFUND_RESTOCK' AND t.reference_id IN (SELECT r.id FROM refund_restock r WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED'))
+            OR (t.reference_type='AFTERSALE_CASE' AND t.reference_id IN (SELECT ac.id FROM aftersale_case ac WHERE ac.merchant_id=o.merchant_id AND ac.order_id=o.id)))) AS restored,
+        (SELECT SUM(c.cost_delta) FROM inventory_txn t JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id
+          WHERE t.merchant_id=o.merchant_id AND t.txn_type='REFUND_RESTOCK'
+          AND ((t.reference_type='REFUND_RESTOCK' AND t.reference_id IN (SELECT r.id FROM refund_restock r WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED'))
+            OR (t.reference_type='AFTERSALE_CASE' AND t.reference_id IN (SELECT ac.id FROM aftersale_case ac WHERE ac.merchant_id=o.merchant_id AND ac.order_id=o.id)))) AS restored_cost,
+        (SELECT COALESCE(SUM(t.on_hand_delta),0) FROM inventory_txn t
+          WHERE t.merchant_id=o.merchant_id AND t.txn_type='REFUND_RESTOCK'
+          AND ((t.reference_type='REFUND_RESTOCK' AND t.reference_id IN (SELECT r.id FROM refund_restock r WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED'))
+            OR (t.reference_type='AFTERSALE_CASE' AND t.reference_id IN (SELECT ac.id FROM aftersale_case ac WHERE ac.merchant_id=o.merchant_id AND ac.order_id=o.id)))) AS restored_qty,
+        (SELECT COUNT(*) FROM inventory_txn t LEFT JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id
+          WHERE t.merchant_id=o.merchant_id AND t.txn_type='REFUND_RESTOCK'
+          AND ((t.reference_type='REFUND_RESTOCK' AND t.reference_id IN (SELECT r.id FROM refund_restock r WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id AND r.status='APPROVED'))
+            OR (t.reference_type='AFTERSALE_CASE' AND t.reference_id IN (SELECT ac.id FROM aftersale_case ac WHERE ac.merchant_id=o.merchant_id AND ac.order_id=o.id)))
+          AND (c.cost_delta IS NULL OR c.cost_delta<0)) AS restored_unknown
         FROM sales_order o WHERE o.merchant_id=? AND o.paid_at>=? AND o.paid_at<? AND o.payment_status='PAID'
         """;
     public Page<OrderCost> orders(long m,LocalDate from,LocalDate to,int page,int size){
@@ -101,7 +113,11 @@ public class AdminCostService {
         String status=r.getString("order_status"),reason=null;long qty=r.getLong("item_qty");
         if(!Set.of("PAID","SHIPPED","REFUNDED","COMPLETED").contains(status)||r.getString("payment_review_reason")!=null||paid.compareTo(payable)!=0||refund.compareTo(paid)>0)reason="PAYMENT_REVIEW";
         else if(qty<=0||qty!=r.getLong("deducted_qty")||r.getLong("unknown_count")!=0||sale==null)reason="MISSING_COST";
-        else if(r.getLong("restored")>0&&(r.getLong("restored")!=1||r.getLong("restored_qty")!=qty||r.getLong("restored_unknown")!=0||restored==null||restored.compareTo(sale)!=0))reason="RESTORE_COST_UNKNOWN";
+        // V45-5 W13: partial returns restore part of the sale cost; the
+        // order stays in the report with netCost reduced by what came
+        // back. Only inconsistent restoration (more than deducted, more
+        // than the sale cost, or unknown restock cost) excludes it.
+        else if(r.getLong("restored")>0&&(r.getLong("restored_qty")<=0||r.getLong("restored_qty")>qty||r.getLong("restored_unknown")!=0||restored==null||restored.signum()<0||restored.compareTo(sale)>0))reason="RESTORE_COST_UNKNOWN";
         BigDecimal netCost=reason==null?sale.subtract(restored==null?BigDecimal.ZERO:restored):null;
         return new OrderCost(r.getLong("id"),r.getString("order_no"),status,r.getString("fulfillment_status"),r.getObject("paid_at",LocalDateTime.class),paid,refund,reason==null?sale:null,reason==null?(restored==null?BigDecimal.ZERO:restored):null,netCost,netCost==null?null:paid.subtract(refund).subtract(netCost),reason);
     }

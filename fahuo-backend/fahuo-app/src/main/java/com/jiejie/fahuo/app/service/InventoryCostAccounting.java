@@ -22,7 +22,17 @@ final class InventoryCostAccounting {
         if(before<0)throw new IllegalStateException("库存成本数量异常");
         BigDecimal old=before==0?ZERO:Objects.equals(b.costQty(),before)?b.value():null;
         BigDecimal movement=null;String basis="UNKNOWN";
-        if(delta<0){
+        if(delta<0&&"PURCHASE_RETURN".equals(type)){
+            // V45-5 W10: goods returned to the supplier leave at the
+            // purchase unit cost of that purchase line, not at the
+            // warehouse weighted average (which mixes other batches and
+            // drifts cost_value away from the purchase ledger).
+            BigDecimal cost=jdbc.query("""
+                SELECT i.unit_cost FROM purchase_movement p JOIN purchase_item i ON i.merchant_id=p.merchant_id AND i.order_id=p.order_id AND i.id=p.item_id
+                WHERE p.merchant_id=? AND p.id=? AND i.sku_id=? AND p.movement_type='RETURN' AND p.quantity=?
+                """,r->r.next()?r.getBigDecimal(1):null,m,referenceId,sku,-delta);
+            if(cost!=null){movement=cost.multiply(BigDecimal.valueOf(delta)).setScale(8);basis="PURCHASE_COST";}
+        }else if(delta<0){
             if(old!=null){
                 movement=delta==-before?old.negate():old.multiply(BigDecimal.valueOf(delta)).divide(BigDecimal.valueOf(before),8,RoundingMode.HALF_UP);
                 basis="WEIGHTED_AVERAGE";
@@ -39,31 +49,65 @@ final class InventoryCostAccounting {
                 WHERE t.merchant_id=? AND t.reference_type=? AND t.reference_id=? AND t.sku_id=? AND t.txn_type='TRANSFER_OUT' AND t.on_hand_delta=?
                 """,r->r.next()?r.getBigDecimal(1):null,m,reference,referenceId,sku,-delta);
             if(movement!=null)basis="TRANSFER_COST";
-        }else if("REFUND_RESTOCK".equals(type)&&"AFTERSALE_CASE".equals(reference)){
-            // V45-3 partial return: restore the original sale cost pro-rata
-            // by quantity, since the restocked part may be smaller than the
-            // warehouse deduction it came from.
-            movement=jdbc.query("""
-                SELECT c.cost_delta,-t.on_hand_delta FROM aftersale_case ac
-                JOIN inventory_txn t ON t.merchant_id=ac.merchant_id AND t.reference_id=ac.order_id
-                JOIN inventory_cost_flow c ON c.flow_id=t.id AND c.merchant_id=t.merchant_id
-                WHERE ac.merchant_id=? AND ac.id=? AND t.reference_type='SALES_ORDER'
-                  AND t.txn_type='DEDUCT' AND t.warehouse_id=? AND t.sku_id=?
-                """,r->{
-                    if(!r.next()||r.getBigDecimal(1)==null||r.getLong(2)<=0)return null;
-                    return r.getBigDecimal(1).negate().multiply(BigDecimal.valueOf(delta))
-                        .divide(BigDecimal.valueOf(r.getLong(2)),8,RoundingMode.HALF_UP);
-                },m,referenceId,warehouse,sku);
-            if(movement!=null)basis="ORIGINAL_SALE_COST";
         }else if("REFUND_RESTOCK".equals(type)){
-            movement=jdbc.query("""
-                SELECT -c.cost_delta FROM refund_restock r JOIN inventory_txn t ON t.merchant_id=r.merchant_id AND t.reference_id=r.order_id
-                JOIN inventory_cost_flow c ON c.flow_id=t.id AND c.merchant_id=t.merchant_id
-                WHERE r.merchant_id=? AND r.id=? AND t.reference_type='SALES_ORDER' AND t.txn_type='DEDUCT' AND t.warehouse_id=? AND t.sku_id=? AND t.on_hand_delta=?
-                """,r->r.next()?r.getBigDecimal(1):null,m,referenceId,warehouse,sku,-delta);
-            if(movement!=null)basis="ORIGINAL_SALE_COST";
+            // V45-3/V45-5 W13: restore the original sale cost of the
+            // warehouse deduction this stock came from, pro-rata by
+            // quantity for partial returns. Repeated partial restocks
+            // net against what earlier restocks of the same order already
+            // restored, and the final restock takes the exact remainder,
+            // so cumulative restored cost never exceeds (or falls short
+            // of) the original sale cost through rounding.
+            Long orderId="AFTERSALE_CASE".equals(reference)
+                ?jdbc.query("SELECT order_id FROM aftersale_case WHERE merchant_id=? AND id=?",
+                    r->r.next()?r.getLong(1):null,m,referenceId)
+                :jdbc.query("SELECT order_id FROM refund_restock WHERE merchant_id=? AND id=?",
+                    r->r.next()?r.getLong(1):null,m,referenceId);
+            if(orderId!=null){
+                Object[] deduct=jdbc.query("""
+                    SELECT c.cost_delta,-t.on_hand_delta FROM inventory_txn t
+                    JOIN inventory_cost_flow c ON c.flow_id=t.id AND c.merchant_id=t.merchant_id
+                    WHERE t.merchant_id=? AND t.reference_type='SALES_ORDER' AND t.reference_id=?
+                      AND t.txn_type='DEDUCT' AND t.warehouse_id=? AND t.sku_id=?
+                    """,r->{
+                        if(!r.next()||r.getBigDecimal(1)==null||r.getLong(2)<=0)return null;
+                        return new Object[]{r.getBigDecimal(1).negate(),r.getLong(2)};
+                    },m,orderId,warehouse,sku);
+                if(deduct!=null){
+                    BigDecimal original=(BigDecimal)deduct[0];long deducted=(Long)deduct[1];
+                    Object[] prior=jdbc.query("""
+                        SELECT COALESCE(SUM(t.on_hand_delta),0),SUM(c.cost_delta),COUNT(c.cost_delta),COUNT(*)
+                        FROM inventory_txn t
+                        LEFT JOIN inventory_cost_flow c ON c.flow_id=t.id AND c.merchant_id=t.merchant_id
+                        WHERE t.merchant_id=? AND t.txn_type='REFUND_RESTOCK' AND t.warehouse_id=? AND t.sku_id=?
+                          AND t.id<>?
+                          AND ((t.reference_type='AFTERSALE_CASE' AND t.reference_id IN
+                                (SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=?))
+                            OR (t.reference_type='REFUND_RESTOCK' AND t.reference_id IN
+                                (SELECT id FROM refund_restock WHERE merchant_id=? AND order_id=?)))
+                        """,r->r.next()?new Object[]{r.getLong(1),r.getBigDecimal(2),r.getLong(3),r.getLong(4)}:null,
+                        m,warehouse,sku,flow,m,orderId,m,orderId);
+                    long priorQty=prior==null?0:(Long)prior[0];
+                    if(prior!=null&&(Long)prior[3]>(Long)prior[2]){
+                        movement=null; // an earlier restock cost is unknown
+                    }else{
+                        BigDecimal priorCost=prior==null||prior[1]==null?ZERO:(BigDecimal)prior[1];
+                        movement=priorQty+delta>=deducted
+                            ?original.subtract(priorCost)
+                            :original.multiply(BigDecimal.valueOf(delta))
+                                .divide(BigDecimal.valueOf(deducted),8,RoundingMode.HALF_UP);
+                        if(movement.signum()<0)movement=null;
+                        else basis="ORIGINAL_SALE_COST";
+                    }
+                }
+            }
         }
         BigDecimal next=b.qty()==0?ZERO:old==null||movement==null?null:old.add(movement);
+        // A known movement larger than the known balance (e.g. purchase
+        // return at purchase cost after cheaper batches diluted the
+        // average) must not drive cost_value negative or fail the stock
+        // transaction: the remaining cost becomes unknown until a cost
+        // adjustment revalues it.
+        if(next!=null&&next.signum()<0)next=null;
         jdbc.update("""
             UPDATE inventory SET cost_qty=?,cost_value=?,cost_revision=cost_revision+1 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
             """,b.qty(),next,m,warehouse,sku);
