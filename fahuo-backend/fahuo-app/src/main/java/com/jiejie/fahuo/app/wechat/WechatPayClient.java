@@ -56,7 +56,7 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
     @Value("${fahuo.payment.wechat.new-payments-enabled:false}")
     private boolean newPaymentsEnabled;
     @Override
-    public boolean newPaymentsEnabled(){return enabled && newPaymentsEnabled;}
+    public boolean newPaymentsEnabled(){return enabled && newPaymentsEnabled && WechatPaymentPreflight.validMerchantPrivateKeyFile(privateKeyPath);}
     private volatile RefundService refundService;
     private volatile JsapiServiceExtension service;
     private volatile NotificationParser notificationParser;
