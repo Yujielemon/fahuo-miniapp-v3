@@ -40,6 +40,7 @@ on:
       - fix/v51-return-p1
       - fix/v45-3-return-closure
       - feat/v51-admin-dashboard-todo
+      - fix/v45-4-concurrency
   pull_request:
     branches:
       - main
@@ -175,6 +176,11 @@ jobs:
                   "TEST-com.jiejie.fahuo.app.integration.V453RefundConsistencyTest.xml",
                   7,
                   "V45-3 refund consistency MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V454ConcurrencyClosureTest.xml",
+                  10,
+                  "V45-4 concurrency closure MySQL integration suite",
           ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")

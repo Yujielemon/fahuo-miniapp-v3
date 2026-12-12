@@ -70,8 +70,32 @@ public class AdminWarehouseService {
                     SELECT COUNT(*) FROM purchase_order o WHERE o.merchant_id=? AND o.warehouse_id=?
                     AND (o.status IN ('PENDING','APPROVED') OR EXISTS(SELECT 1 FROM purchase_movement p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='PENDING'))
                     """,Long.class,m,id);
-                if(!stock.isEmpty()||!Objects.equals(active,0L)||!Objects.equals(pending,0L)||!Objects.equals(purchasing,0L))
-                    throw BusinessException.conflict("WAREHOUSE_IN_USE","存在库存、未结订单、采购单或待复核库存单，不能停用仓库");
+                // V45-4 W06: a COMPLETED/REFUNDED order is excluded from the
+                // active-order check above, but its pending refund-restock or
+                // aftersale return still has to land back in this warehouse;
+                // restock approval requires the warehouse enabled, so
+                // deactivating now would strand it until re-enabled.
+                Long pendingRestock=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM refund_restock r JOIN sales_order o
+                      ON o.merchant_id=r.merchant_id AND o.id=r.order_id
+                    WHERE r.merchant_id=? AND r.status='PENDING'
+                    AND (o.warehouse_id=? OR EXISTS(
+                        SELECT 1 FROM order_fulfillment f
+                        WHERE f.merchant_id=o.merchant_id AND f.order_id=o.id AND f.warehouse_id=?
+                    ))
+                    """,Long.class,m,id,id);
+                Long pendingAftersale=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM aftersale_case c JOIN sales_order o
+                      ON o.merchant_id=c.merchant_id AND o.id=c.order_id
+                    WHERE c.merchant_id=? AND c.status IN ('PENDING','ACCEPTED','RETURN_SENT','INSPECTED')
+                    AND (o.warehouse_id=? OR EXISTS(
+                        SELECT 1 FROM order_fulfillment f
+                        WHERE f.merchant_id=o.merchant_id AND f.order_id=o.id AND f.warehouse_id=?
+                    ))
+                    """,Long.class,m,id,id);
+                if(!stock.isEmpty()||!Objects.equals(active,0L)||!Objects.equals(pending,0L)||!Objects.equals(purchasing,0L)
+                        ||!Objects.equals(pendingRestock,0L)||!Objects.equals(pendingAftersale,0L))
+                    throw BusinessException.conflict("WAREHOUSE_IN_USE","存在库存、未结订单、采购单、待复核库存单或待回库售后，不能停用仓库");
             }
             if(c.isDefault())jdbc.update("UPDATE warehouse SET is_default=0 WHERE merchant_id=? AND is_default=1",m);
             long key;
@@ -301,7 +325,12 @@ public class AdminWarehouseService {
         }
         long next=Math.addExact(b.onHand(),delta);
         if(next<b.reserved()||next<0||next>MAX_QTY)throw BusinessException.conflict("INVENTORY_INSUFFICIENT","库存不足、存在订单预占或超过数量上限");
-        if(delta==0)return;
+        // V45-4 W08: a zero-delta stocktake approval must still leave a
+        // trace (updated_at + ADJUST flow row). Returning early here left
+        // the fence unchanged, so a second pending stocktake taken from
+        // the same snapshot could still approve afterwards and silently
+        // override the first conclusion.
+        if(delta==0&&!"ADJUST".equals(type))return;
         jdbc.update("UPDATE inventory SET on_hand_qty=?,updated_at=NOW(3) WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",next,m,warehouse,sku);
         jdbc.update("""
             INSERT INTO inventory_txn(merchant_id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark)

@@ -49,13 +49,13 @@ public class ConsumerPaymentService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactions;
     private final String merchantCode;
-    private final AdminAftersaleService aftersale;
-    private final AdminRefundService refunds;
     // P0-3: consecutive fulfillment-task repair failures per order
     // (merchantId:orderId), kept only to decide when the failure log line
     // escalates to an error-level "needs manual intervention" line. The log
     // itself is the record; there is deliberately no admin todo for this.
     private final ConcurrentHashMap<String, Integer> taskRepairFailures = new ConcurrentHashMap<>();
+    private final AdminAftersaleService aftersale;
+    private final AdminRefundService refunds;
 
     public ConsumerPaymentService(
             JdbcTemplate jdbc,
@@ -943,8 +943,22 @@ public class ConsumerPaymentService {
                 r.getBoolean(3), r.getInt(4)), args.toArray());
         if (candidates.isEmpty()) return "无可用仓库库存";
         List<Long> warehouseIds = candidates.stream().map(WarehouseStockLocks.Warehouse::id).toList();
-        if (WarehouseStockLocks.warehousesShared(jdbc, merchantId, warehouseIds).size() != warehouseIds.size())
+        // V45-4 W09: re-check warehouse status after taking the shared
+        // locks (a warehouse may have been disabled since discovery), and
+        // pre-lock every candidate inventory row in canonical
+        // (warehouse, SKU) order before planning. Planning reads below
+        // follow priority order; without the pre-lock that order can
+        // oppose checkout's id order and deadlock.
+        var lockedWarehouses = WarehouseStockLocks.warehousesShared(jdbc, merchantId, warehouseIds);
+        if (lockedWarehouses.size() != warehouseIds.size()
+                || lockedWarehouses.stream().anyMatch(w -> w.status() != 1))
             return "仓库不存在或已停用";
+        Set<WarehouseStockLocks.StockKey> candidateKeys = new HashSet<>();
+        for (long warehouseId : warehouseIds)
+            for (long skuId : skuIds)
+                candidateKeys.add(new WarehouseStockLocks.StockKey(warehouseId, skuId));
+        candidateKeys.addAll(staleByStock.keySet());
+        WarehouseStockLocks.stockRows(jdbc, merchantId, candidateKeys);
         // Available stock after logically releasing this order's own stale
         // reservations (their quantities are still inside reserved_qty).
         List<WarehouseAllocationPlanner.Stock> stocks = new ArrayList<>();
