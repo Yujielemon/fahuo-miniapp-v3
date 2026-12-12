@@ -109,7 +109,10 @@ public class ConsumerPaymentService {
                 if(!"UNPAID".equals(order.paymentStatus()))
                     throw new ResponseStatusException(HttpStatus.CONFLICT,"订单支付状态异常，请联系商家处理");
                 closeRemoteAttemptsOrThrow(order);
-                if(orders.closeUnpaidOrder(order.id())){
+                // Remote close/verify above stays outside any transaction;
+                // only the local close (order row lock + reservation release)
+                // runs in a business transaction.
+                if(Boolean.TRUE.equals(inTransaction(() -> orders.closeUnpaidOrder(order.id())))){
                     log.info("[{}] unpaid order cancelled by consumer",orderNo);
                     return new CancelView("CLOSED",null,"订单已取消，库存已释放");
                 }

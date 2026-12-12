@@ -70,9 +70,8 @@ public class AdminRefundService {
             boolean shippedOrder = order != null && ("SHIPPED".equals(order.status())
                     || "COMPLETED".equals(order.status())
                     || Set.of("SHIPPED","SIGNED","PARTIALLY_SHIPPED").contains(order.fulfillment()));
-            // V51 P1: a strict partial refund (amount < payment) may proceed on
-            // a shipped order (difference/compensation); whole-order money on
-            // a shipped MULTI order still goes through return-refund approval.
+            // Whole-order money on a shipped MULTI order goes through
+            // return-refund approval, never direct creation.
             if(order!=null&&"MULTI".equals(order.fulfillmentMode())&&amount.compareTo(p.amount())>=0) {
                 List<Long> shippedTasks=jdbc.query("""
                     SELECT id FROM order_fulfillment
@@ -142,9 +141,10 @@ public class AdminRefundService {
                     && "UNFULFILLED".equals(order.fulfillment());
             if(order!=null&&"PARTIALLY_SHIPPED".equals(order.fulfillment()))
                 throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已部分发货，未发部分退款须走售后部分退审批（会取消未发货包裹）");
-            boolean shippedPartial = shippedOrder && "PAID".equals(order.paymentStatus())
-                    && amount.compareTo(p.amount())<0;
-            if (order == null || !(normalPaid || reviewRefund || shippedPartial)
+            // Direct refund creation never bypasses aftersale approval:
+            // shipped orders (partial amounts included) refund only through
+            // the aftersale chain (return / per-SKU partial refund approval).
+            if (order == null || !(normalPaid || reviewRefund)
                     || !"SUCCESS".equals(p.status())
                     || !"CNY".equals(p.currency()) || p.transactionId()==null || p.transactionId().isBlank())
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","仅支持正常已支付且未发货订单；异常收款及售后需另行核实");
@@ -165,8 +165,8 @@ public class AdminRefundService {
                     INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason)
                     VALUES(?,?,?,?,?,?,?)
                     """,merchantId,p.id(),operatorId,key,no,amount,cleanReason);
-            log.info("[{}] refund created refundNo={} amount={} operator={} shippedPartial={}",
-                    order.orderNo(),no,amount,operatorId,shippedPartial);
+            log.info("[{}] refund created refundNo={} amount={} operator={}",
+                    order.orderNo(),no,amount,operatorId);
             opLog(merchantId,operatorId,"CREATE","["+order.orderNo()+"] 创建退款 "+no+" 金额"+amount+" "+cleanReason);
             return find(merchantId,no,true);
         });
