@@ -39,6 +39,22 @@ final class InventoryCostAccounting {
                 WHERE t.merchant_id=? AND t.reference_type=? AND t.reference_id=? AND t.sku_id=? AND t.txn_type='TRANSFER_OUT' AND t.on_hand_delta=?
                 """,r->r.next()?r.getBigDecimal(1):null,m,reference,referenceId,sku,-delta);
             if(movement!=null)basis="TRANSFER_COST";
+        }else if("REFUND_RESTOCK".equals(type)&&"AFTERSALE_CASE".equals(reference)){
+            // V45-3 partial return: restore the original sale cost pro-rata
+            // by quantity, since the restocked part may be smaller than the
+            // warehouse deduction it came from.
+            movement=jdbc.query("""
+                SELECT c.cost_delta,-t.on_hand_delta FROM aftersale_case ac
+                JOIN inventory_txn t ON t.merchant_id=ac.merchant_id AND t.reference_id=ac.order_id
+                JOIN inventory_cost_flow c ON c.flow_id=t.id AND c.merchant_id=t.merchant_id
+                WHERE ac.merchant_id=? AND ac.id=? AND t.reference_type='SALES_ORDER'
+                  AND t.txn_type='DEDUCT' AND t.warehouse_id=? AND t.sku_id=?
+                """,r->{
+                    if(!r.next()||r.getBigDecimal(1)==null||r.getLong(2)<=0)return null;
+                    return r.getBigDecimal(1).negate().multiply(BigDecimal.valueOf(delta))
+                        .divide(BigDecimal.valueOf(r.getLong(2)),8,RoundingMode.HALF_UP);
+                },m,referenceId,warehouse,sku);
+            if(movement!=null)basis="ORIGINAL_SALE_COST";
         }else if("REFUND_RESTOCK".equals(type)){
             movement=jdbc.query("""
                 SELECT -c.cost_delta FROM refund_restock r JOIN inventory_txn t ON t.merchant_id=r.merchant_id AND t.reference_id=r.order_id

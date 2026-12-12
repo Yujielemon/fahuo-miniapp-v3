@@ -14,6 +14,9 @@ public class AdminAftersaleService {
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AdminAftersaleService.class);
     private final JdbcTemplate jdbc;private final TransactionTemplate tx;
     private final com.jiejie.fahuo.system.service.OperationLogService logs;
+    // V45-3: sellable partial-return quantity restocks to the original
+    // warehouse through AdminWarehouseService (inventory_txn + cost flow).
+    private final AdminWarehouseService warehouse;
     // V51 return P0 defaults, pending user confirmation: signed orders may
     // apply for return within this many days after completion.
     @org.springframework.beans.factory.annotation.Value("${fahuo.aftersale.return-window-days:7}")
@@ -22,11 +25,13 @@ public class AdminAftersaleService {
     // not refunded by default; enable to refund it pro-rata by quantity.
     @org.springframework.beans.factory.annotation.Value("${fahuo.aftersale.partial-refund-shipping-fee:false}")
     private boolean partialRefundShippingFee=false;
-    public AdminAftersaleService(JdbcTemplate jdbc,PlatformTransactionManager manager){this(jdbc,manager,null);}
+    public AdminAftersaleService(JdbcTemplate jdbc,PlatformTransactionManager manager){this(jdbc,manager,null,null);}
+    public AdminAftersaleService(JdbcTemplate jdbc,PlatformTransactionManager manager,
+            com.jiejie.fahuo.system.service.OperationLogService logs){this(jdbc,manager,logs,null);}
     @org.springframework.beans.factory.annotation.Autowired
     public AdminAftersaleService(JdbcTemplate jdbc,PlatformTransactionManager manager,
-            com.jiejie.fahuo.system.service.OperationLogService logs){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;
+            com.jiejie.fahuo.system.service.OperationLogService logs,AdminWarehouseService warehouse){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;this.warehouse=warehouse;
     }
     // Staff actions land in sys_operation_log (operator FK needs a real staff
     // id); system actions (actor 0) land in aftersale_event + slf4j instead.
@@ -100,9 +105,23 @@ public class AdminAftersaleService {
         return tx.execute(s->{
             long m=p.merchantId();Order o=lockOrder(m,no);Case c=require(m,id,true);own(p,o,c);
             if("RETURN_SENT".equals(c.status())&&carrier.equals(c.returnCarrier())&&t.equals(c.returnTracking()))return consumer(c);
-            if(!"ACCEPTED".equals(c.status())||!Set.of("RETURN_REFUND","EXCHANGE").contains(c.type()))bad("AFTERSALE_STATE","请先取得商家退货确认");
+            // V45-3: a shipped/signed per-SKU partial refund returns goods
+            // too, after merchant review (review requires a return
+            // instruction when the order is already shipped; return
+            // shipping is paid by the consumer). A case accepted money-only
+            // while unshipped whose order then shipped has no instruction:
+            // still let the goods come back and gate money on inspection
+            // instead of deadlocking the case.
+            boolean returnable=Set.of("RETURN_REFUND","EXCHANGE").contains(c.type())
+                ||partialReturnFlow(m,o,c);
+            if(!"ACCEPTED".equals(c.status())||!returnable)bad("AFTERSALE_STATE","请先取得商家退货确认");
+            if(partialReturnFlow(m,o,c)&&c.returnInstruction()==null)
+                log.warn("[{}] partial return sent without return instruction caseId={} (accepted before shipment)",
+                        o.orderNo(),id);
             jdbc.update("UPDATE aftersale_case SET status='RETURN_SENT',return_carrier=?,return_tracking=? WHERE merchant_id=? AND id=?",carrier,t,m,id);
-            event(m,id,"CONSUMER",p.customerId(),"RETURN_SENT");return consumer(require(m,id,false));
+            event(m,id,"CONSUMER",p.customerId(),"RETURN_SENT");
+            log.info("[{}] aftersale return sent caseId={} type={} carrier={} tracking={}",o.orderNo(),id,c.type(),carrier,t);
+            return consumer(require(m,id,false));
         });
     }
     public Page list(long m,String status,int page,int size){
@@ -132,8 +151,9 @@ public class AdminAftersaleService {
             String instructions=null;
             if(approve){
                 validatePayment(m,o,c.type(),c.amount());
-                if(Set.of("RETURN_REFUND","EXCHANGE").contains(c.type())
-                    &&!Set.of("UNFULFILLED","PACKED").contains(o.fulfillment()))instructions=note(instruction,500);
+                if((Set.of("RETURN_REFUND","EXCHANGE").contains(c.type())
+                    &&!Set.of("UNFULFILLED","PACKED").contains(o.fulfillment()))
+                    ||partialReturnFlow(m,o,c))instructions=note(instruction,500);
             }
             jdbc.update("UPDATE aftersale_case SET status=?,reviewed_by=?,review_note=?,return_instruction=? WHERE merchant_id=? AND id=?",state,actor,n,instructions,m,id);
             event(m,id,actor==0?"SYSTEM":"STAFF",actor,approve?"ACCEPT":"REJECT");
@@ -157,6 +177,171 @@ public class AdminAftersaleService {
             return require(m,id,false);
         });
     }
+    public record ItemInspection(long orderItemId,int receivedQuantity,int sellableQuantity,int quarantineQuantity){}
+    private record AftersaleLine(long id,long orderItemId,long skuId,int quantity,BigDecimal amount,
+            Integer received,Integer sellable,Integer quarantine,BigDecimal unitPrice){}
+    private List<AftersaleLine> caseItems(long m,long caseId){
+        return jdbc.query("""
+            SELECT ai.id,ai.order_item_id,ai.sku_id,ai.quantity,ai.amount,
+                   ai.received_quantity,ai.sellable_quantity,ai.quarantine_quantity,i.unit_price
+            FROM aftersale_item ai
+            JOIN sales_order_item i ON i.merchant_id=ai.merchant_id AND i.id=ai.order_item_id
+            WHERE ai.merchant_id=? AND ai.case_id=? ORDER BY ai.id FOR UPDATE OF ai
+            """,(r,n)->new AftersaleLine(r.getLong(1),r.getLong(2),r.getLong(3),r.getInt(4),
+                r.getBigDecimal(5),r.getObject(6,Integer.class),r.getObject(7,Integer.class),
+                r.getObject(8,Integer.class),r.getBigDecimal(9)),m,caseId);
+    }
+    // V45-3: a per-SKU PARTIAL_REFUND (aftersale_item rows) on a shipped or
+    // signed order is a physical partial return: merchant review with a
+    // return instruction, consumer ships back at their own cost, per-line
+    // inspection, then finance approval refunds the received quantity and
+    // restocks the sellable part. Unshipped partial refunds keep the
+    // money-only path; the unshipped-part partial (no item rows) is separate.
+    private boolean partialReturnFlow(long m,Order o,Case c){
+        return "PARTIAL_REFUND".equals(c.type())
+            &&Set.of("SHIPPED","SIGNED").contains(o.fulfillment())&&hasItems(m,c.id());
+    }
+    /**
+     * V45-3 per-line inspection of a partial return. Every claimed line must
+     * be inspected (received may be 0); sellable + quarantine may not exceed
+     * received, and received may not exceed the claimed quantity, so repeat
+     * returns of the same line stay capped by claimedQty at submit time and
+     * by the claimed quantity here. The case amount is recomputed from the
+     * received quantity at the paid allocation (discount pro-rata, original
+     * shipping fee kept); a total of 0 approves without a refund row.
+     * Replaying the identical inspection returns the case unchanged.
+     */
+    public Case inspectItems(long m,long id,long actor,List<ItemInspection> items,String note){
+        String n=note(note,255);
+        if(items==null||items.isEmpty()||items.size()>100)bad("AFTERSALE_INSPECTION","请逐行填写验收数量");
+        Map<Long,ItemInspection> wanted=new LinkedHashMap<>();
+        for(ItemInspection item:items){
+            if(item==null||item.receivedQuantity()<0||item.sellableQuantity()<0||item.quarantineQuantity()<0
+                ||item.sellableQuantity()+item.quarantineQuantity()>item.receivedQuantity()
+                ||wanted.putIfAbsent(item.orderItemId(),item)!=null)
+                bad("AFTERSALE_INSPECTION","验收数量无效：可售加隔离不得超过实收数量");
+        }
+        return tx.execute(s->{
+            Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
+            var lines=caseItems(m,id);
+            if(Set.of("INSPECTED","APPROVED").contains(c.status())
+                &&Objects.equals(c.inspectedBy(),actor)&&n.equals(c.inspectionNote())
+                &&lines.size()==wanted.size()
+                &&lines.stream().allMatch(l->{ItemInspection in=wanted.get(l.orderItemId());
+                    return in!=null&&Objects.equals(l.received(),in.receivedQuantity())
+                        &&Objects.equals(l.sellable(),in.sellableQuantity())
+                        &&Objects.equals(l.quarantine(),in.quarantineQuantity());}))
+                return c;
+            if(!"RETURN_SENT".equals(c.status())||!partialReturnFlow(m,o,c))
+                bad("AFTERSALE_STATE","部分退货尚未登记寄回，不能验收");
+            if(lines.size()!=wanted.size()
+                ||lines.stream().anyMatch(l->!wanted.containsKey(l.orderItemId())))
+                bad("AFTERSALE_INSPECTION","须逐行验收全部退货明细");
+            BigDecimal total=BigDecimal.ZERO;
+            for(AftersaleLine line:lines){
+                ItemInspection in=wanted.get(line.orderItemId());
+                if(in.receivedQuantity()>line.quantity()){
+                    log.warn("[{}] partial return received exceeds claimed caseId={} orderItem={} received={} claimed={}",
+                            o.orderNo(),id,line.orderItemId(),in.receivedQuantity(),line.quantity());
+                    bad("AFTERSALE_INSPECTION","实收数量超过申请退货数量");
+                }
+                BigDecimal amount=in.receivedQuantity()==0?BigDecimal.ZERO.setScale(2)
+                    :allocated(o,line.unitPrice().multiply(BigDecimal.valueOf(in.receivedQuantity())));
+                total=total.add(amount);
+                jdbc.update("""
+                    UPDATE aftersale_item SET received_quantity=?,sellable_quantity=?,quarantine_quantity=?,amount=?
+                    WHERE merchant_id=? AND id=?
+                    """,in.receivedQuantity(),in.sellableQuantity(),in.quarantineQuantity(),amount,m,line.id());
+                log.info("[{}] partial return line inspected caseId={} orderItem={} claimed={} received={} sellable={} quarantine={} amount={}",
+                        o.orderNo(),id,line.orderItemId(),line.quantity(),in.receivedQuantity(),
+                        in.sellableQuantity(),in.quarantineQuantity(),amount);
+                if(in.quarantineQuantity()>0)
+                    log.warn("[{}] partial return quarantine caseId={} orderItem={} qty={} not restocked, manual disposition required",
+                            o.orderNo(),id,line.orderItemId(),in.quarantineQuantity());
+            }
+            validatePayment(m,o,c.type(),total);
+            // Per-line disposition lives on aftersale_item; the case-level
+            // disposition column stays NULL for partial returns.
+            jdbc.update("UPDATE aftersale_case SET status='INSPECTED',amount=?,inspected_by=?,inspection_note=? WHERE merchant_id=? AND id=?",
+                    total,actor,n,m,id);
+            event(m,id,"STAFF",actor,"INSPECT_ITEMS");
+            opLog(m,actor,"INSPECT_ITEMS",id,"["+o.orderNo()+"] 部分退货逐行验收 金额"+total+" "+n);
+            log.info("[{}] partial return inspected caseId={} amount={} actor={}",o.orderNo(),id,total,actor);
+            return require(m,id,false);
+        });
+    }
+    // V45-3 restock on finance approval: sellable quantity goes back to the
+    // original warehouse(s) from the DEDUCTED reservations of this order,
+    // filled in warehouse order with capacity net of earlier partial-return
+    // restocks of the same order/SKU, so repeat returns can never restock
+    // more than was deducted. Quarantine never enters sellable stock; it is
+    // logged and evented for manual disposition. Idempotency: an APPROVED
+    // replay short-circuits in approve(), the inventory_txn reference
+    // AFTERSALE_CASE/<caseId> is unique per warehouse/SKU, and this guard
+    // skips a case that already restocked.
+    private void restockSellable(long m,Order o,Case c,long actor){
+        Map<Long,Long> sellableBySku=new LinkedHashMap<>();long quarantine=0;
+        for(AftersaleLine line:caseItems(m,c.id())){
+            if(line.sellable()!=null&&line.sellable()>0)
+                sellableBySku.merge(line.skuId(),(long)line.sellable(),Long::sum);
+            if(line.quarantine()!=null)quarantine+=line.quarantine();
+        }
+        if(quarantine>0){
+            log.warn("[{}] partial return quarantine held caseId={} qty={} not in sellable stock, manual disposition required",
+                    o.orderNo(),c.id(),quarantine);
+            event(m,c.id(),"STAFF",actor,"QUARANTINE_HOLD");
+        }
+        if(sellableBySku.isEmpty()){
+            log.info("[{}] partial return nothing sellable to restock caseId={}",o.orderNo(),c.id());
+            return;
+        }
+        if(warehouse==null)throw new IllegalStateException("部分退货回库需要仓库服务");
+        long already=Objects.requireNonNull(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM inventory_txn
+            WHERE merchant_id=? AND reference_type='AFTERSALE_CASE' AND reference_id=?
+            """,Long.class,m,c.id()));
+        if(already>0){
+            log.warn("[{}] partial return restock already recorded caseId={} txnRows={}, skipping duplicate restock",
+                    o.orderNo(),c.id(),already);
+            return;
+        }
+        for(var entry:sellableBySku.entrySet()){
+            long sku=entry.getKey();long remaining=entry.getValue();
+            Map<Long,Long> deducted=new TreeMap<>();
+            for(Object[] row:jdbc.query("""
+                    SELECT warehouse_id,quantity FROM sales_order_item_reservation
+                    WHERE merchant_id=? AND order_id=? AND sku_id=? AND status='DEDUCTED'
+                    ORDER BY warehouse_id,id FOR UPDATE
+                    """,(r,n)->new Object[]{r.getLong(1),r.getLong(2)},m,o.id(),sku))
+                deducted.merge((Long)row[0],(Long)row[1],Long::sum);
+            Map<Long,Long> restocked=new HashMap<>();
+            for(Object[] row:jdbc.query("""
+                    SELECT t.warehouse_id,COALESCE(SUM(t.on_hand_delta),0) FROM inventory_txn t
+                    JOIN aftersale_case ac ON ac.merchant_id=t.merchant_id AND ac.id=t.reference_id
+                    WHERE t.merchant_id=? AND t.reference_type='AFTERSALE_CASE'
+                      AND t.sku_id=? AND ac.order_id=?
+                    GROUP BY t.warehouse_id
+                    """,(r,n)->new Object[]{r.getLong(1),r.getLong(2)},m,sku,o.id()))
+                restocked.put((Long)row[0],(Long)row[1]);
+            for(var alloc:deducted.entrySet()){
+                if(remaining<=0)break;
+                long capacity=alloc.getValue()-restocked.getOrDefault(alloc.getKey(),0L);
+                if(capacity<=0)continue;
+                long qty=Math.min(capacity,remaining);
+                warehouse.applyAftersaleRestock(m,alloc.getKey(),sku,qty,c.id());
+                remaining-=qty;
+                log.info("[{}] partial return restocked caseId={} warehouse={} sku={} qty={}",
+                        o.orderNo(),c.id(),alloc.getKey(),sku,qty);
+                opLog(m,actor,"RESTOCK",c.id(),"["+o.orderNo()+"] 部分退货可售回原仓 仓"+alloc.getKey()+" SKU"+sku+" 数量"+qty);
+            }
+            if(remaining>0){
+                log.warn("[{}] partial return restock exceeds original deduction caseId={} sku={} remaining={} deducted={} restocked={}",
+                        o.orderNo(),c.id(),sku,remaining,deducted,restocked);
+                bad("AFTERSALE_RESTOCK","可售回库数量超过原仓扣减数量，须人工核实库存");
+            }
+        }
+        event(m,c.id(),"STAFF",actor,"RESTOCK");
+    }
     public Case approve(long m,long id,long actor,String note){
         String n=note(note,255);
         return tx.execute(s->{
@@ -165,13 +350,17 @@ public class AdminAftersaleService {
             // System auto-approval (consumer cancel, actor 0) bypasses the
             // independence rule by design; staff approval never does.
             if(actor!=0&&(Objects.equals(c.reviewedBy(),actor)||Objects.equals(c.inspectedBy(),actor)))bad("AFTERSALE_SELF_REVIEW","资金审批人与商家审核及验收人必须独立");
-            boolean needsInspection="RETURN_REFUND".equals(c.type())
+            // V45-3: shipped/signed per-SKU partial refunds must be inspected
+            // per line before money moves; unshipped ones stay money-only.
+            boolean partialReturn=partialReturnFlow(m,o,c);
+            boolean needsInspection="RETURN_REFUND".equals(c.type())||partialReturn
                 ||("EXCHANGE".equals(c.type())&&!Set.of("UNFULFILLED","PACKED").contains(o.fulfillment()));
             if(needsInspection?!"INSPECTED".equals(c.status()):!"ACCEPTED".equals(c.status()))bad("AFTERSALE_STATE","尚未完成售后审核或退货验收");
             Payment payment=validatePayment(m,o,c.type(),c.amount());
-            // Per-SKU partial refunds carry aftersale_item rows and refund money
-            // only; the unshipped-part partial (no item rows) cancels packages.
+            // Per-SKU partial refunds carry aftersale_item rows; the
+            // unshipped-part partial (no item rows) cancels packages.
             if("PARTIAL_REFUND".equals(c.type())&&!hasItems(m,id))preparePartialRefund(m,o,c,actor);
+            if(partialReturn)restockSellable(m,o,c,actor);
             if("REFUND_ONLY".equals(c.type())){
                 var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,k)->new Task(r.getLong(1),r.getString(2)),m,o.id());
                 for(Task t:tasks){
@@ -306,7 +495,11 @@ String refund=null;
                 jdbc.update("INSERT INTO aftersale_item(merchant_id,case_id,order_item_id,sku_id,quantity,amount) VALUES(?,?,?,?,?,?)",
                     m,id,row[0],row[1],row[2],row[3]);
             event(m,id,"CONSUMER",p.customerId(),"SUBMIT_PARTIAL");
-            log.info("[{}] partial refund submitted caseId={} amount={} lines={}",o.orderNo(),id,total,rows.size());
+            // Shipped/signed: physical partial return (review instruction ->
+            // consumer ships back -> per-line inspection -> refund/restock).
+            // Unshipped: money-only. Original shipping fee is never refunded.
+            log.info("[{}] partial refund submitted caseId={} amount={} lines={} returnFlow={}",
+                    o.orderNo(),id,total,rows.size(),Set.of("SHIPPED","SIGNED").contains(o.fulfillment()));
             return consumer(require(m,id,false));
         });
     }

@@ -22,25 +22,33 @@ public class ConsumerLogisticsService {
     private final TransactionTemplate tx;
     private final Kuaidi100ValueAddedService valueAdded;
     private final AdminAftersaleService aftersale;
+    private final PackageWaybillService packageWaybills;
     private final ObjectMapper json = new ObjectMapper();
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(ConsumerLogisticsService.class);
 
     public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager) {
-        this(jdbc, manager, null, null);
+        this(jdbc, manager, null, null, null);
     }
 
     public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager,
             Kuaidi100ValueAddedService valueAdded) {
-        this(jdbc, manager, valueAdded, null);
+        this(jdbc, manager, valueAdded, null, null);
+    }
+
+    public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager,
+            Kuaidi100ValueAddedService valueAdded, AdminAftersaleService aftersale) {
+        this(jdbc, manager, valueAdded, aftersale, null);
     }
 
     @Autowired
     public ConsumerLogisticsService(JdbcTemplate jdbc, PlatformTransactionManager manager,
-            Kuaidi100ValueAddedService valueAdded, AdminAftersaleService aftersale) {
+            Kuaidi100ValueAddedService valueAdded, AdminAftersaleService aftersale,
+            PackageWaybillService packageWaybills) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
         this.valueAdded = valueAdded;
         this.aftersale = aftersale;
+        this.packageWaybills = packageWaybills;
     }
 
     public SyncResult refresh(ConsumerPrincipal principal, String orderNo,
@@ -204,6 +212,97 @@ public class ConsumerLogisticsService {
         }
     }
 
+    /**
+     * V45-3 W02: consumer refresh for one MULTI package. Ownership is checked
+     * against merchant + customer + order_no + package before delegating to
+     * PackageWaybillService.syncTrack, which owns the 60-second rate limit,
+     * track persistence and signed aggregation. A package that is not the
+     * caller's (or not shipped yet) is a plain 404, never a leak.
+     */
+    public SyncResult refreshPackage(ConsumerPrincipal principal, String orderNo, long packageId,
+                                     String merchantCode) {
+        if (principal == null || principal.customerId() < 1 || principal.merchantId() < 1) {
+            throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录");
+        }
+        if (orderNo == null || !orderNo.matches("[A-Za-z0-9._:-]{1,32}") || packageId < 1) {
+            throw BusinessException.badRequest("LOGISTICS_ORDER_INVALID", "订单编号无效");
+        }
+        if (packageWaybills == null) {
+            throw BusinessException.conflict("LOGISTICS_SYNC_DISABLED", "商家暂未启用物流自动查询");
+        }
+        PackageRow row = jdbc.query("""
+                SELECT o.id,p.fulfillment_id,w.id,w.carrier_code,w.tracking_no
+                FROM sales_order o
+                JOIN sys_merchant m ON m.id=o.merchant_id
+                JOIN customer c ON c.merchant_id=o.merchant_id AND c.id=o.customer_id
+                JOIN logistics_package p ON p.merchant_id=o.merchant_id
+                    AND p.order_id=o.id AND p.id=?
+                LEFT JOIN logistics_package_waybill w ON w.merchant_id=p.merchant_id
+                    AND w.fulfillment_id=p.fulfillment_id AND w.package_id=p.id AND w.status='ACTIVE'
+                WHERE o.merchant_id=? AND o.customer_id=? AND o.order_no=?
+                  AND p.status IN ('SHIPPED','SIGNED')
+                  AND c.status=1 AND m.status=1 AND m.merchant_code=?
+                """, rs -> rs.next() ? new PackageRow(
+                    rs.getLong(1), rs.getLong(2), rs.getObject(3, Long.class),
+                    rs.getString(4), rs.getString(5)) : null,
+                packageId, principal.merchantId(), principal.customerId(), orderNo, merchantCode);
+        if (row == null || row.waybillId() == null
+                || row.trackingNo() == null || row.trackingNo().isBlank()) {
+            throw BusinessException.notFound("LOGISTICS_NOT_FOUND", "该包裹暂无已发货物流信息");
+        }
+
+        PackageWaybillService.WaybillView view = packageWaybills.syncTrack(
+                principal.merchantId(), principal.customerId(),
+                row.fulfillmentId(), packageId, row.waybillId(), "CONSUMER");
+        boolean success = "SUCCESS".equals(view.syncStatus());
+        List<WechatLogisticsGateway.Track> tracks = success ? readTracks(view.trackJson()) : List.of();
+
+        // Refusal linkage mirrors the SINGLE consumer path: a 拒收/拒签 track
+        // auto-creates the return-refund case (idempotent via the active case).
+        if (aftersale != null && success && AdminLogisticsService.isRefusal(tracks)) {
+            try {
+                Long caseId = aftersale.createSystemReturnCase(principal.merchantId(),
+                        row.orderId(), "REFUSAL", row.carrierCode(), row.trackingNo(),
+                        "消费者拒收，退回验收后退款（扣寄出运费）");
+                log.info("[{}/pkg-{}] refusal linked aftersale caseId={}", orderNo, packageId, caseId);
+            } catch (RuntimeException ex) {
+                log.error("[{}/pkg-{}] refusal aftersale linkage failed", orderNo, packageId, ex);
+            }
+        }
+
+        // Best-effort ETA + map nodes, same contract as the SINGLE refresh:
+        // a provider/cache failure never fails the refresh itself.
+        Kuaidi100ValueAddedService.EtaView eta = null;
+        List<Kuaidi100ValueAddedClient.MapNode> mapNodes = null;
+        if (valueAdded != null && success) {
+            try {
+                eta = valueAdded.estimateArrivalForPackage(principal.merchantId(), row.waybillId());
+            } catch (Exception ignored) {
+                // ETA is a display hint only; the refreshed tracks stand.
+            }
+            try {
+                mapNodes = valueAdded.mapTrackForPackage(principal.merchantId(), row.waybillId()).nodes();
+            } catch (Exception ignored) {
+                // Map nodes are a display hint only.
+            }
+        }
+        return new SyncResult(view.syncStatus(), success ? tracks.size() : 0, eta, mapNodes, packageId);
+    }
+
+    private List<WechatLogisticsGateway.Track> readTracks(String trackJson) {
+        if (trackJson == null || trackJson.isBlank()) return List.of();
+        try {
+            return json.readValue(trackJson,
+                    new com.fasterxml.jackson.core.type.TypeReference<List<WechatLogisticsGateway.Track>>() {});
+        } catch (Exception ex) {
+            log.warn("package track json unreadable: {}", ex.getMessage());
+            return List.of();
+        }
+    }
+
+    private record PackageRow(long orderId, long fulfillmentId, Long waybillId,
+                              String carrierCode, String trackingNo) {}
+
     private record ShippedRow(long taskId, String carrierCode, String trackingNo, long shippedBy,
                               String recipientPhone, String openid,
                               Long waybillId, String provider, String providerOrderNo) {}
@@ -213,9 +312,16 @@ public class ConsumerLogisticsService {
 
     public record SyncResult(String syncStatus, int trackCount,
                              Kuaidi100ValueAddedService.EtaView eta,
-                             List<Kuaidi100ValueAddedClient.MapNode> mapNodes) {
+                             List<Kuaidi100ValueAddedClient.MapNode> mapNodes,
+                             Long packageId) {
         public SyncResult(String syncStatus, int trackCount) {
-            this(syncStatus, trackCount, null, null);
+            this(syncStatus, trackCount, null, null, null);
+        }
+
+        public SyncResult(String syncStatus, int trackCount,
+                          Kuaidi100ValueAddedService.EtaView eta,
+                          List<Kuaidi100ValueAddedClient.MapNode> mapNodes) {
+            this(syncStatus, trackCount, eta, mapNodes, null);
         }
     }
 }

@@ -18,6 +18,21 @@
     <view wx:if="{{item.trackingNo}}" class="tracking-row"><text>{{item.carrierName}}</text><text class="tracking">{{item.trackingNo}}</text></view>
     <view wx:if="{{item.shippedText}}" class="meta">商家确认发货：{{item.shippedText}}</view>
     <view wx:if="{{item.trackText}}" class="meta">轨迹更新时间：{{item.trackText}}</view>
+    <view wx:if="{{item.trackingNo}}" class="sync-state">{{item.syncText}}</view>
+    <view wx:if="{{item.eta}}" class="meta">预计 {{item.eta.arrivalTime}} 送达（约 {{item.eta.deliveryExpendTimeDays}} 天，{{item.eta.mode==='IN_TRANSIT'?'在途预估':'全程预估'}}）</view>
+    <block wx:if="{{item.mapNodes && item.mapNodes.length}}">
+     <view class="meta">地图轨迹节点</view>
+     <view wx:for="{{item.mapNodes}}" wx:for-item="node" wx:key="key" class="track-row">
+      <view class="track-rail"><view class="dot"></view><view wx:if="{{index!==item.mapNodes.length-1}}" class="line"></view></view>
+      <view class="track-body">
+       <view class="track-desc">{{node.description}}</view>
+       <view wx:if="{{node.location}}" class="track-time">{{node.location}}</view>
+       <view class="track-time">{{node.displayTime}}</view>
+      </view>
+     </view>
+    </block>
+    <button wx:if="{{item.refreshSupported}}" class="package-refresh" loading="{{item.refreshing}}" disabled="{{item.refreshing||item.cooldown>0}}" bindtap="refreshPackage" data-package-id="{{item.packageId}}">{{item.cooldown>0?'请 '+item.cooldown+' 秒后再查询':'刷新该包裹轨迹'}}</button>
+    <view wx:if="{{item.refreshError}}" class="error-text">{{item.refreshError}}</view>
     <view wx:for="{{item.tracks}}" wx:for-item="track" wx:key="key" class="track-row">
      <view class="track-rail"><view class="dot {{index===0?'latest':''}}"></view><view wx:if="{{index!==item.tracks.length-1}}" class="line"></view></view>
      <view class="track-body">

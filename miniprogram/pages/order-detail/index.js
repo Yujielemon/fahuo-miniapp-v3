@@ -227,7 +227,8 @@ Page({
   },
 
   goLogistics() {
-    if(this.data.order?.shipment)wx.navigateTo({url:'/pages/logistics/index?orderNo='+encodeURIComponent(this.orderNo)})
+    const order=this.data.order
+    if(order?.shipment||(Array.isArray(order?.packageShipments)&&order.packageShipments.length))wx.navigateTo({url:'/pages/logistics/index?orderNo='+encodeURIComponent(this.orderNo)})
   },
   goAftersale() {
     if(this.data.order?.paymentStatus==='PAID')wx.navigateTo({url:'/pages/aftersale/index?orderNo='+encodeURIComponent(this.orderNo)})

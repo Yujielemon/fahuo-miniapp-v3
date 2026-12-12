@@ -274,6 +274,15 @@ public class AdminWarehouseService {
         lockWarehouse(m,warehouse,true);requireSku(m,sku);
         change(m,warehouse,sku,qty,"REFUND_RESTOCK","REFUND_RESTOCK",restock,"全额退款未发货商品经实物复核恢复库存");
     }
+    // V45-3 partial-return restock: same stock/cost path as refund restock,
+    // but the inventory_txn reference is the aftersale case so repeat
+    // approvals and later partial returns can net against it.
+    void applyAftersaleRestock(long m,long warehouse,long sku,long qty,long caseId){
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()||qty<=0)
+            throw new IllegalStateException("部分退货回库必须在资金审批事务内执行");
+        lockWarehouse(m,warehouse,true);requireSku(m,sku);
+        change(m,warehouse,sku,qty,"REFUND_RESTOCK","AFTERSALE_CASE",caseId,"部分退货验收可售商品回原仓");
+    }
     private void change(long m,long warehouse,long sku,long delta,String type,String reference,long operation,String remark){
         // Positive movements may be the first stock row for this warehouse/SKU.
         // Upsert first so concurrent first-inbound transactions serialize on the unique

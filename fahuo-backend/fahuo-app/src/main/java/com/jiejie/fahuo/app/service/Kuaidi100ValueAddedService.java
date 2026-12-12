@@ -243,7 +243,22 @@ public class Kuaidi100ValueAddedService {
     public EtaView estimateArrival(long merchantId, long waybillId) {
         requireClient();
         WaybillRoute waybill = waybillRoute(merchantId, waybillId);
-        Route route = routeForOrder(merchantId, waybill.orderNo());
+        return estimateArrival(waybill, routeForOrder(merchantId, waybill.orderNo()));
+    }
+
+    /**
+     * V45-3 W02: MULTI counterpart of {@link #estimateArrival}. The sender is
+     * the fulfillment warehouse that actually shipped this package, not the
+     * order's primary warehouse.
+     */
+    public EtaView estimateArrivalForPackage(long merchantId, long packageWaybillId) {
+        requireClient();
+        WaybillRoute waybill = packageWaybillRoute(merchantId, packageWaybillId);
+        return estimateArrival(waybill,
+                routeForOrder(merchantId, waybill.orderNo(), waybill.warehouseId()));
+    }
+
+    private EtaView estimateArrival(WaybillRoute waybill, Route route) {
         Map<String, Object> param = new LinkedHashMap<>();
         param.put("kuaidicom", waybill.carrierCode());
         param.put("from", route.senderAddress());
@@ -282,26 +297,53 @@ public class Kuaidi100ValueAddedService {
         if (!"SHIPPED".equals(waybill.taskStatus())) {
             throw BusinessException.conflict("KUAIDI100_MAP_TRACK_SCOPE", "仅已发货运单支持查看地图轨迹");
         }
+        return mapTrack(merchantId, waybill, routeForOrder(merchantId, waybill.orderNo()),
+                "kuaidi100_map_track_query", "waybill_id");
+    }
+
+    /**
+     * V45-3 W02: MULTI counterpart of {@link #mapTrack}. The 30-minute cache
+     * lives in kuaidi100_package_map_track_query (FK to
+     * logistics_package_waybill, waybill column package_waybill_id) and the
+     * sender is the fulfillment warehouse. A SIGNED package keeps its map
+     * nodes instead of dead-ending the consumer refresh.
+     */
+    public MapTrackView mapTrackForPackage(long merchantId, long packageWaybillId) {
+        requireClient();
+        WaybillRoute waybill = packageWaybillRoute(merchantId, packageWaybillId);
+        if (!"SHIPPED".equals(waybill.taskStatus()) && !"SIGNED".equals(waybill.taskStatus())) {
+            throw BusinessException.conflict("KUAIDI100_MAP_TRACK_SCOPE", "仅已发货或已签收包裹支持查看地图轨迹");
+        }
+        return mapTrack(merchantId, waybill,
+                routeForOrder(merchantId, waybill.orderNo(), waybill.warehouseId()),
+                "kuaidi100_package_map_track_query", "package_waybill_id");
+    }
+
+    // Table/column names are internal constants chosen by the two callers
+    // above, never caller input.
+    private MapTrackView mapTrack(long merchantId, WaybillRoute waybill, Route route,
+                                  String cacheTable, String waybillColumn) {
         MapTrackView cached = jdbc.query("""
                 SELECT trail_url,CAST(nodes_json AS CHAR),queried_at
-                FROM kuaidi100_map_track_query WHERE merchant_id=? AND waybill_id=?
-                """, r -> r.next() ? new MapTrackView(r.getString(1), readNodes(r.getString(2)),
-                true, r.getObject(3, LocalDateTime.class)) : null, merchantId, waybillId);
+                FROM %s WHERE merchant_id=? AND %s=?
+                """.formatted(cacheTable, waybillColumn),
+                r -> r.next() ? new MapTrackView(r.getString(1), readNodes(r.getString(2)),
+                true, r.getObject(3, LocalDateTime.class)) : null, merchantId, waybill.id());
         if (cached != null && cached.queriedAt() != null
                 && cached.queriedAt().isAfter(LocalDateTime.now().minusMinutes(MAP_TRACK_THROTTLE_MINUTES))) {
             return cached;
         }
-        Route route = routeForOrder(merchantId, waybill.orderNo());
         String from = route.senderProvince() + route.senderCity() + route.senderDistrict();
         String to = route.recipientProvince() + route.recipientCity() + route.recipientDistrict();
         Kuaidi100ValueAddedClient.MapTrackResult result = client.mapTrack(
                 waybill.carrierCode(), waybill.trackingNo(), route.recipientPhone(), from, to);
         String nodesJson = writeJson(result.nodes());
         jdbc.update("""
-                INSERT INTO kuaidi100_map_track_query(merchant_id,waybill_id,trail_url,nodes_json,queried_at)
+                INSERT INTO %s(merchant_id,%s,trail_url,nodes_json,queried_at)
                 VALUES(?,?,?,?,NOW(3))
                 ON DUPLICATE KEY UPDATE trail_url=VALUES(trail_url),nodes_json=VALUES(nodes_json),queried_at=NOW(3)
-                """, merchantId, waybillId, result.trailUrl(), nodesJson);
+                """.formatted(cacheTable, waybillColumn),
+                merchantId, waybill.id(), result.trailUrl(), nodesJson);
         return new MapTrackView(result.trailUrl(), result.nodes(), false, LocalDateTime.now());
     }
 
@@ -404,7 +446,40 @@ public class Kuaidi100ValueAddedService {
         return row;
     }
 
+    /**
+     * Package counterpart of {@link #waybillRoute}: taskStatus carries the
+     * package status and warehouseId the fulfillment warehouse that shipped
+     * the package, so ETA/map senders match the actual shipping warehouse.
+     */
+    private WaybillRoute packageWaybillRoute(long merchantId, long packageWaybillId) {
+        WaybillRoute row = jdbc.query("""
+                SELECT w.id,w.carrier_code,w.tracking_no,w.provider_order_no,w.account_id,
+                       w.status,CAST(w.track_json AS CHAR),p.status,f.warehouse_id,o.order_no,
+                       JSON_UNQUOTE(JSON_EXTRACT(l.request_snapshot,'$.expType'))
+                FROM logistics_package_waybill w
+                JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                    AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
+                JOIN sales_order o ON o.merchant_id=p.merchant_id AND o.id=p.order_id
+                LEFT JOIN logistics_package_label_order l ON l.merchant_id=w.merchant_id
+                    AND l.id=w.label_order_id
+                WHERE w.merchant_id=? AND w.id=?
+                """, r -> r.next() ? new WaybillRoute(r.getLong(1), r.getString(2), r.getString(3),
+                r.getString(4), r.getObject(5, Long.class), r.getString(6), r.getString(7),
+                r.getString(8), r.getLong(9), r.getString(10), r.getString(11)) : null,
+                merchantId, packageWaybillId);
+        if (row == null) throw BusinessException.notFound("LOGISTICS_NOT_FOUND", "包裹物流运单不存在");
+        if (!"ACTIVE".equals(row.status())) {
+            throw BusinessException.conflict("KUAIDI100_WAYBILL_STATE", "仅有效运单支持该操作");
+        }
+        return row;
+    }
+
     private Route routeForOrder(long merchantId, String orderNo) {
+        return routeForOrder(merchantId, orderNo, null);
+    }
+
+    private Route routeForOrder(long merchantId, String orderNo, Long senderWarehouseId) {
         RouteRow row = jdbc.query("""
                 SELECT o.warehouse_id,o.recipient_name_snapshot,o.recipient_phone_snapshot,
                        CAST(o.address_snapshot AS CHAR)
@@ -412,7 +487,7 @@ public class Kuaidi100ValueAddedService {
                 """, r -> r.next() ? new RouteRow(r.getLong(1), r.getString(2), r.getString(3),
                 r.getString(4)) : null, merchantId, orderNo);
         if (row == null) throw BusinessException.notFound("ORDER_NOT_FOUND", "订单不存在");
-        long warehouseId = row.warehouseId();
+        long warehouseId = senderWarehouseId != null ? senderWarehouseId : row.warehouseId();
         Kuaidi100AccountService.SenderProfile sender = accounts.sender(merchantId, warehouseId);
         if (sender == null) {
             throw BusinessException.conflict("KUAIDI100_SENDER_NOT_CONFIGURED", "请先为该仓库配置寄件人姓名、电话和完整地址");
