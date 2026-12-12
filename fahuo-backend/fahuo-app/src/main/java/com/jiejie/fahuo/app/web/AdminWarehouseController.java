@@ -38,7 +38,7 @@ public class AdminWarehouseController {
     @PostMapping("/operations/{id}/review") @PreAuthorize("hasAuthority('WAREHOUSE_READ') and hasAuthority('INVENTORY_APPROVE')")
     public ApiResponse<AdminWarehouseService.Operation> review(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Review c){if(c.approve()==null)throw BusinessException.badRequest("INVENTORY_REVIEW_INVALID","审批结果不能为空");boolean allowSelfReview=p.roles().contains("SUPER_ADMIN");return ApiResponse.success(s.review(p.merchantId(),id,p.staffId(),c.approve(),c.note(),allowSelfReview));}
     @GetMapping("/flows")
-    public ApiResponse<AdminWarehouseService.Page<AdminWarehouseService.Flow>> flows(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) Long warehouseId,@RequestParam(required=false) Long skuId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.flows(p.merchantId(),warehouseId,skuId,page,pageSize));}
+    public ApiResponse<AdminWarehouseService.Page<AdminWarehouseService.Flow>> flows(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) Long warehouseId,@RequestParam(required=false) Long skuId,@RequestParam(required=false) String referenceType,@RequestParam(required=false) Long referenceId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.flows(p.merchantId(),warehouseId,skuId,referenceType,referenceId,page,pageSize));}
     public record Warning(Long quantity){}
     public record Review(Boolean approve,String note){}
 }
