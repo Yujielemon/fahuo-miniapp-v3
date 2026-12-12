@@ -3,6 +3,7 @@ name: Admin and Backend CI
 # PR #19 uses push runs for repeatable same-tree verification commits.
 # Event-scoped groups keep push and pull_request runs from cancelling each other.
 # Within one event/branch, a newer commit supersedes stale queued/in-progress builds.
+# Push trigger: fix/v40-2a-final-cross-warehouse-concurrency.
 concurrency:
   group: admin-backend-ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
