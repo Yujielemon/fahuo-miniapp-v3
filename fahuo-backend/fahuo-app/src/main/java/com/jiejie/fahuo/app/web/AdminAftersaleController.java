@@ -19,6 +19,8 @@ public class AdminAftersaleController{
     public ApiResponse<AdminAftersaleService.Case> review(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Review c){if(c.approve()==null)throw BusinessException.badRequest("AFTERSALE_REVIEW","审核结果不能为空");return ApiResponse.success(s.review(p.merchantId(),id,p.staffId(),c.approve(),c.note(),c.instruction()));}
     @PostMapping("/{id}/inspect") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('AFTERSALE_INSPECT')")
     public ApiResponse<AdminAftersaleService.Case> inspect(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Inspection c){return ApiResponse.success(s.inspect(p.merchantId(),id,p.staffId(),c.disposition(),Boolean.TRUE.equals(c.allReceived()),c.note()));}
+    @PostMapping("/{id}/inspect-items") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('AFTERSALE_INSPECT')")
+    public ApiResponse<AdminAftersaleService.Case> inspectItems(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody ItemInspection c){return ApiResponse.success(s.inspectItems(p.merchantId(),id,p.staffId(),c.items()==null?null:c.items().stream().map(i->new AdminAftersaleService.ItemInspection(i.orderItemId(),i.receivedQuantity(),i.sellableQuantity(),i.quarantineQuantity())).toList(),c.note()));}
     @PostMapping("/{id}/approve") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('AFTERSALE_FINANCE_APPROVE')")
     public ApiResponse<AdminAftersaleService.Case> approve(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Note c){return ApiResponse.success(s.approve(p.merchantId(),id,p.staffId(),c.note()));}
     @PostMapping("/{id}/execute") @PreAuthorize("hasAuthority('AFTERSALE_CASE_READ') and hasAuthority('REFUND_MANAGE')")
@@ -33,5 +35,8 @@ public class AdminAftersaleController{
     public ApiResponse<AdminAftersaleService.Case> supplementConfirm(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody Note c){return ApiResponse.success(s.confirmSupplement(p.merchantId(),id,p.staffId(),c.note()));}
     public record Review(Boolean approve,String note,String instruction){}
     public record Inspection(String disposition,Boolean allReceived,String note){}
+    public record ItemInspection(java.util.List<Item> items,String note){
+        public record Item(long orderItemId,int receivedQuantity,int sellableQuantity,int quarantineQuantity){}
+    }
     public record Note(String note){}
 }

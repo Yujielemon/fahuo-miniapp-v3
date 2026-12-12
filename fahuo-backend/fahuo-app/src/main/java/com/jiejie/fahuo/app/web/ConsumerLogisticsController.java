@@ -6,6 +6,7 @@ import com.jiejie.fahuo.app.wechat.WechatLogisticsGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,7 +16,7 @@ import org.springframework.web.bind.annotation.*;
 
 @RestController
 @Validated
-@RequestMapping("/api/v1/consumer/orders/{no}/shipment")
+@RequestMapping("/api/v1/consumer/orders/{no}")
 public class ConsumerLogisticsController {
     private final ConsumerLogisticsService logistics;
     private final WechatLogisticsGateway gateway;
@@ -37,10 +38,19 @@ public class ConsumerLogisticsController {
         this.merchantCode = merchantCode;
     }
 
-    @PostMapping("/refresh")
+    @PostMapping("/shipment/refresh")
     public ApiResponse<ConsumerLogisticsService.SyncResult> refresh(
             @AuthenticationPrincipal ConsumerPrincipal principal,
             @PathVariable @NotBlank @Size(max = 32) String no) {
         return ApiResponse.success(logistics.refresh(principal, no, gateway, kuaidi100, merchantCode));
+    }
+
+    /** V45-3 W02: per-package refresh for MULTI orders. */
+    @PostMapping("/packages/{packageId}/shipment/refresh")
+    public ApiResponse<ConsumerLogisticsService.SyncResult> refreshPackage(
+            @AuthenticationPrincipal ConsumerPrincipal principal,
+            @PathVariable @NotBlank @Size(max = 32) String no,
+            @PathVariable @Positive long packageId) {
+        return ApiResponse.success(logistics.refreshPackage(principal, no, packageId, merchantCode));
     }
 }

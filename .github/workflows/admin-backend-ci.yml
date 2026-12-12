@@ -38,6 +38,7 @@ on:
       - fix/v50-p0-2-package-fulfillment
       - fix/v51-return-p0
       - fix/v51-return-p1
+      - fix/v45-3-return-closure
       - feat/v51-admin-dashboard-todo
   pull_request:
     branches:
@@ -160,6 +161,21 @@ jobs:
                   6,
                   "V51 return P1 MySQL integration suite",
               ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V453PartialReturnClosureTest.xml",
+                  9,
+                  "V45-3 partial return closure MySQL integration suite",
+          ),
+          (
+                  "TEST-com.jiejie.fahuo.app.integration.V453ConsumerPackageLogisticsTest.xml",
+                  4,
+                  "V45-3 consumer package logistics MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V453RefundConsistencyTest.xml",
+                  7,
+                  "V45-3 refund consistency MySQL integration suite",
+          ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:

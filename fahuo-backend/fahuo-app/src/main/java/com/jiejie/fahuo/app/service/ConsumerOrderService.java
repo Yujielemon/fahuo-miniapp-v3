@@ -983,9 +983,11 @@ public class ConsumerOrderService {
                 },principal.merchantId(),orderId);
 
                  List<PackageShipmentView> packageShipments=jdbc.query("""
-                 SELECT p.id AS package_id,p.package_no,p.status,wh.warehouse_name,
+                 SELECT p.id AS package_id,p.fulfillment_id,w.id AS waybill_id,p.package_no,p.status,
+                        wh.warehouse_name,
                         COALESCE(c.carrier_name,w.carrier_code) AS carrier_name,w.tracking_no,w.shipped_at,
-                        CAST(w.track_json AS CHAR) AS track_json,w.track_at
+                        CAST(w.track_json AS CHAR) AS track_json,w.track_at,w.sync_status,
+                        GREATEST(0,COALESCE(TIMESTAMPDIFF(SECOND,NOW(3),DATE_ADD(w.sync_at,INTERVAL 60 SECOND)),0)) AS refresh_remaining_seconds
                  FROM logistics_package p
                  JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
                  JOIN warehouse wh ON wh.merchant_id=p.merchant_id AND wh.id=p.warehouse_id
@@ -994,11 +996,23 @@ public class ConsumerOrderService {
                  LEFT JOIN logistics_carrier c ON c.carrier_code=w.carrier_code
                  WHERE p.merchant_id=? AND p.order_id=? AND p.status<>'CANCELLED'
                  ORDER BY f.warehouse_id,p.id
-                 """,(rs,rowNum)->new PackageShipmentView(
-                 rs.getLong("package_id"),rs.getString("package_no"),rs.getString("status"),
-                 rs.getString("warehouse_name"),rs.getString("carrier_name"),rs.getString("tracking_no"),
+                 """,(rs,rowNum)->{
+                 String status=rs.getString("status");
+                 String trackingNo=rs.getString("tracking_no");
+                 // V45-3 W02: mirror the SINGLE refresh gate per package so the
+                 // mini program can render a working per-package refresh button
+                 // instead of a dead end on MULTI orders.
+                 boolean refreshSupported=kuaidi100!=null&&kuaidi100.enabled()
+                     &&("SHIPPED".equals(status)||"SIGNED".equals(status))
+                     &&trackingNo!=null&&!trackingNo.isBlank();
+                 return new PackageShipmentView(
+                 rs.getLong("package_id"),rs.getLong("fulfillment_id"),rs.getObject("waybill_id",Long.class),
+                 rs.getString("package_no"),status,
+                 rs.getString("warehouse_name"),rs.getString("carrier_name"),trackingNo,
                  rs.getObject("shipped_at",LocalDateTime.class),readTracks(rs.getString("track_json")),
-                 rs.getObject("track_at",LocalDateTime.class)),principal.merchantId(),orderId);
+                 rs.getObject("track_at",LocalDateTime.class),rs.getString("sync_status"),
+                 rs.getInt("refresh_remaining_seconds"),refreshSupported);
+                 },principal.merchantId(),orderId);
 
 return new OrderView(
                 order.id(), order.orderNo(), order.orderStatus(), order.paymentStatus(),
@@ -1107,9 +1121,11 @@ return new OrderView(
         List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
         String provider,String syncStatus,int refreshRemainingSeconds,boolean refreshSupported){}
 
-    public record PackageShipmentView(long packageId,String packageNo,String status,String warehouseName,
+    public record PackageShipmentView(long packageId,long fulfillmentId,Long waybillId,
+            String packageNo,String status,String warehouseName,
             String carrierName,String trackingNo,LocalDateTime shippedAt,
-            List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt) {
+            List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
+            String syncStatus,int refreshRemainingSeconds,boolean refreshSupported) {
         public PackageShipmentView { tracks=List.copyOf(tracks); }
     }
 

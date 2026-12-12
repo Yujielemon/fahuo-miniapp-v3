@@ -524,15 +524,15 @@ class P03FulfillmentTaskRepairTest {
                 """, order.orderId()));
     }
 
-    // ---- Item 7: no new migration, Stage0 count stays 41 ----
+    // ---- Item 7: migration count tracks Stage0 (45 after V45-3) ----
 
     @Test
-    void flywayMigrationCountStays41() {
+    void flywayMigrationCountTracksStage0() {
         Fixture f = fixture();
         Long applied = f.jdbc().queryForObject("""
                 SELECT COUNT(*) FROM flyway_schema_history
                 WHERE success=1 AND version IS NOT NULL
                 """, Long.class);
-        assertEquals(41L, applied);
+        assertEquals(45L, applied);
     }
 }

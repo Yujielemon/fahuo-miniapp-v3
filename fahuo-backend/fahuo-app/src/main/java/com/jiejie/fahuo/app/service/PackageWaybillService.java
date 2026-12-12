@@ -776,6 +776,22 @@ public class PackageWaybillService {
     }
 
     public WaybillView syncTrack(long merchantId,long actor,long fulfillmentId,long packageId,long waybillId) {
+        return syncTrack(merchantId,actor,fulfillmentId,packageId,waybillId,"STAFF");
+    }
+
+    /**
+     * V45-3 W02: actorType distinguishes staff from consumer-triggered syncs.
+     * sys_operation_log.operator_id is a foreign key to sys_staff, so a
+     * customer id must never be written there (it would fail the FK or, worse,
+     * be misattributed to the staff row with the same id). Consumer syncs skip
+     * the operation log and are recorded in the application log with
+     * actorType/customerId instead, matching the SINGLE consumer refresh path.
+     */
+    public WaybillView syncTrack(long merchantId,long actor,long fulfillmentId,long packageId,long waybillId,
+            String actorType) {
+        boolean consumer="CONSUMER".equals(actorType);
+        if(!consumer&&!"STAFF".equals(actorType))
+            throw BusinessException.badRequest("PACKAGE_TRACK_ACTOR_INVALID","轨迹查询操作者类型无效");
         if(logisticsGateway==null||!logisticsGateway.enabled())
             bad("KUAIDI100_TRACK_QUERY_DISABLED","快递100物流轨迹查询未启用");
         String syncKey=java.util.UUID.randomUUID().toString();
@@ -805,11 +821,11 @@ public class PackageWaybillService {
                       AND (sync_at IS NULL OR sync_at<DATE_SUB(NOW(3),INTERVAL 60 SECOND))
                     """,syncKey,merchantId,waybillId);
             if(changed!=1)bad("PACKAGE_TRACK_QUERY_LIMIT","物流轨迹查询间隔至少为60秒，请稍后重试");
-            logs.record(merchantId,actor,"LOGISTICS","PACKAGE_TRACK_QUERY_START",
+            if(!consumer)logs.record(merchantId,actor,"LOGISTICS","PACKAGE_TRACK_QUERY_START",
                     "LOGISTICS_PACKAGE_WAYBILL",waybillId,
                     "["+locator.orderNo()+"/"+locator.packageNo()+"] 开始手动查询包裹物流轨迹",null,null);
-            log.info("[{}/{}] package track sync started waybillId={} carrier={} trackingNo={}",
-                    locator.orderNo(),locator.packageNo(),waybillId,row.carrierCode(),row.trackingNo());
+            log.info("[{}/{}] package track sync started waybillId={} carrier={} trackingNo={} actorType={} actorId={}",
+                    locator.orderNo(),locator.packageNo(),waybillId,row.carrierCode(),row.trackingNo(),actorType,actor);
             return new TrackSyncInput(row.carrierCode(),row.trackingNo(),recipientPhone);
         });
         String trackJson=null;
@@ -847,21 +863,22 @@ public class PackageWaybillService {
                         """,result,merchantId,fulfillmentId,packageId,waybillId,syncKey);
             }
             if(changed==1) {
-                logs.record(merchantId,actor,"LOGISTICS",
+                if(!consumer)logs.record(merchantId,actor,"LOGISTICS",
                         result==null?"PACKAGE_TRACK_QUERY_FAILED":"PACKAGE_TRACK_QUERY_SUCCESS",
                         "LOGISTICS_PACKAGE_WAYBILL",waybillId,
                         "["+locator.orderNo()+"/"+locator.packageNo()+"] "
                                 +(result==null?"包裹物流轨迹查询失败："+error:"包裹物流轨迹查询成功"),null,null);
-                if(result==null)log.warn("[{}/{}] package track sync failed waybillId={}: {}",
-                        locator.orderNo(),locator.packageNo(),waybillId,error);
-                else log.info("[{}/{}] package track sync success waybillId={} signedObserved={}",
-                        locator.orderNo(),locator.packageNo(),waybillId,signedObserved);
+                if(result==null)log.warn("[{}/{}] package track sync failed waybillId={} actorType={} actorId={}: {}",
+                        locator.orderNo(),locator.packageNo(),waybillId,actorType,actor,error);
+                else log.info("[{}/{}] package track sync success waybillId={} signedObserved={} actorType={} actorId={}",
+                        locator.orderNo(),locator.packageNo(),waybillId,signedObserved,actorType,actor);
                 // Manual sync shares the callback's signed aggregation so a lost
                 // callback can be repaired here. User-action path: an inconsistent
                 // state throws and rolls back instead of silently half-advancing.
                 if(result!=null&&signedObserved)
                     signedAggregator.aggregateSigned(merchantId,fulfillmentId,locator.orderId(),
-                            locator.orderNo(),packageId,locator.packageNo(),"MANUAL_SYNC");
+                            locator.orderNo(),packageId,locator.packageNo(),
+                            consumer?"CONSUMER_SYNC":"MANUAL_SYNC");
             } else {
                 log.info("[{}/{}] package track sync result discarded (newer callback won) waybillId={}",
                         locator.orderNo(),locator.packageNo(),waybillId);
