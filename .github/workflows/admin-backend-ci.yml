@@ -130,8 +130,8 @@ jobs:
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V46PaymentReviewAutoRepairTest.xml",
-                  6,
-                  "V46 PAYMENT_REVIEW repair, duplicate-payment and refund-release MySQL integration suite",
+                  7,
+                  "V46/V52 PAYMENT_REVIEW repair, duplicate-payment and full-refund-only release MySQL integration suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
