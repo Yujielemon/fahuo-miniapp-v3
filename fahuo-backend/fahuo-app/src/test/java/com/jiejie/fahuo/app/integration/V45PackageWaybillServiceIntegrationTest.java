@@ -500,24 +500,8 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals("PACKAGE_TRACK_QUERY_LIMIT", throttled.getCode());
         assertEquals(1, logisticsGateway.queryCalls.get());
 
-        var signedWarehouseB=new Kuaidi100LogisticsGateway.CallbackPayload(
-                carrierB,cloud.trackingNo(),
-                List.of(new WechatLogisticsGateway.Track(Instant.now().getEpochSecond()+2,300003,"V50-P0-2 仓库 B 包裹已签收")));
-        assertTrue(adminLogistics.applyKuaidi100Callback(MERCHANT_CODE,signedWarehouseB));
-        assertEquals("SIGNED",packageStatus(packageB));
-        assertEquals("SIGNED",jdbc.queryForObject(
-                "SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
-                String.class,merchantId,fulfillmentB));
-        assertEquals("SHIPPED",jdbc.queryForObject(
-                "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
-                String.class,merchantId,orderId),
-                "另一仓包裹尚未签收时订单不得提前完成");
-        assertEquals("SHIPPED",jdbc.queryForObject(
-                "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
-                String.class,merchantId,orderId));
-
         // Warehouse A signed callback is "lost": manual sync must advance the
-        // same aggregation and complete the order.
+        // same aggregation. Order stays SHIPPED until warehouse B also signs.
         logisticsGateway.signedTracks=true;
         jdbc.update("""
                 UPDATE logistics_package_waybill
@@ -531,6 +515,40 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals("SIGNED",jdbc.queryForObject(
                 "SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
                 String.class,merchantId,fulfillmentA));
+        assertEquals("SHIPPED",jdbc.queryForObject(
+                "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class,merchantId,orderId),
+                "另一仓包裹尚未签收时订单不得提前完成");
+
+        // Aggregation failure must not half-advance: with the order row in an
+        // inconsistent fulfillment state, the signed callback is rejected
+        // (503 -> provider redelivers), package/task stay SHIPPED, and the
+        // event stays UNMATCHED so the same payload can be reprocessed.
+        var signedWarehouseB=new Kuaidi100LogisticsGateway.CallbackPayload(
+                carrierB,cloud.trackingNo(),
+                List.of(new WechatLogisticsGateway.Track(Instant.now().getEpochSecond()+2,300003,"V50-P0-2 仓库 B 包裹已签收")));
+        jdbc.update("UPDATE sales_order SET fulfillment_status='PACKED' WHERE merchant_id=? AND id=?",
+                merchantId,orderId);
+        assertFalse(adminLogistics.applyKuaidi100Callback(MERCHANT_CODE,signedWarehouseB),
+                "聚合失败回调不得 ack，必须让承运商重投");
+        assertEquals("SHIPPED",packageStatus(packageB),
+                "聚合失败不得留下包裹已签收的半截状态");
+        assertEquals("SHIPPED",jdbc.queryForObject(
+                "SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
+                String.class,merchantId,fulfillmentB));
+        assertEquals(1,jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_callback_event
+                WHERE merchant_id=? AND event_type='TRACK' AND tracking_no=? AND event_status='UNMATCHED'
+                """,Integer.class,merchantId,cloud.trackingNo()));
+
+        // Repair the order state and redeliver the identical payload.
+        jdbc.update("UPDATE sales_order SET fulfillment_status='SHIPPED' WHERE merchant_id=? AND id=?",
+                merchantId,orderId);
+        assertTrue(adminLogistics.applyKuaidi100Callback(MERCHANT_CODE,signedWarehouseB));
+        assertEquals("SIGNED",packageStatus(packageB));
+        assertEquals("SIGNED",jdbc.queryForObject(
+                "SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
+                String.class,merchantId,fulfillmentB));
         assertEquals("COMPLETED",jdbc.queryForObject(
                 "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class,merchantId,orderId));
@@ -709,6 +727,45 @@ class V45PackageWaybillServiceIntegrationTest {
     @Test
     void unshippedMultiWarehouseRestockRequiresPackageWaybillsVoidedAndRestoresStock() throws Exception {
         var label=createLabel(fulfillmentA,packageA,"shunfeng","V50P02-RESTOCK-LABEL-0001");
+        // Direct refund must not jump ahead of unresolved labels / ACTIVE
+        // waybills: refunding first deadlocks restock vs label reconcile.
+        String tradeNo=jdbc.queryForObject("""
+                SELECT out_trade_no FROM payment_transaction WHERE merchant_id=? AND order_id=?
+                """,String.class,merchantId,orderId);
+        BigDecimal payableForRefund=jdbc.queryForObject(
+                "SELECT payable_amount FROM sales_order WHERE merchant_id=? AND id=?",
+                BigDecimal.class,merchantId,orderId);
+        var noNetworkRefundGateway=new com.jiejie.fahuo.app.wechat.WechatRefundGateway() {
+            @Override public boolean refundCreationEnabled(){return true;}
+            @Override public boolean isEnabled(){return true;}
+            @Override public com.jiejie.fahuo.app.wechat.WechatRefundGateway.RefundResult createRefund(
+                    String transactionId,String outRefundNo,long refundFen,long totalFen,String reason){
+                throw new AssertionError("Refund must be rejected before provider call");
+            }
+            @Override public com.jiejie.fahuo.app.wechat.WechatRefundGateway.RefundResult queryRefund(String outRefundNo){
+                throw new AssertionError("Unexpected refund query");
+            }
+            @Override public String parseRefundNotification(String serial,String nonce,String signature,String timestamp,String signType,String body){
+                throw new AssertionError("Unexpected refund notification");
+            }
+        };
+        var refunds=new com.jiejie.fahuo.app.service.AdminRefundService(jdbc,noNetworkRefundGateway,transactionManager);
+        BusinessException activeBlocked=assertThrows(BusinessException.class,()->refunds.create(
+                merchantId,actorId,tradeNo,payableForRefund,"面单未取消直接退款拦截","V50P02-REFUND-ACTIVE-0001"));
+        assertEquals("REFUND_WAYBILL_ACTIVE",activeBlocked.getCode());
+        jdbc.update("""
+                UPDATE logistics_package_label_order SET status='UNKNOWN'
+                WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                """,merchantId,fulfillmentA,packageA);
+        BusinessException unknownBlocked=assertThrows(BusinessException.class,()->refunds.create(
+                merchantId,actorId,tradeNo,payableForRefund,"面单结果未知直接退款拦截","V50P02-REFUND-UNKNOWN-0001"));
+        assertEquals("REFUND_LABEL_UNKNOWN",unknownBlocked.getCode());
+        assertEquals(0,jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=?",Integer.class,merchantId));
+        jdbc.update("""
+                UPDATE logistics_package_label_order SET status='SUCCESS'
+                WHERE merchant_id=? AND fulfillment_id=? AND package_id=?
+                """,merchantId,fulfillmentA,packageA);
         long skuId=jdbc.queryForObject(
                 "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='V45IT-SKU'",
                 Long.class,merchantId);

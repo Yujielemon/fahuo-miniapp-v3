@@ -22,9 +22,11 @@ import java.util.Set;
  * package/task/order status rows; it never opens its own transaction.
  *
  * Failure contract: inconsistent state raises BusinessException after
- * validating under the locks and before writing. User-action callers let it
- * propagate (rollback); callback callers catch it, log error, and still
- * acknowledge the callback so track data is not lost.
+ * validating under the locks and before writing anything, so a failure can
+ * never leave a half-advanced package/task behind. User-action callers let
+ * it propagate (rollback); callback callers keep the track data, leave the
+ * event UNMATCHED, and answer 503 so the provider redelivers after the
+ * inconsistent state is repaired.
  */
 @Component
 public class PackageSignedAggregator {
@@ -55,6 +57,65 @@ public class PackageSignedAggregator {
             throw BusinessException.conflict("PACKAGE_SIGNED_STATE",
                     "包裹尚未发货，不能推进签收状态");
         }
+        // Pre-validate the whole package -> task -> order chain under the
+        // locks BEFORE writing anything. The previous write-then-validate
+        // order could persist package/task SIGNED and then fail the order
+        // completion, leaving a half-advanced state that a redelivered
+        // callback could no longer repair.
+        // This package counts as SIGNED for the derivation below.
+        List<String> derivedPackageStates = jdbc.query("""
+                SELECT id,status FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status<>'CANCELLED'
+                ORDER BY id FOR UPDATE
+                """, (r, n) -> r.getLong(1) == packageId ? "SIGNED" : r.getString(2),
+                merchantId, fulfillmentId);
+        boolean allSigned = !derivedPackageStates.isEmpty()
+                && derivedPackageStates.stream().allMatch("SIGNED"::equals);
+        boolean allShippedOrSigned = !derivedPackageStates.isEmpty()
+                && derivedPackageStates.stream().allMatch(s -> Set.of("SHIPPED", "SIGNED").contains(s));
+        boolean anySigned = true;
+        String taskStatus = jdbc.query("""
+                SELECT status FROM order_fulfillment
+                WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
+                """, r -> r.next() ? r.getString(1) : null, merchantId, fulfillmentId, orderId);
+        // This task counts as SIGNED when all its packages will be signed.
+        List<String> derivedTaskStates = jdbc.query("""
+                SELECT id,status FROM order_fulfillment
+                WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
+                ORDER BY id FOR UPDATE
+                """, (r, n) -> r.getLong(1) == fulfillmentId && allSigned ? "SIGNED" : r.getString(2),
+                merchantId, orderId);
+        boolean allTasksSigned = !derivedTaskStates.isEmpty()
+                && derivedTaskStates.stream().allMatch("SIGNED"::equals);
+        String[] orderState = null;
+        if (allTasksSigned) {
+            orderState = jdbc.query("""
+                    SELECT order_status,fulfillment_status FROM sales_order
+                    WHERE merchant_id=? AND id=? FOR UPDATE
+                    """, r -> r.next() ? new String[]{r.getString(1), r.getString(2)} : null,
+                    merchantId, orderId);
+            boolean completable = orderState != null
+                    && ("COMPLETED".equals(orderState[0])
+                        || (Set.of("PAID", "SHIPPED").contains(orderState[0])
+                            && Set.of("PARTIALLY_SHIPPED", "SHIPPED").contains(orderState[1])));
+            if (!completable) {
+                log.error("[{}/{}] signed aggregation pre-validation failed: all tasks signed "
+                                + "but order not completable (order_status={}, fulfillment_status={}) via {}",
+                        orderNo, packageNo,
+                        orderState == null ? null : orderState[0],
+                        orderState == null ? null : orderState[1], source);
+                throw BusinessException.conflict("PACKAGE_SIGNED_ORDER_STATE",
+                        "订单状态已变化，签收完成推进未生效");
+            }
+        }
+        if (allSigned && !"SIGNED".equals(taskStatus)
+                && !Set.of("SHIPPED", "PARTIALLY_SHIPPED", "PARTIALLY_SIGNED").contains(taskStatus)) {
+            log.error("[{}/{}] signed aggregation pre-validation failed: task status {} via {}",
+                    orderNo, packageNo, taskStatus, source);
+            throw BusinessException.conflict("PACKAGE_SIGNED_TASK_STATE",
+                    "履约任务状态已变化，签收推进未生效");
+        }
+
         boolean packageSigned = false;
         if ("SHIPPED".equals(parcelStatus)) {
             int changed = jdbc.update("""
@@ -70,23 +131,6 @@ public class PackageSignedAggregator {
             packageSigned = true;
         }
 
-        // Derive the task state from its packages so a package signing while a
-        // sibling is still unshipped keeps PARTIALLY_SHIPPED, and PARTIALLY_SIGNED
-        // only appears once every package has shipped and at least one signed.
-        List<String> packageStates = jdbc.query("""
-                SELECT status FROM logistics_package
-                WHERE merchant_id=? AND fulfillment_id=? AND status<>'CANCELLED'
-                ORDER BY id FOR UPDATE
-                """, (r, n) -> r.getString(1), merchantId, fulfillmentId);
-        boolean allSigned = !packageStates.isEmpty()
-                && packageStates.stream().allMatch("SIGNED"::equals);
-        boolean allShippedOrSigned = !packageStates.isEmpty()
-                && packageStates.stream().allMatch(s -> Set.of("SHIPPED", "SIGNED").contains(s));
-        boolean anySigned = packageStates.stream().anyMatch("SIGNED"::equals);
-        String taskStatus = jdbc.query("""
-                SELECT status FROM order_fulfillment
-                WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
-                """, r -> r.next() ? r.getString(1) : null, merchantId, fulfillmentId, orderId);
         boolean taskSigned = false;
         if (allSigned) {
             if (!"SIGNED".equals(taskStatus)) {
@@ -117,17 +161,7 @@ public class PackageSignedAggregator {
         }
 
         boolean orderCompleted = false;
-        List<String> taskStates = jdbc.query("""
-                SELECT status FROM order_fulfillment
-                WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
-                ORDER BY id FOR UPDATE
-                """, (r, n) -> r.getString(1), merchantId, orderId);
-        if (!taskStates.isEmpty() && taskStates.stream().allMatch("SIGNED"::equals)) {
-            String[] orderState = jdbc.query("""
-                    SELECT order_status,fulfillment_status FROM sales_order
-                    WHERE merchant_id=? AND id=? FOR UPDATE
-                    """, r -> r.next() ? new String[]{r.getString(1), r.getString(2)} : null,
-                    merchantId, orderId);
+        if (allTasksSigned) {
             if (orderState != null && "COMPLETED".equals(orderState[0])) {
                 orderCompleted = true;
             } else {

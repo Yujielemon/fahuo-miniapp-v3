@@ -376,10 +376,19 @@ public class AdminLogisticsService {
                         signedAggregator.aggregateSigned(merchantId,locator.fulfillmentId(),locator.orderId(),
                             locator.orderNo(),locator.packageId(),packageNo,"TRACK_CALLBACK");
                     } catch(RuntimeException aggregationFailure) {
-                        // Callback path: keep the track data, log error, still ack.
-                        // Manual syncTrack re-runs the same aggregation and can repair.
+                        // Aggregation pre-validates before writing, so nothing is
+                        // half-advanced. Keep the track data, leave the event
+                        // UNMATCHED and answer 503: the provider redelivers the
+                        // same payload, which re-runs aggregation once the
+                        // inconsistent state is repaired (manual syncTrack also
+                        // re-runs it). Marking MATCHED here would dedupe the
+                        // redelivery and strand the order uncompleted.
                         log.error("[{}/{}] signed aggregation failed in track callback; "
-                            + "track persisted, manual sync can repair",locator.orderNo(),packageNo,aggregationFailure);
+                            + "track persisted, event left UNMATCHED for redelivery",
+                            locator.orderNo(),packageNo,aggregationFailure);
+                        jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                            merchantId,eventHash);
+                        return false;
                     }
                 }
                 jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",

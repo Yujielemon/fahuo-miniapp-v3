@@ -74,6 +74,45 @@ public class AdminRefundService {
                     throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已有包裹发货，不能按未发货整单退款；请走退货退款审批");
                 }
             }
+            // Unresolved electronic labels / ACTIVE waybills must be reconciled
+            // or cancelled before money moves, mirroring aftersale approve and
+            // restock. Refunding first deadlocks recovery: restock is blocked
+            // by the UNKNOWN label while label reconcile is blocked by the
+            // refunded order state, so stock can never be restored.
+            List<Long> unresolvedLabels=jdbc.query("""
+                SELECT l.id FROM logistics_package_label_order l
+                JOIN logistics_package p ON p.merchant_id=l.merchant_id
+                  AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
+                WHERE l.merchant_id=? AND p.order_id=? AND l.status IN ('PENDING','UNKNOWN')
+                ORDER BY l.fulfillment_id,l.package_id,l.id FOR UPDATE
+                """,(rs,n)->rs.getLong(1),merchantId,orderId);
+            unresolvedLabels.addAll(jdbc.query("""
+                SELECT l.id FROM logistics_label_order l
+                JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                WHERE l.merchant_id=? AND t.order_id=? AND l.status IN ('PENDING','UNKNOWN')
+                ORDER BY l.task_id,l.id FOR UPDATE
+                """,(rs,n)->rs.getLong(1),merchantId,orderId));
+            if(!unresolvedLabels.isEmpty()) {
+                log.warn("refund create blocked: order {} unresolved labels {}",orderId,unresolvedLabels);
+                throw BusinessException.conflict("REFUND_LABEL_UNKNOWN","电子面单申请仍在处理中或结果未知，须先核对外部运单后再退款");
+            }
+            List<Long> activeWaybills=jdbc.query("""
+                SELECT w.id FROM logistics_package_waybill w
+                JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                  AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                WHERE w.merchant_id=? AND p.order_id=? AND w.status='ACTIVE'
+                ORDER BY w.fulfillment_id,w.package_id,w.id FOR UPDATE
+                """,(rs,n)->rs.getLong(1),merchantId,orderId);
+            activeWaybills.addAll(jdbc.query("""
+                SELECT w.id FROM logistics_waybill w
+                JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
+                WHERE w.merchant_id=? AND t.order_id=? AND w.status='ACTIVE'
+                ORDER BY w.task_id,w.id FOR UPDATE
+                """,(rs,n)->rs.getLong(1),merchantId,orderId));
+            if(!activeWaybills.isEmpty()) {
+                log.warn("refund create blocked: order {} active waybills {}",orderId,activeWaybills);
+                throw BusinessException.conflict("REFUND_WAYBILL_ACTIVE","仍有有效电子面单，须先取消并核实所有运单后再退款");
+            }
             if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),merchantId,orderId).isEmpty())
                 throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","存在有效售后申请，须通过审批");
             // V46: a PAYMENT_REVIEW order (paid, unfulfilled, reservation repair
