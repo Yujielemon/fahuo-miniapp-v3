@@ -26,7 +26,7 @@ on:
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
       - fix/v40-2a-final-cross-warehouse-concurrency
-        - fix/v47-admin-assign-warehouse
+      - fix/v47-admin-assign-warehouse
       - fix/v49-kuaidi100-extensions
       - fix/v46-payment-review-auto-resolve
       - fix/v48-wechat-address-import
