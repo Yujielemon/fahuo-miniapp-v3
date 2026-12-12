@@ -160,6 +160,21 @@ jobs:
                   6,
                   "V51 return P1 MySQL integration suite",
               ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V453PartialReturnClosureTest.xml",
+                  9,
+                  "V45-3 partial return closure MySQL integration suite",
+          ),
+          (
+                  "TEST-com.jiejie.fahuo.app.integration.V453ConsumerPackageLogisticsTest.xml",
+                  4,
+                  "V45-3 consumer package logistics MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V453RefundConsistencyTest.xml",
+                  7,
+                  "V45-3 refund consistency MySQL integration suite",
+          ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
