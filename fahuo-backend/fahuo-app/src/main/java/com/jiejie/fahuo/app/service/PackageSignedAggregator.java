@@ -167,7 +167,7 @@ public class PackageSignedAggregator {
             } else {
                 int changed = jdbc.update("""
                         UPDATE sales_order SET order_status='COMPLETED',fulfillment_status='SIGNED',
-                        updated_at=NOW(3)
+                        completed_at=COALESCE(completed_at,NOW(3)),updated_at=NOW(3)
                         WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED')
                           AND fulfillment_status IN ('PARTIALLY_SHIPPED','SHIPPED')
                         """, merchantId, orderId);
