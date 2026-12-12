@@ -229,7 +229,14 @@ public class AdminOrderService {
         GuardOrder o=SalesOrderLock.byNumber(jdbc,m,no,
                 "order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,warehouse_id,fulfillment_mode",
                 rs->rs.next()?new GuardOrder(rs.getString(1),rs.getString(2),rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5),rs.getString(6),rs.getLong(7),rs.getString(8)):null);
-        if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!"UNFULFILLED".equals(o.fulfillmentStatus())
+        // P0-4: MULTI orders advance UNFULFILLED -> PACKED -> PARTIALLY_SHIPPED while
+        // remaining warehouses still pack/label/ship, so the MULTI guard must accept
+        // those states (order_status stays PAID until every task ships). SINGLE orders
+        // never write PACKED/PARTIALLY_SHIPPED and keep the strict UNFULFILLED gate.
+        boolean fulfillmentOk=o!=null&&("MULTI".equals(expectedMode)
+            ?java.util.Set.of("UNFULFILLED","PACKED","PARTIALLY_SHIPPED").contains(o.fulfillmentStatus())
+            :"UNFULFILLED".equals(o.fulfillmentStatus()));
+        if(o==null||!"PAID".equals(o.orderStatus())||!"PAID".equals(o.paymentStatus())||!fulfillmentOk
             ||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0||o.reason()!=null)blocked("订单、支付或履约状态不允许发货");
         if(!expectedMode.equals(o.fulfillmentMode()))blocked("订单履约模式与当前发货入口不匹配");
         if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),m,id).isEmpty())

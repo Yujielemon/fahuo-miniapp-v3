@@ -18,13 +18,19 @@ public class AdminLogisticsService {
     private final AdminOrderService orders;
     private final OperationLogService logs;
     private final Kuaidi100SmsService smsService;
+    private final PackageSignedAggregator signedAggregator;
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AdminLogisticsService.class);
     private final com.fasterxml.jackson.databind.ObjectMapper json=new com.fasterxml.jackson.databind.ObjectMapper();
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs){
         this(jdbc,manager,orders,logs,null);
     }
-    @org.springframework.beans.factory.annotation.Autowired
     public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService){
+        this(jdbc,manager,orders,logs,smsService,new PackageSignedAggregator(jdbc));
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public AdminLogisticsService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,OperationLogService logs,Kuaidi100SmsService smsService,PackageSignedAggregator signedAggregator){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.logs=logs;this.smsService=smsService;
+        this.signedAggregator=signedAggregator==null?new PackageSignedAggregator(jdbc):signedAggregator;
     }
     private static final String WAY="""
         SELECT l.id,l.task_id,o.order_no,l.provider,l.provider_order_no,l.carrier_code,l.tracking_no,l.status,l.label_sha256,
@@ -321,9 +327,73 @@ public class AdminLogisticsService {
                 LIMIT 1 FOR UPDATE
                 """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
             if(waybillId==null){
-                jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                PackageTrackLocator locator=jdbc.query("""
+                    SELECT f.id,f.order_id,o.order_no,p.id,w.id
+                    FROM logistics_package_waybill w
+                    JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                      AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                    JOIN order_fulfillment f ON f.merchant_id=p.merchant_id AND f.id=p.fulfillment_id
+                    JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
+                    WHERE w.merchant_id=? AND w.carrier_code IN (?,?) AND w.tracking_no=?
+                      AND w.status='ACTIVE' AND p.status IN ('SHIPPED','SIGNED')
+                    LIMIT 1
+                    """,r->r.next()?new PackageTrackLocator(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getLong(5)):null,
+                    merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+                Long packageWaybillId=null;
+                if(locator!=null) {
+                    SalesOrderLock.byNumber(jdbc,merchantId,locator.orderNo(),"id",r->r.next()?r.getLong(1):null);
+                    jdbc.query("""
+                        SELECT id FROM order_fulfillment WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
+                        """,r->{if(r.next())return r.getLong(1);return null;},merchantId,locator.fulfillmentId(),locator.orderId());
+                    jdbc.query("""
+                        SELECT id FROM logistics_package WHERE merchant_id=? AND fulfillment_id=? AND id=? FOR UPDATE
+                        """,r->{if(r.next())return r.getLong(1);return null;},merchantId,locator.fulfillmentId(),locator.packageId());
+                    packageWaybillId=jdbc.query("""
+                        SELECT id FROM logistics_package_waybill WHERE merchant_id=? AND id=? AND status='ACTIVE' FOR UPDATE
+                        """,r->r.next()?r.getLong(1):null,merchantId,locator.waybillId());
+                }
+                if(packageWaybillId==null){
+                    jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                        merchantId,eventHash);
+                    return false;
+                }
+                // Package tracking callback wins over any in-flight manual query.
+                String callbackKey=UUID.randomUUID().toString();
+                jdbc.update("""
+                    UPDATE logistics_package_waybill SET sync_at=NOW(3),sync_key=?,sync_status='SUCCESS',
+                    track_json=?,track_at=NOW(3),provider_error_code=NULL,provider_error_message=NULL
+                    WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                    """,callbackKey,trackJson,merchantId,packageWaybillId);
+                // Signed = any 300003 track (same predicate as the V49 signed SMS).
+                // The previous latest-by-time rule could be undone by a later
+                // non-signed trace and then never advance.
+                if(payload.tracks().stream().anyMatch(t->t.type()==300003)) {
+                    String packageNo=jdbc.query("""
+                        SELECT package_no FROM logistics_package
+                        WHERE merchant_id=? AND fulfillment_id=? AND id=?
+                        """,r->r.next()?r.getString(1):null,merchantId,locator.fulfillmentId(),locator.packageId());
+                    try {
+                        signedAggregator.aggregateSigned(merchantId,locator.fulfillmentId(),locator.orderId(),
+                            locator.orderNo(),locator.packageId(),packageNo,"TRACK_CALLBACK");
+                    } catch(RuntimeException aggregationFailure) {
+                        // Aggregation pre-validates before writing, so nothing is
+                        // half-advanced. Keep the track data, leave the event
+                        // UNMATCHED and answer 503: the provider redelivers the
+                        // same payload, which re-runs aggregation once the
+                        // inconsistent state is repaired (manual syncTrack also
+                        // re-runs it). Marking MATCHED here would dedupe the
+                        // redelivery and strand the order uncompleted.
+                        log.error("[{}/{}] signed aggregation failed in track callback; "
+                            + "track persisted, event left UNMATCHED for redelivery",
+                            locator.orderNo(),packageNo,aggregationFailure);
+                        jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                            merchantId,eventHash);
+                        return false;
+                    }
+                }
+                jdbc.update("UPDATE logistics_callback_event SET event_status='MATCHED',processed_at=NOW(3) WHERE merchant_id=? AND event_hash=?",
                     merchantId,eventHash);
-                return false;
+                return true;
             }
             // A callback supersedes any in-flight manual query so stale query results cannot overwrite it.
             String callbackKey=UUID.randomUUID().toString();
@@ -342,6 +412,7 @@ public class AdminLogisticsService {
             return true;
         }));
     }
+    private record PackageTrackLocator(long fulfillmentId,long orderId,String orderNo,long packageId,long waybillId){}
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
     public PrintJob cancelQueued(long m,long id,long actor,String note){
         PrintJob j=job(m,id,false);
