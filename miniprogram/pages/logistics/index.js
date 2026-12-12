@@ -3,7 +3,7 @@ const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {localTime,decorateTracks,providerLabel,syncLabel,trackTime}=require('../../utils/shipment')
 Page({
- data:{loading:true,error:'',order:null,shipment:null,tracks:[],refreshing:false,refreshError:'',cooldown:0,providerText:'',syncText:'',eta:null,mapNodes:[]},
+ data:{loading:true,error:'',order:null,shipment:null,packageShipments:[],tracks:[],refreshing:false,refreshError:'',cooldown:0,providerText:'',syncText:'',eta:null,mapNodes:[]},
  onLoad(o){this.orderNo=o.orderNo||''},
  onShow(){this._hidden=false;return this.load(false)},
  onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._refreshSeq=(this._refreshSeq||0)+1;this.stopCountdown();this.setData({refreshing:false})},
@@ -25,8 +25,9 @@ Page({
    if(token!==getAccessToken()||order.orderNo!==this.orderNo)throw Error('登录状态或订单已变化，请重新读取')
    const shipment=order.shipment?{...order.shipment,shippedText:localTime(order.shipment.shippedAt),trackText:localTime(order.shipment.trackAt)}:null
    const tracks=decorateTracks(shipment&&shipment.tracks)
+   const packageShipments=Array.isArray(order.packageShipments)?order.packageShipments.map((parcel)=>({...parcel,shippedText:localTime(parcel.shippedAt),trackText:localTime(parcel.trackAt),tracks:decorateTracks(parcel.tracks)})):[]
    this._token=token
-   this.setData({order,shipment,tracks,providerText:shipment?providerLabel(shipment.provider):'',syncText:shipment?syncLabel(shipment.syncStatus):'',loading:false})
+   this.setData({order,shipment,packageShipments,tracks,providerText:shipment?providerLabel(shipment.provider):'',syncText:shipment?syncLabel(shipment.syncStatus):'',loading:false})
    this.startCountdown(shipment&&shipment.refreshRemainingSeconds)
   }catch(e){if(seq===this._seq)this.setData({loading:false,error:e.message||'物流信息读取失败'})}
  },

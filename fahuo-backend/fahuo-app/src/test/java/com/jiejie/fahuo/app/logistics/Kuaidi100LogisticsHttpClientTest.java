@@ -110,6 +110,36 @@ class Kuaidi100LogisticsHttpClientTest {
     }
 
     @Test
+    void signedMappingTrustsStateCodeAndRejectsNegatedText() throws Exception {
+        // Negated / pending phrasing must never map to signed (300003):
+        // downstream signing is irreversible and also triggers the signed SMS.
+        for (String context : List.of("等待签收", "快件未签收，请联系快递员", "签收异常，正在核实",
+                "包裹已到达驿站，请凭取件码签收", "签收中")) {
+            var tracks = Kuaidi100LogisticsHttpClient.parseTracksNode(JSON.readTree(
+                    "{\"state\":\"5\",\"data\":[{\"ftime\":\"2026-04-01 12:00:00\",\"context\":\""
+                            + context + "\",\"status\":\"派件\"}]}"));
+            assertNotEquals(300003, tracks.get(0).type(), context);
+        }
+        for (String context : List.of("签收失败，收件人不在", "收件人拒收", "快件退签")) {
+            var tracks = Kuaidi100LogisticsHttpClient.parseTracksNode(JSON.readTree(
+                    "{\"state\":\"5\",\"data\":[{\"ftime\":\"2026-04-01 12:00:00\",\"context\":\""
+                            + context + "\",\"status\":\"派件\"}]}"));
+            assertEquals(300004, tracks.get(0).type(), context);
+        }
+        // Completed-signing phrasing and the provider state code do sign.
+        for (String context : List.of("已签收，签收人：本人", "签收成功", "家人代签收")) {
+            var tracks = Kuaidi100LogisticsHttpClient.parseTracksNode(JSON.readTree(
+                    "{\"state\":\"5\",\"data\":[{\"ftime\":\"2026-04-01 12:00:00\",\"context\":\""
+                            + context + "\",\"status\":\"派件\"}]}"));
+            assertEquals(300003, tracks.get(0).type(), context);
+        }
+        var byState = Kuaidi100LogisticsHttpClient.parseTracksNode(JSON.readTree(
+                "{\"state\":\"3\",\"data\":[{\"ftime\":\"2026-04-01 12:00:00\","
+                        + "\"context\":\"快件已送达\",\"status\":\"签收\"}]}"));
+        assertEquals(300003, byState.get(0).type());
+    }
+
+    @Test
     void verifiesCallbackSignatureAndParsesPayload() throws Exception {
         String salt = "callback-salt-123";
         Kuaidi100LogisticsHttpClient client = new Kuaidi100LogisticsHttpClient(

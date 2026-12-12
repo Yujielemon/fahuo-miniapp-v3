@@ -12,6 +12,7 @@ import java.util.*;
 
 @Service
 public class AdminRefundRestockService {
+    private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AdminRefundRestockService.class);
     private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final AdminWarehouseService warehouse;private final OperationLogService logs;
     public AdminRefundRestockService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminWarehouseService warehouse,OperationLogService logs){
         this.jdbc=jdbc;
@@ -85,19 +86,54 @@ public class AdminRefundRestockService {
                 SELECT id,warehouse_id,status FROM order_fulfillment
                 WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
                 """,(r,n)->new MultiTask(r.getLong(1),r.getLong(2),r.getString(3)),m,o.id());
-            if(fulfillmentTasks.stream().anyMatch(t->!Set.of("WAITING","PICKING","PACKED").contains(t.status())))
+            if(fulfillmentTasks.stream().anyMatch(t->!Set.of("WAITING","PICKING","PACKED").contains(t.status()))) {
+                log.warn("[{}] restock blocked: MULTI task beyond PACKED {}",o.orderNo(),
+                        fulfillmentTasks.stream().map(t->t.id()+":"+t.status()).toList());
                 bad("RESTOCK_MULTI_FULFILLMENT","多仓任务已进入发货阶段，不能按未发货流程恢复库存");
+            }
             List<PackageState> packages=jdbc.query("""
                 SELECT id,status FROM logistics_package
                 WHERE merchant_id=? AND order_id=? ORDER BY fulfillment_id,id FOR UPDATE
                 """,(r,n)->new PackageState(r.getLong(1),r.getString(2)),m,o.id());
-            if(packages.stream().anyMatch(p->!Set.of("DRAFT","PACKED","CANCELLED").contains(p.status())))
+            if(packages.stream().anyMatch(p->!Set.of("DRAFT","PACKED","CANCELLED").contains(p.status()))) {
+                log.warn("[{}] restock blocked: package beyond PACKED {}",o.orderNo(),
+                        packages.stream().map(p->p.id()+":"+p.status()).toList());
                 bad("RESTOCK_MULTI_PACKAGE","订单包裹已进入发货或签收阶段，不能按未发货流程恢复库存");
+            }
+            List<Long> unresolvedPackageLabels=jdbc.query("""
+                SELECT l.id FROM logistics_package_label_order l
+                JOIN logistics_package p ON p.merchant_id=l.merchant_id
+                  AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
+                WHERE l.merchant_id=? AND p.order_id=? AND l.status IN ('PENDING','UNKNOWN')
+                ORDER BY l.fulfillment_id,l.package_id,l.id FOR UPDATE
+                """,(r,n)->r.getLong(1),m,o.id());
+            if(!unresolvedPackageLabels.isEmpty()) {
+                log.warn("[{}] restock blocked: unresolved package labels {}",o.orderNo(),unresolvedPackageLabels);
+                bad("RESTOCK_PACKAGE_LABEL_RESULT_UNKNOWN","包裹电子面单申请仍在处理中或结果未知，须先核对外部运单");
+            }
+            List<Long> activePackageWaybills=jdbc.query("""
+                SELECT w.id FROM logistics_package_waybill w
+                JOIN logistics_package p ON p.merchant_id=w.merchant_id
+                  AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+                WHERE w.merchant_id=? AND p.order_id=? AND w.status='ACTIVE'
+                ORDER BY w.fulfillment_id,w.package_id,w.id FOR UPDATE
+                """,(r,n)->r.getLong(1),m,o.id());
+            if(!activePackageWaybills.isEmpty()) {
+                log.warn("[{}] restock blocked: active package waybills {}",o.orderNo(),activePackageWaybills);
+                bad("RESTOCK_PACKAGE_WAYBILL_ACTIVE","仍有有效包裹电子面单，须先取消并核实所有包裹运单后才能恢复库存");
+            }
         }
         if(!OrderReservationIntegrity.matches(jdbc,m,o.id(),"DEDUCTED"))
             bad("RESTOCK_ITEMS","订单商品与原仓扣减明细不一致");
-        if(!(shipped?"SHIPPED":"PAID").equals(o.status())||!"PAID".equals(o.payment())||!(shipped?"SHIPPED":"UNFULFILLED").equals(o.fulfillment())||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0)
+        // P0-4: fully packed but unshipped MULTI orders (fulfillment PACKED)
+        // still restore through the unshipped flow.
+        boolean fulfillmentOk=shipped?"SHIPPED".equals(o.fulfillment())
+            :"UNFULFILLED".equals(o.fulfillment())||(multi&&"PACKED".equals(o.fulfillment()));
+        if(!(shipped?"SHIPPED":"PAID").equals(o.status())||!"PAID".equals(o.payment())||!fulfillmentOk||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0) {
+            log.warn("[{}] restock blocked: order state status={} fulfillment={} mode={}",
+                    o.orderNo(),o.status(),o.fulfillment(),o.fulfillmentMode());
             bad("RESTOCK_ORDER","仅正常全额付款且符合售后条件的订单可恢复");
+        }
         if(shipped&&jdbc.query("""
             SELECT c.id FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
             WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND' AND c.status='APPROVED'
@@ -187,7 +223,7 @@ public class AdminRefundRestockService {
         }
     }
     private Order lockOrder(long m,String no){
-        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9)):null);
+        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,warehouse_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode,order_no",r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9),r.getString(10)):null);
         if(o==null)missing();return o;
     }
     private Restock require(long m,long id,boolean lock){Restock r=jdbc.query(SELECT+" WHERE r.merchant_id=? AND r.id=?"+(lock?" FOR UPDATE OF r":""),rs->rs.next()?map(rs):null,m,id);if(r==null)missing();return r;}
@@ -196,7 +232,7 @@ public class AdminRefundRestockService {
     private void log(long m,long actor,String action,long id){logs.record(m,actor,"AFTERSALE",action,"REFUND_RESTOCK",id,"全额退款库存恢复复核",null,null);}
     private void bad(String code,String message){throw BusinessException.conflict(code,message);}
     private void missing(){throw BusinessException.notFound("RESTOCK_NOT_FOUND","售后记录不存在");}
-    private record Order(long id,long warehouseId,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reason,String fulfillmentMode){}
+    private record Order(long id,long warehouseId,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reason,String fulfillmentMode,String orderNo){}
     private record StockKey(long warehouseId,long skuId){}
     private record Payment(long id,String status,BigDecimal amount){}
     private record Refund(String status,BigDecimal amount){}

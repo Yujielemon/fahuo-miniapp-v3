@@ -334,8 +334,22 @@ public class Kuaidi100LogisticsHttpClient implements Kuaidi100LogisticsGateway {
 
     private static int mapActionType(int latestState, String itemStatus, String context) {
         String text = (itemStatus + " " + context).trim();
-        if (text.contains("退签") || text.contains("拒收") || text.contains("签收失败")) return 300004;
-        if (text.contains("签收") || latestState == 3) return 300003;
+        if (text.contains("退签") || text.contains("拒收") || text.contains("拒签")
+                || text.contains("签收失败") || text.contains("无法签收")
+                || text.contains("不能签收")) return 300004;
+        // Signed is irreversible downstream (package/task/order completion and
+        // the V49 signed SMS share this predicate), so never infer it from a
+        // bare "签收" substring: "等待签收/未签收/签收异常" must not sign.
+        // Trust the provider state code (3 = signed) first; text only counts
+        // for completed-signing phrasing with no negation present.
+        boolean negated = text.contains("未签收") || text.contains("等待签收")
+                || text.contains("待签收") || text.contains("签收异常")
+                || text.contains("签收中") || text.contains("请签收");
+        boolean signedText = "签收".equals(itemStatus.trim())
+                || text.contains("已签收") || text.contains("签收成功")
+                || text.contains("成功签收") || text.contains("本人签收")
+                || text.contains("代签收") || text.contains("签收人");
+        if (!negated && (latestState == 3 || signedText)) return 300003;
         if (text.contains("派送") || text.contains("派件") || latestState == 5) return 300002;
         if (text.contains("揽收") || text.contains("收件") || latestState == 1) return 100001;
         if (text.contains("疑难") || text.contains("滞留") || text.contains("退回") || latestState == 2 || latestState == 6) {

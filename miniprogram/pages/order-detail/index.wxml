@@ -28,6 +28,21 @@
       <button size="mini" bindtap="goLogistics">查看物流详情 ›</button>
     </view>
 
+    <view wx:if="{{order.packageShipments && order.packageShipments.length}}" class="section-card">
+      <view class="section-title">多仓包裹物流</view>
+      <view wx:for="{{order.packageShipments}}" wx:key="packageId" class="package-shipment">
+        <view class="item-name">{{item.warehouseName}} · {{item.packageNo}}</view>
+        <view class="item-code">状态：{{item.status === 'SIGNED' ? '已签收' : item.status === 'SHIPPED' ? '已发货' : item.status === 'PACKED' ? '已打包' : '待发货'}}</view>
+        <view wx:if="{{item.trackingNo}}">物流公司：{{item.carrierName}}</view>
+        <view wx:if="{{item.trackingNo}}">物流单号：{{item.trackingNo}}</view>
+        <view wx:if="{{item.shippedAt}}" class="item-code">商家确认发货：{{item.shippedAt}}</view>
+        <view wx:if="{{item.tracks.length}}" class="payment-hint">最新动态：{{item.tracks[0].description}}</view>
+        <view wx:elif="{{item.trackingNo}}" class="payment-hint">物流轨迹尚未同步，系统会按包裹独立更新。</view>
+        <view wx:else class="payment-hint">该包裹尚未申请面单或确认发货。</view>
+      </view>
+      <button size="mini" bindtap="goLogistics">查看全部包裹物流 ›</button>
+    </view>
+
     <view class="section-card" wx:if="{{order.paymentStatus === 'PAID'}}">
       <view class="section-title">售后服务</view>
       <view wx:if="{{aftersaleError}}" class="payment-hint">{{aftersaleError}}，请刷新订单后重试。</view>
