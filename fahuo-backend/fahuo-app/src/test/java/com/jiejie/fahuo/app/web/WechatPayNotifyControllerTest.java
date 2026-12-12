@@ -4,7 +4,6 @@ import com.jiejie.fahuo.app.service.ConsumerPaymentService;
 import com.jiejie.fahuo.app.wechat.WechatPayGateway;
 import com.wechat.pay.java.service.payments.model.Transaction;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpStatus;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.*;
@@ -24,7 +23,7 @@ class WechatPayNotifyControllerTest {
         var response = controller.notify("serial-1", "nonce-1", "signature-1",
                 "1730000000", "WECHATPAY2-SHA256-RSA2048", "{ \"resource\" : \"ciphertext\" }");
 
-        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(200, response.getStatusCode().value());
         verify(gateway).parseNotification("serial-1", "nonce-1", "signature-1",
                 "1730000000", "WECHATPAY2-SHA256-RSA2048", "{ \"resource\" : \"ciphertext\" }");
         verify(payments).handleVerifiedNotification(verified);
@@ -41,7 +40,7 @@ class WechatPayNotifyControllerTest {
         var response = new WechatPayNotifyController(gateway, payments)
                 .notify("serial", "nonce", "signature", "1730000000", null, "{\"resource\":\"bad\"}");
 
-        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, response.getStatusCode());
+        assertEquals(500, response.getStatusCode().value());
         verifyNoInteractions(payments);
     }
 }
