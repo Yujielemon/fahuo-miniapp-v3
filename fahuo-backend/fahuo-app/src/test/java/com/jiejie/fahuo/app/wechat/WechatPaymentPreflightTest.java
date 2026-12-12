@@ -80,9 +80,9 @@ class WechatPaymentPreflightTest {
         var generator=KeyPairGenerator.getInstance("RSA");generator.initialize(2048);
         var keys=generator.generateKeyPair();
         Path privateFile=directory.resolve("runtime-private.pem");
-        Files.writeString(privateFile,"-----BEGIN PRIVATE KEY-----\\n"
+        Files.writeString(privateFile,"-----BEGIN PRIVATE KEY-----\n"
                 +Base64.getEncoder().encodeToString(keys.getPrivate().getEncoded())
-                +"\\n-----END PRIVATE KEY-----");
+                +"\n-----END PRIVATE KEY-----");
         if(!Files.getFileStore(privateFile).supportsFileAttributeView("posix")) return;
         Files.setPosixFilePermissions(privateFile,PosixFilePermissions.fromString("rw-r-----"));
         var client=new WechatPayClient(true,"wx0123456789abcdef","1900000001","A".repeat(40),
