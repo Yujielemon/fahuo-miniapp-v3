@@ -559,6 +559,52 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals(2,consumerOrderView.packageShipments().size());
         assertTrue(consumerOrderView.packageShipments().stream().allMatch(p->"SIGNED".equals(p.status())));
 
+        // V51 return P0-1/P0-2: signed/completed MULTI order can return
+        // within the 7-day window; stock restocks per original warehouse.
+        var aftersale=new AdminAftersaleService(jdbc,transactionManager);
+        jdbc.update("UPDATE sales_order SET completed_at=DATE_SUB(NOW(3),INTERVAL 8 DAY) WHERE merchant_id=? AND id=?",
+                merchantId,orderId);
+        BusinessException expired=assertThrows(BusinessException.class,
+                ()->aftersale.submit(consumerPrincipal,orderNo,"签收超期退货"));
+        assertEquals("AFTERSALE_RETURN_WINDOW_EXPIRED",expired.getCode());
+        jdbc.update("UPDATE sales_order SET completed_at=NOW(3) WHERE merchant_id=? AND id=?",
+                merchantId,orderId);
+        var submitted=aftersale.submit(consumerPrincipal,orderNo,"签收后七天内退货");
+        assertEquals("RETURN_REFUND",submitted.type());
+        long inspector=insertStaff("v51-return-inspector");
+        long finance=insertStaff("v51-return-finance");
+        long reviewer2=insertStaff("v51-return-restock-reviewer");
+        aftersale.review(merchantId,submitted.id(),actorId,true,"同意退货","请寄回原仓并登记单号");
+        aftersale.sendReturn(consumerPrincipal,orderNo,submitted.id(),"shunfeng","SF-V51-RETURN-0001");
+        aftersale.inspect(merchantId,submitted.id(),inspector,"SELLABLE",true,"整单实物已收到且可售");
+        var approvedCase=aftersale.approve(merchantId,submitted.id(),finance,"资金审批通过");
+        assertNotNull(approvedCase.refundNo());
+        jdbc.update("UPDATE payment_refund SET status='SUCCESS' WHERE merchant_id=? AND out_refund_no=?",
+                merchantId,approvedCase.refundNo());
+        long skuId=jdbc.queryForObject("SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='V45IT-SKU'",
+                Long.class,merchantId);
+        var restocks=new com.jiejie.fahuo.app.service.AdminRefundRestockService(jdbc,transactionManager,
+                new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc,transactionManager,logs),logs);
+        var pendingRestock=restocks.submit(merchantId,actorId,
+                new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(
+                        orderNo,"v51-return-restock-0001","两仓退货实物均已核实可售",true));
+        var approvedRestock=restocks.review(merchantId,pendingRestock.id(),reviewer2,true,true,"逐仓复核通过");
+        assertEquals("APPROVED",approvedRestock.status());
+        assertEquals(10L,jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,warehouseA,skuId));
+        assertEquals(1L,jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,warehouseB,skuId));
+        assertEquals("REFUNDED",jdbc.queryForObject(
+                "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class,merchantId,orderId));
+        // Replay must not restock twice.
+        restocks.review(merchantId,pendingRestock.id(),reviewer2,true,true,"逐仓复核通过");
+        assertEquals(10L,jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class,merchantId,warehouseA,skuId));
+
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
     }
 
@@ -843,18 +889,7 @@ class V45PackageWaybillServiceIntegrationTest {
                 String.class, merchantId, orderId));
 
         var aftersale = new AdminAftersaleService(jdbc, transactionManager);
-        BusinessException submitBlocked = assertThrows(BusinessException.class,
-                () -> aftersale.submit(consumerPrincipal, orderNo, "部分发货后申请整单退款"));
-        assertEquals("AFTERSALE_PARTIAL_SHIPMENT", submitBlocked.getCode());
-        assertEquals(0, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM aftersale_case WHERE merchant_id=? AND order_id=?",
-                Integer.class, merchantId, orderId));
-        assertEquals(0, jdbc.queryForObject(
-                "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=?",
-                Integer.class, merchantId));
-
-        // Defense in depth: even a pre-existing ACCEPTED REFUND_ONLY case
-        // (inserted directly, as if approved before shipment) cannot be
+        // Defense in depth: a pre-existing ACCEPTED REFUND_ONLY case cannot be
         // finance-approved into a whole-order refund after partial shipment.
         BigDecimal payable = jdbc.queryForObject(
                 "SELECT payable_amount FROM sales_order WHERE merchant_id=? AND id=?",
@@ -865,27 +900,67 @@ class V45PackageWaybillServiceIntegrationTest {
                     (merchant_id,order_id,customer_id,case_type,status,reason,amount,reviewed_by,review_note)
                 VALUES(?,?,?,'REFUND_ONLY','ACCEPTED','部分发货前已受理的售后',?,?,'商家已审核')
                 """, merchantId, orderId, customerId, payable, actorId);
-        long caseId = jdbc.queryForObject(
+        long legacyCaseId = jdbc.queryForObject(
                 "SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=?",
                 Long.class, merchantId, orderId);
-        jdbc.update("""
-                INSERT INTO sys_staff
-                    (merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
-                VALUES(?, 'v50-p0-2-finance', 'test-only-hash', 'V50-P0-2 财务审批人', 1, 0, NOW(3))
-                """, merchantId);
-        long financeActor = jdbc.queryForObject(
-                "SELECT id FROM sys_staff WHERE merchant_id=? AND username='v50-p0-2-finance'",
-                Long.class, merchantId);
+        long financeActor = insertStaff("v50-p0-2-finance");
         BusinessException approveBlocked = assertThrows(BusinessException.class,
-                () -> aftersale.approve(merchantId, caseId, financeActor, "资金审批"));
+                () -> aftersale.approve(merchantId, legacyCaseId, financeActor, "资金审批"));
         assertEquals("AFTERSALE_PARTIAL_SHIPMENT", approveBlocked.getCode());
         assertEquals(0, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=?",
                 Integer.class, merchantId));
-        assertEquals("ACCEPTED", jdbc.queryForObject(
-                "SELECT status FROM aftersale_case WHERE merchant_id=? AND id=?",
-                String.class, merchantId, caseId));
+        jdbc.update("DELETE FROM aftersale_case WHERE merchant_id=? AND id=?", merchantId, legacyCaseId);
+
+        // V51 return P0-3: consumer refunds only the unshipped part
+        // (warehouse B package, 1 x 50.00, original shipping fee not refunded).
+        var partial = aftersale.submit(consumerPrincipal, orderNo, "部分发货退未发部分");
+        assertEquals("PARTIAL_REFUND", partial.type());
+        assertEquals(0, new BigDecimal("50.00").compareTo(partial.amount()));
+        aftersale.review(merchantId, partial.id(), actorId, true, "同意退未发部分", null);
+        var partialApproved = aftersale.approve(merchantId, partial.id(), financeActor, "资金审批通过");
+        assertNotNull(partialApproved.refundNo());
+        assertEquals("CANCELLED", packageStatus(packageB));
+        assertEquals("SHIPPED", packageStatus(packageA), "已发包裹不受影响");
+        assertEquals("CANCELLED", jdbc.queryForObject(
+                "SELECT status FROM order_fulfillment WHERE merchant_id=? AND id=?",
+                String.class, merchantId, fulfillmentB));
+        jdbc.update("UPDATE payment_refund SET status='SUCCESS' WHERE merchant_id=? AND out_refund_no=?",
+                merchantId, partialApproved.refundNo());
+        long skuId = jdbc.queryForObject(
+                "SELECT id FROM product_sku WHERE merchant_id=? AND sku_code='V45IT-SKU'",
+                Long.class, merchantId);
+        long stockBBefore = jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseB, skuId);
+        var restocks = new com.jiejie.fahuo.app.service.AdminRefundRestockService(jdbc, transactionManager,
+                new com.jiejie.fahuo.app.service.AdminWarehouseService(jdbc, transactionManager, logs), logs);
+        long restockReviewer = insertStaff("v51-partial-restock-reviewer");
+        var pendingRestock = restocks.submit(merchantId, actorId,
+                new com.jiejie.fahuo.app.service.AdminRefundRestockService.Command(
+                        orderNo, "v51-partial-restock-0001", "未发包裹实物已核实", true));
+        restocks.review(merchantId, pendingRestock.id(), restockReviewer, true, true, "复核通过");
+        assertEquals(stockBBefore + 1, jdbc.queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",
+                Long.class, merchantId, warehouseB, skuId));
+        assertEquals("PAID", jdbc.queryForObject(
+                "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class, merchantId, orderId), "部分退款不关单，已发部分继续履约");
+        assertEquals("PARTIALLY_SHIPPED", jdbc.queryForObject(
+                "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
+                String.class, merchantId, orderId));
         DIAGNOSTICS.verifyNoUnexpectedDeadlocks();
+    }
+
+    private long insertStaff(String username) {
+        jdbc.update("""
+                INSERT INTO sys_staff
+                    (merchant_id,username,password_hash,display_name,status,failed_login_count,password_changed_at)
+                VALUES(?, ?, 'test-only-hash', ?, 1, 0, NOW(3))
+                """, merchantId, username, username);
+        return jdbc.queryForObject(
+                "SELECT id FROM sys_staff WHERE merchant_id=? AND username=?",
+                Long.class, merchantId, username);
     }
 
     private static final class FakeLabelClient extends Kuaidi100ElectronicWaybillClient {

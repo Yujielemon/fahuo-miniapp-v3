@@ -60,8 +60,8 @@ public class AdminRefundRestockService {
             String result=approve?"APPROVED":"REJECTED";
             if(!"PENDING".equals(r.status())){if(result.equals(r.status())&&Objects.equals(r.reviewedBy(),actor)&&n.equals(r.reviewNote()))return r;bad("RESTOCK_STATE","恢复单已处理");}
             if(approve){
-                Map<StockKey,Long> quantities=validate(m,o);
-                if("MULTI".equals(o.fulfillmentMode()))cancelMultiFulfillmentTasks(m,o.id(),actor,id);
+                Plan plan=validate(m,o);Map<StockKey,Long> quantities=plan.quantities();
+                if(plan.cancelUnshippedMulti())cancelMultiFulfillmentTasks(m,o.id(),actor,id);
                 // All warehouses before any stock; original allocations are ordered by warehouse/SKU.
                 var warehouseIds=WarehouseStockLocks.orderedIds(quantities.keySet().stream().map(StockKey::warehouseId).toList());
                 var locked=WarehouseStockLocks.warehousesShared(jdbc,m,warehouseIds);
@@ -70,18 +70,28 @@ public class AdminRefundRestockService {
                 WarehouseStockLocks.stockRows(jdbc,m,quantities.keySet().stream()
                         .map(k->new WarehouseStockLocks.StockKey(k.warehouseId(),k.skuId())).toList());
                 for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,item.getKey().warehouseId(),item.getKey().skuId(),item.getValue(),id);
-                // Preserve historical PAID amount/status; order business status records refund closure.
-                if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED')",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
+                if(plan.partial()){
+                    // Shipped part stays live; only the unshipped part is
+                    // refunded/restocked, the order is not closed.
+                    log.info("[{}] partial restock approved restockId={} quantities={}",o.orderNo(),id,quantities);
+                }else{
+                    // Preserve historical PAID amount/status; order business status records refund closure.
+                    if(jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=? AND order_status IN ('PAID','SHIPPED','COMPLETED')",m,o.id())!=1)throw new IllegalStateException("订单状态发生变化");
+                }
             }
             jdbc.update("UPDATE refund_restock SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND id=?",result,actor,n,m,id);
             log(m,actor,approve?"APPROVE":"REJECT",id);return require(m,id,false);
         });
     }
-    private Map<StockKey,Long> validate(long m,Order o){
-        boolean shipped="SHIPPED".equals(o.fulfillment());
+    private Plan validate(long m,Order o){
+        // V51 return P0: shipped/signed MULTI whole-order returns restock per
+        // original warehouse; partially shipped orders restock only the
+        // cancelled unshipped packages. Idempotency: one active restock row
+        // per order (uk_restock_order) plus APPROVED replay short-circuit.
+        boolean shipped=Set.of("SHIPPED","SIGNED").contains(o.fulfillment());
+        boolean partial="PARTIALLY_SHIPPED".equals(o.fulfillment());
         boolean multi="MULTI".equals(o.fulfillmentMode());
-        if(multi){
-            if(shipped)bad("RESTOCK_MULTI_FULFILLMENT","多仓订单已发货，须待包裹级退货验收流程支持后恢复库存");
+        if(multi&&!shipped&&!partial){
             List<MultiTask> fulfillmentTasks=jdbc.query("""
                 SELECT id,warehouse_id,status FROM order_fulfillment
                 WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
@@ -127,18 +137,38 @@ public class AdminRefundRestockService {
             bad("RESTOCK_ITEMS","订单商品与原仓扣减明细不一致");
         // P0-4: fully packed but unshipped MULTI orders (fulfillment PACKED)
         // still restore through the unshipped flow.
-        boolean fulfillmentOk=shipped?"SHIPPED".equals(o.fulfillment())
-            :"UNFULFILLED".equals(o.fulfillment())||(multi&&"PACKED".equals(o.fulfillment()));
-        if(!(shipped?"SHIPPED":"PAID").equals(o.status())||!"PAID".equals(o.payment())||!fulfillmentOk||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0) {
+        boolean fulfillmentOk=shipped||partial
+            ||"UNFULFILLED".equals(o.fulfillment())||(multi&&"PACKED".equals(o.fulfillment()));
+        boolean statusOk=partial?"PAID".equals(o.status())
+            :shipped?Set.of("SHIPPED","COMPLETED").contains(o.status()):"PAID".equals(o.status());
+        if(!statusOk||!"PAID".equals(o.payment())||!fulfillmentOk||o.reason()!=null||o.paid().compareTo(o.payable())!=0||o.payable().signum()<=0) {
             log.warn("[{}] restock blocked: order state status={} fulfillment={} mode={}",
                     o.orderNo(),o.status(),o.fulfillment(),o.fulfillmentMode());
             bad("RESTOCK_ORDER","仅正常全额付款且符合售后条件的订单可恢复");
         }
+        BigDecimal expectedRefund=o.payable();long partialCaseId=0;
         if(shipped&&jdbc.query("""
             SELECT c.id FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
             WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND' AND c.status='APPROVED'
                 AND c.disposition='SELLABLE' AND r.status='SUCCESS' FOR UPDATE
             """,r->r.next()?r.getLong(1):null,m,o.id())==null)bad("RESTOCK_RETURN","已发货订单须完成整单可售退货验收及全额退款");
+        if(partial){
+            var partialCase=jdbc.query("""
+                SELECT c.id,c.amount FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
+                WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='PARTIAL_REFUND' AND c.status='APPROVED'
+                    AND r.status='SUCCESS' FOR UPDATE
+                """,r->r.next()?new Object[]{r.getLong(1),r.getBigDecimal(2)}:null,m,o.id());
+            if(partialCase==null)bad("RESTOCK_RETURN","部分发货订单须完成未发部分退款审批及退款成功");
+            partialCaseId=(Long)partialCase[0];expectedRefund=(BigDecimal)partialCase[1];
+            // Unshipped packages must already be cancelled by finance
+            // approval; a still-live unshipped package could ship later.
+            var liveUnshipped=jdbc.query("""
+                SELECT id FROM logistics_package
+                WHERE merchant_id=? AND order_id=? AND status IN ('DRAFT','PACKED')
+                ORDER BY fulfillment_id,id FOR UPDATE
+                """,(r,n)->r.getLong(1),m,o.id());
+            if(!liveUnshipped.isEmpty())bad("RESTOCK_MULTI_PACKAGE","未发货包裹尚未取消，不能恢复库存");
+        }
         var payments=jdbc.query("SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3)),m,o.id());
         var success=payments.stream().filter(p->"SUCCESS".equals(p.status())).toList();
         if(success.size()!=1||success.get(0).amount().compareTo(o.payable())!=0||payments.stream().anyMatch(p->!Set.of("SUCCESS","CLOSED","FAILED").contains(p.status())))bad("RESTOCK_PAYMENT","支付存在异常或未知结果");
@@ -147,7 +177,7 @@ public class AdminRefundRestockService {
             var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
             for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
         }
-        if(refunded.compareTo(o.payable())!=0)bad("RESTOCK_REFUND","须已核实全额退款成功");
+        if(refunded.compareTo(expectedRefund)!=0)bad("RESTOCK_REFUND",partial?"须已核实未发部分退款成功":"须已核实全额退款成功");
         // A provider order may already exist remotely while its response is still
         // pending/unknown locally. Do not cancel the shipping task or restore stock
         // until that external side effect has been reconciled.
@@ -159,9 +189,9 @@ public class AdminRefundRestockService {
         if(unresolvedLabels!=null&&unresolvedLabels>0)
             bad("RESTOCK_LABEL_RESULT_UNKNOWN","快递100电子面单申请仍在处理中或结果未知，须先核对外部运单后再审批库存恢复");
         var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,n)->new Task(r.getLong(1),r.getString(2)),m,o.id());
-        if(shipped&&tasks.size()!=1)bad("RESTOCK_SHIPPING","发货记录不完整");
+        if(shipped&&!multi&&tasks.size()!=1)bad("RESTOCK_SHIPPING","发货记录不完整");
         for(Task t:tasks){
-            if(shipped){if(!"SHIPPED".equals(t.status()))bad("RESTOCK_SHIPPING","发货记录不一致");continue;}
+            if(shipped||partial){if(!"SHIPPED".equals(t.status()))bad("RESTOCK_SHIPPING","发货记录不一致");continue;}
             if(!"CANCELLED".equals(t.status()))bad("RESTOCK_SHIPPING","须先取消未发货任务并核实实物");
             if(!jdbc.query("SELECT id FROM logistics_waybill WHERE merchant_id=? AND task_id=? AND status='ACTIVE' FOR UPDATE",(r,n)->r.getLong(1),m,t.id()).isEmpty())bad("RESTOCK_WAYBILL","仍有有效运单");
         }
@@ -182,8 +212,32 @@ public class AdminRefundRestockService {
         for(Deduction d:deductions){
             if((!multi&&d.warehouse()!=o.warehouseId())||d.onHand()>=0||d.onHand()!=d.reserved()||deducted.putIfAbsent(new StockKey(d.warehouse(),d.sku()),-d.onHand())!=null)bad("RESTOCK_DEDUCTION","原库存扣减流水异常");
         }
+        if(partial){
+            // Only the cancelled unshipped packages come back, per original
+            // warehouse; shipped packages keep their deduction.
+            Map<StockKey,Long> unshipped=new TreeMap<>(Comparator.comparingLong(StockKey::warehouseId).thenComparingLong(StockKey::skuId));
+            var rows=jdbc.query("""
+                SELECT p.warehouse_id,i.sku_id,SUM(pi.quantity)
+                FROM logistics_package p
+                JOIN logistics_package_item pi ON pi.merchant_id=p.merchant_id AND pi.package_id=p.id
+                JOIN sales_order_item i ON i.merchant_id=p.merchant_id AND i.id=pi.order_item_id
+                JOIN order_fulfillment_event e ON e.merchant_id=p.merchant_id
+                  AND e.fulfillment_id=p.fulfillment_id AND e.order_id=p.order_id
+                  AND e.action='PACKAGE_CANCEL' AND e.note LIKE ?
+                WHERE p.merchant_id=? AND p.order_id=? AND p.status='CANCELLED'
+                GROUP BY p.warehouse_id,i.sku_id ORDER BY p.warehouse_id,i.sku_id
+                """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getLong(3)},
+                "%售后单 #"+partialCaseId+" %",m,o.id());
+            for(Object[] row:rows)unshipped.merge(new StockKey((Long)row[0],(Long)row[1]),(Long)row[2],Math::addExact);
+            if(unshipped.isEmpty())bad("RESTOCK_ITEMS","没有已取消的未发货包裹可恢复");
+            for(var e:unshipped.entrySet())
+                if(deducted.getOrDefault(e.getKey(),0L)<e.getValue())
+                    bad("RESTOCK_DEDUCTION","原库存扣减流水与未发包裹不一致");
+            log.info("[{}] partial restock quantities={}",o.orderNo(),unshipped);
+            return new Plan(unshipped,true,false);
+        }
         if(!deducted.equals(quantities))bad("RESTOCK_DEDUCTION","原库存扣减流水与订单不一致");
-        return quantities;
+        return new Plan(quantities,false,multi&&!shipped);
     }
     private void cancelMultiFulfillmentTasks(long m,long orderId,long actor,long restockId){
         var packages=jdbc.query("""
@@ -232,6 +286,7 @@ public class AdminRefundRestockService {
     private void log(long m,long actor,String action,long id){logs.record(m,actor,"AFTERSALE",action,"REFUND_RESTOCK",id,"全额退款库存恢复复核",null,null);}
     private void bad(String code,String message){throw BusinessException.conflict(code,message);}
     private void missing(){throw BusinessException.notFound("RESTOCK_NOT_FOUND","售后记录不存在");}
+    private record Plan(Map<StockKey,Long> quantities,boolean partial,boolean cancelUnshippedMulti){}
     private record Order(long id,long warehouseId,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reason,String fulfillmentMode,String orderNo){}
     private record StockKey(long warehouseId,long skuId){}
     private record Payment(long id,String status,BigDecimal amount){}

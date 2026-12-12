@@ -13,6 +13,14 @@ import java.util.*;
 public class AdminAftersaleService {
     private static final org.slf4j.Logger log=org.slf4j.LoggerFactory.getLogger(AdminAftersaleService.class);
     private final JdbcTemplate jdbc;private final TransactionTemplate tx;
+    // V51 return P0 defaults, pending user confirmation: signed orders may
+    // apply for return within this many days after completion.
+    @org.springframework.beans.factory.annotation.Value("${fahuo.aftersale.return-window-days:7}")
+    private int returnWindowDays=7;
+    // Partial-shipment refund of the unshipped part: original shipping fee is
+    // not refunded by default; enable to refund it pro-rata by quantity.
+    @org.springframework.beans.factory.annotation.Value("${fahuo.aftersale.partial-refund-shipping-fee:false}")
+    private boolean partialRefundShippingFee=false;
     public AdminAftersaleService(JdbcTemplate jdbc,PlatformTransactionManager manager){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);}
     private static final String SELECT="""
         SELECT c.id,c.order_id,o.order_no,c.customer_id,c.case_type,c.status,c.reason,c.amount,c.reviewed_by,c.review_note,c.return_instruction,
@@ -46,13 +54,19 @@ public class AdminAftersaleService {
             if(o.customer()!=p.customerId())missing();
             Case prior=jdbc.query(SELECT+" WHERE c.merchant_id=? AND c.order_id=? AND c.active_order_id IS NOT NULL FOR UPDATE OF c",r->r.next()?map(r):null,m,o.id());
             if(prior!=null){if(prior.reason().equals(n))return consumer(prior);bad("AFTERSALE_EXISTS","已有售后申请");}
-            if("PARTIALLY_SHIPPED".equals(o.fulfillment())) {
-                log.warn("[{}] aftersale submit blocked: MULTI order partially shipped",o.orderNo());
-                bad("AFTERSALE_PARTIAL_SHIPMENT","多仓订单已部分发货，不能按未发货整单售后退款；请联系商家走退货退款审批");
+            // V51 return P0: partially shipped orders refund only the
+            // unshipped part; signed/completed orders enter return-refund
+            // within the configured window. Whole-order refund of a
+            // partially shipped order stays blocked (validatePayment).
+            String type;BigDecimal amount;
+            if("PARTIALLY_SHIPPED".equals(o.fulfillment())){type="PARTIAL_REFUND";amount=unshippedAmount(m,o);}
+            else if(Set.of("SHIPPED","SIGNED").contains(o.fulfillment())){
+                type="RETURN_REFUND";amount=o.payable();
+                if("SIGNED".equals(o.fulfillment()))requireWithinReturnWindow(o);
             }
-            String type="SHIPPED".equals(o.fulfillment())?"RETURN_REFUND":"REFUND_ONLY";
+            else{type="REFUND_ONLY";amount=o.payable();}
             validatePayment(m,o,type);
-            jdbc.update("INSERT INTO aftersale_case(merchant_id,order_id,customer_id,case_type,reason,amount) VALUES(?,?,?,?,?,?)",m,o.id(),p.customerId(),type,n,o.payable());
+            jdbc.update("INSERT INTO aftersale_case(merchant_id,order_id,customer_id,case_type,reason,amount) VALUES(?,?,?,?,?,?)",m,o.id(),p.customerId(),type,n,amount);
             long id=Objects.requireNonNull(jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class));
             event(m,id,"CONSUMER",p.customerId(),"SUBMIT");
             log.info("[{}] aftersale submitted caseId={} type={}",o.orderNo(),id,type);
@@ -130,8 +144,9 @@ public class AdminAftersaleService {
             Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
             if("APPROVED".equals(c.status())){if(Objects.equals(c.financeBy(),actor)&&n.equals(c.financeNote()))return c;bad("AFTERSALE_STATE","资金已审批");}
             if(Objects.equals(c.reviewedBy(),actor)||Objects.equals(c.inspectedBy(),actor))bad("AFTERSALE_SELF_REVIEW","资金审批人与商家审核及验收人必须独立");
-            if("REFUND_ONLY".equals(c.type())?!"ACCEPTED".equals(c.status()):!"INSPECTED".equals(c.status()))bad("AFTERSALE_STATE","尚未完成售后审核或退货验收");
+            if("RETURN_REFUND".equals(c.type())?!"INSPECTED".equals(c.status()):!"ACCEPTED".equals(c.status()))bad("AFTERSALE_STATE","尚未完成售后审核或退货验收");
             Payment payment=validatePayment(m,o,c.type());
+            if("PARTIAL_REFUND".equals(c.type()))preparePartialRefund(m,o,c,actor);
             if("REFUND_ONLY".equals(c.type())){
                 var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,k)->new Task(r.getLong(1),r.getString(2)),m,o.id());
                 for(Task t:tasks){
@@ -167,7 +182,7 @@ public class AdminAftersaleService {
                 }
             }
             String refund=UUID.randomUUID().toString().replace("-","");
-            jdbc.update("INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason) VALUES(?,?,?,?,?,?,?)",m,payment.id(),actor,"aftersale-"+refund,refund,c.amount(),"整单售后退款");
+            jdbc.update("INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason) VALUES(?,?,?,?,?,?,?)",m,payment.id(),actor,"aftersale-"+refund,refund,c.amount(),"PARTIAL_REFUND".equals(c.type())?"部分发货未发部分退款":"整单售后退款");
             jdbc.update("UPDATE aftersale_case SET status='APPROVED',finance_by=?,finance_note=?,refund_no=? WHERE merchant_id=? AND id=?",actor,n,refund,m,id);
             event(m,id,"STAFF",actor,"FINANCE_APPROVE");
             log.info("[{}] aftersale finance approved caseId={} type={} refundNo={}",o.orderNo(),id,c.type(),refund);
@@ -180,7 +195,8 @@ public class AdminAftersaleService {
             Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
             if(!"APPROVED".equals(c.status())||!"QUARANTINE".equals(c.disposition())||!"SUCCESS".equals(c.refundStatus()))bad("AFTERSALE_QUARANTINE","须确认隔离商品及全额退款成功");
             if("REFUNDED".equals(o.status()))return c;
-            if(!"SHIPPED".equals(o.status())||!"SHIPPED".equals(o.fulfillment())||o.reviewReason()!=null||o.paid().compareTo(c.amount())!=0)bad("AFTERSALE_ORDER","订单存在异常，须人工核实");
+            boolean signedOrder="COMPLETED".equals(o.status())&&"SIGNED".equals(o.fulfillment());
+            if((!"SHIPPED".equals(o.status())||!"SHIPPED".equals(o.fulfillment()))&&!signedOrder||o.reviewReason()!=null||o.paid().compareTo(c.amount())!=0)bad("AFTERSALE_ORDER","订单存在异常，须人工核实");
             if(Objects.equals(c.inspectedBy(),actor))bad("AFTERSALE_SELF_REVIEW","隔离结案须独立复核");
             jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=?",m,o.id());
             event(m,id,"STAFF",actor,"QUARANTINE_CLOSE");return require(m,id,false);
@@ -188,19 +204,25 @@ public class AdminAftersaleService {
     }
     private Payment validatePayment(long m,Order o,String type){
         boolean shipped="RETURN_REFUND".equals(type);
+        boolean partial="PARTIAL_REFUND".equals(type);
         // P0-4: a fully packed MULTI order (fulfillment PACKED, nothing shipped)
-        // is still an unshipped whole-order refund. PARTIALLY_SHIPPED never is.
-        boolean fulfillmentOk=shipped?"SHIPPED".equals(o.fulfillment())
-            :Set.of("UNFULFILLED","PACKED").contains(o.fulfillment());
-        if(!(shipped?"SHIPPED":"PAID").equals(o.status())||!fulfillmentOk
-            ||!"PAID".equals(o.payment())||o.reviewReason()!=null||o.payable().signum()<=0||o.paid().compareTo(o.payable())!=0) {
-            if(!shipped&&"PARTIALLY_SHIPPED".equals(o.fulfillment())) {
-                log.warn("[{}] aftersale blocked: MULTI order partially shipped",o.orderNo());
+        // is still an unshipped whole-order refund. PARTIALLY_SHIPPED never is;
+        // it only supports PARTIAL_REFUND of the unshipped part (V51 return P0).
+        // Signed/completed orders stay in RETURN_REFUND so an in-flight case
+        // submitted before signing does not deadlock when signing lands.
+        boolean stateOk;
+        if(shipped)stateOk=("SHIPPED".equals(o.status())&&"SHIPPED".equals(o.fulfillment()))
+            ||("COMPLETED".equals(o.status())&&"SIGNED".equals(o.fulfillment()));
+        else if(partial)stateOk="PAID".equals(o.status())&&"PARTIALLY_SHIPPED".equals(o.fulfillment());
+        else stateOk="PAID".equals(o.status())&&Set.of("UNFULFILLED","PACKED").contains(o.fulfillment());
+        if(!stateOk||!"PAID".equals(o.payment())||o.reviewReason()!=null||o.payable().signum()<=0||o.paid().compareTo(o.payable())!=0) {
+            if(!partial&&"PARTIALLY_SHIPPED".equals(o.fulfillment())) {
+                log.warn("[{}] aftersale blocked: MULTI order partially shipped type={}",o.orderNo(),type);
                 bad("AFTERSALE_PARTIAL_SHIPMENT","多仓订单已部分发货，不能按未发货整单售后退款；请联系商家走退货退款审批");
             }
-            bad("AFTERSALE_ORDER","仅正常全额已付款订单支持整单售后");
+            bad("AFTERSALE_ORDER","仅正常全额已付款订单支持售后");
         }
-        if(!shipped&&"MULTI".equals(o.fulfillmentMode()))requireNoShippedPackage(m,o);
+        if(!shipped&&!partial&&"MULTI".equals(o.fulfillmentMode()))requireNoShippedPackage(m,o);
         var payments=jdbc.query("SELECT id,status,amount,currency,payment_channel,transaction_id FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",
             (r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3),r.getString(4),r.getString(5),r.getString(6)),m,o.id());
         var successful=payments.stream().filter(x->"SUCCESS".equals(x.status())).toList();
@@ -209,6 +231,110 @@ public class AdminAftersaleService {
         if(p.amount().compareTo(o.payable())!=0||!"CNY".equals(p.currency())||!"WECHAT".equals(p.channel())||p.transaction()==null||p.transaction().isBlank())bad("AFTERSALE_PAYMENT","支付金额或身份异常");
         for(Payment x:payments)if(!jdbc.query("SELECT id FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(r,n)->r.getLong(1),m,x.id()).isEmpty())bad("AFTERSALE_REFUND_EXISTS","已有退款记录，请走人工核实");
         return p;
+    }
+    private void requireWithinReturnWindow(Order o){
+        LocalDateTime signedAt=o.completedAt()!=null?o.completedAt():o.updatedAt();
+        if(signedAt==null||LocalDateTime.now().isAfter(signedAt.plusDays(Math.max(0,returnWindowDays)))) {
+            log.warn("[{}] aftersale return window expired signedAt={} windowDays={}",o.orderNo(),signedAt,returnWindowDays);
+            bad("AFTERSALE_RETURN_WINDOW_EXPIRED","已超过签收后"+Math.max(0,returnWindowDays)+"天退货申请期限，请联系商家处理");
+        }
+    }
+    // Unshipped part amount: package items of DRAFT/PACKED packages at order
+    // unit prices, discount allocated pro-rata; original shipping fee only
+    // when configured (default: not refunded, pending user confirmation).
+    private BigDecimal unshippedAmount(long m,Order o){
+        var rows=jdbc.query("""
+            SELECT COALESCE(SUM(pi.quantity*i.unit_price),0),COALESCE(SUM(pi.quantity),0)
+            FROM logistics_package p
+            JOIN logistics_package_item pi ON pi.merchant_id=p.merchant_id AND pi.package_id=p.id
+            JOIN sales_order_item i ON i.merchant_id=p.merchant_id AND i.id=pi.order_item_id
+            WHERE p.merchant_id=? AND p.order_id=? AND p.status IN ('DRAFT','PACKED')
+            """,(r,n)->new BigDecimal[]{r.getBigDecimal(1),BigDecimal.valueOf(r.getLong(2))},m,o.id());
+        BigDecimal line=rows.get(0)[0];long qty=rows.get(0)[1].longValue();
+        if(line.signum()<=0||qty<=0)bad("AFTERSALE_PARTIAL_EMPTY","没有可退的未发货包裹");
+        BigDecimal amount=line;
+        if(o.itemAmount().signum()>0&&o.discountAmount().signum()>0)
+            amount=line.multiply(o.itemAmount().subtract(o.discountAmount()))
+                .divide(o.itemAmount(),2,java.math.RoundingMode.HALF_UP);
+        if(partialRefundShippingFee&&o.shippingFee().signum()>0){
+            long totalQty=Objects.requireNonNull(jdbc.queryForObject(
+                "SELECT COALESCE(SUM(quantity),0) FROM sales_order_item WHERE merchant_id=? AND order_id=?",
+                Long.class,m,o.id()));
+            if(totalQty>0)amount=amount.add(o.shippingFee().multiply(BigDecimal.valueOf(qty))
+                .divide(BigDecimal.valueOf(totalQty),2,java.math.RoundingMode.HALF_UP));
+        }
+        amount=amount.setScale(2,java.math.RoundingMode.HALF_UP);
+        if(amount.signum()<=0||amount.compareTo(o.payable())>=0)
+            bad("AFTERSALE_PARTIAL_AMOUNT","未发部分退款金额异常，请联系商家核实");
+        log.info("[{}] partial refund amount={} unshippedQty={} shippingRefunded={}",
+                o.orderNo(),amount,qty,partialRefundShippingFee);
+        return amount;
+    }
+    // Finance approval of a partial refund first cancels the unshipped
+    // packages/tasks so nothing can ship after money moves; unresolved or
+    // ACTIVE package labels block, mirroring the whole-order path.
+    private void preparePartialRefund(long m,Order o,Case c,long actor){
+        BigDecimal expected=unshippedAmount(m,o);
+        if(expected.compareTo(c.amount())!=0) {
+            log.warn("[{}] partial refund amount changed case={} expected={}",o.orderNo(),c.amount(),expected);
+            bad("AFTERSALE_PARTIAL_AMOUNT","未发部分金额已变化，请重新核实售后申请");
+        }
+        var unresolved=jdbc.query("""
+            SELECT l.id FROM logistics_package_label_order l
+            JOIN logistics_package p ON p.merchant_id=l.merchant_id
+              AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
+            WHERE l.merchant_id=? AND p.order_id=? AND p.status IN ('DRAFT','PACKED')
+              AND l.status IN ('PENDING','UNKNOWN')
+            ORDER BY l.fulfillment_id,l.package_id,l.id FOR UPDATE
+            """,(r,k)->r.getLong(1),m,o.id());
+        if(!unresolved.isEmpty())bad("AFTERSALE_PACKAGE_LABEL_UNKNOWN","未发货包裹电子面单结果未知，须先核对外部运单");
+        var active=jdbc.query("""
+            SELECT w.id FROM logistics_package_waybill w
+            JOIN logistics_package p ON p.merchant_id=w.merchant_id
+              AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
+            WHERE w.merchant_id=? AND p.order_id=? AND p.status IN ('DRAFT','PACKED') AND w.status='ACTIVE'
+            ORDER BY w.fulfillment_id,w.package_id,w.id FOR UPDATE
+            """,(r,k)->r.getLong(1),m,o.id());
+        if(!active.isEmpty())bad("AFTERSALE_PACKAGE_WAYBILL_ACTIVE","未发货包裹仍有有效电子面单，须先取消并核实");
+        var packages=jdbc.query("""
+            SELECT id,fulfillment_id,warehouse_id,status,package_no FROM logistics_package
+            WHERE merchant_id=? AND order_id=? AND status IN ('DRAFT','PACKED')
+            ORDER BY fulfillment_id,id FOR UPDATE
+            """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5)},m,o.id());
+        for(Object[] parcel:packages){
+            if(jdbc.update("UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3) WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status=?",
+                    actor,m,parcel[1],parcel[0],parcel[3])!=1)
+                throw new IllegalStateException("部分退款审批时包裹状态发生变化");
+            jdbc.update("""
+                INSERT INTO order_fulfillment_event
+                    (merchant_id,fulfillment_id,order_id,warehouse_id,operator_id,actor_type,action,note)
+                VALUES(?,?,?,?,?,'STAFF','PACKAGE_CANCEL',?)
+                """,m,parcel[1],o.id(),parcel[2],actor,
+                    "["+o.orderNo()+"/"+parcel[4]+"] 部分发货退未发部分，售后单 #"+c.id()+" 资金审批取消未发货包裹");
+            log.info("[{}/{}] partial refund cancelled unshipped package caseId={}",o.orderNo(),parcel[4],c.id());
+        }
+        // Tasks whose packages are now all cancelled/shipped keep shipped
+        // state; a task with no shipped package is cancelled outright.
+        var tasks=jdbc.query("""
+            SELECT id,warehouse_id,status FROM order_fulfillment
+            WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
+            ORDER BY id FOR UPDATE
+            """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getString(3)},m,o.id());
+        for(Object[] task:tasks){
+            long shippedPkgs=Objects.requireNonNull(jdbc.queryForObject("""
+                SELECT COUNT(*) FROM logistics_package
+                WHERE merchant_id=? AND fulfillment_id=? AND status IN ('SHIPPED','SIGNED')
+                """,Long.class,m,task[0]));
+            if(shippedPkgs>0)continue;
+            if(jdbc.update("UPDATE order_fulfillment SET status='CANCELLED' WHERE merchant_id=? AND id=? AND status=?",
+                    m,task[0],task[2])!=1)throw new IllegalStateException("部分退款审批时履约任务状态发生变化");
+            jdbc.update("""
+                INSERT INTO order_fulfillment_event
+                    (merchant_id,fulfillment_id,order_id,warehouse_id,operator_id,actor_type,action,note)
+                VALUES(?,?,?,?,?,'STAFF','CANCEL_REFUND',?)
+                """,m,task[0],o.id(),task[1],actor,
+                    "["+o.orderNo()+"] 部分发货退未发部分，售后单 #"+c.id()+" 资金审批取消未发货任务");
+        }
     }
     // Defense in depth for REFUND_ONLY on MULTI: even if order-level status
     // lags, any shipped/signed task or package blocks a whole-order refund.
@@ -236,8 +362,8 @@ public class AdminAftersaleService {
     }
     private Order lockOrder(long m,String no){
         if(no==null||no.isBlank()||no.length()>32)missing();
-        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,customer_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode,order_no",
-            r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9),r.getString(10)):null);
+        Order o=SalesOrderLock.byNumber(jdbc,m,no,"id,customer_id,order_status,payment_status,fulfillment_status,paid_amount,payable_amount,payment_review_reason,fulfillment_mode,order_no,completed_at,updated_at,item_amount,discount_amount,shipping_fee",
+            r->r.next()?new Order(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getBigDecimal(6),r.getBigDecimal(7),r.getString(8),r.getString(9),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class),r.getBigDecimal(13),r.getBigDecimal(14),r.getBigDecimal(15)):null);
         if(o==null)missing();return o;
     }
     private void own(ConsumerPrincipal p,Order o,Case c){if(o.customer()!=p.customerId()||c.customerId()!=p.customerId()||c.orderId()!=o.id())missing();}
@@ -252,7 +378,7 @@ public class AdminAftersaleService {
     private void event(long m,long id,String type,long actor,String action){jdbc.update("INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action) VALUES(?,?,?,?,?)",m,id,type,actor,action);}
     private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
     private void missing(){throw BusinessException.notFound("AFTERSALE_NOT_FOUND","售后订单不存在");}
-    private record Order(long id,long customer,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reviewReason,String fulfillmentMode,String orderNo){}
+    private record Order(long id,long customer,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reviewReason,String fulfillmentMode,String orderNo,LocalDateTime completedAt,LocalDateTime updatedAt,BigDecimal itemAmount,BigDecimal discountAmount,BigDecimal shippingFee){}
     private record Payment(long id,String status,BigDecimal amount,String currency,String channel,String transaction){}
     private record Task(long id,String status){}
     public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus){}

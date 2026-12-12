@@ -175,7 +175,7 @@ public class AdminRefundService {
                 throw BusinessException.notFound("REFUND_NOT_FOUND","退款记录缺失");
             RefundRow r=find(m,no,true);
             if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款记录缺失");
-            if(Set.of("CREATING","UNKNOWN").contains(r.status())&&!Set.of("PAID","SHIPPED").contains(state))
+            if(Set.of("CREATING","UNKNOWN").contains(r.status())&&!Set.of("PAID","SHIPPED","COMPLETED").contains(state))
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","订单出现异常，先核实原退款");
             // Defense in depth: a REFUND_ONLY approval must never execute once a
             // MULTI package has shipped, even if approval predates the shipment.

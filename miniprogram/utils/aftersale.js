@@ -4,7 +4,7 @@ const ACTION_LABELS={SUBMIT:'提交售后申请',CANCEL:'撤销售后申请',ACC
 function decorateCase(c){
  if(!c)return null
  const n=Number(c.amount)
- return {...c,typeLabel:c.type==='RETURN_REFUND'?'退货退款':'仅退款',statusLabel:CASE_LABELS[c.status]||'状态待核实',
+ return {...c,typeLabel:c.type==='RETURN_REFUND'?'退货退款':c.type==='PARTIAL_REFUND'?'未发部分退款':'仅退款',statusLabel:CASE_LABELS[c.status]||'状态待核实',
   refundLabel:REFUND_LABELS[c.refundStatus]||(c.status==='APPROVED'?'退款已批准，等待执行结果':''),amountLabel:Number.isFinite(n)?n.toFixed(2):'—',
   createdText:String(c.createdAt||'').replace('T',' ').slice(0,19)}
 }
@@ -15,7 +15,7 @@ function decorateEvents(rows){
   timeText:String(e.createdAt||'').replace('T',' ').slice(0,19)}))
 }
 function canApply(order,c){
- return !!order&&order.paymentStatus==='PAID'&&['PAID','SHIPPED'].includes(order.orderStatus)&&(!c||['REJECTED','CANCELLED'].includes(c.status))
+ return !!order&&order.paymentStatus==='PAID'&&['PAID','SHIPPED','COMPLETED'].includes(order.orderStatus)&&(!c||['REJECTED','CANCELLED'].includes(c.status))
 }
-function applyLabel(order){return order&&order.orderStatus==='SHIPPED'?'提交退货退款申请':'提交仅退款申请'}
+function applyLabel(order){if(order&&order.fulfillmentStatus==='PARTIALLY_SHIPPED')return '提交未发部分退款申请';return order&&['SHIPPED','COMPLETED'].includes(order.orderStatus)?'提交退货退款申请':'提交仅退款申请'}
 module.exports={decorateCase,decorateEvents,canApply,applyLabel}
