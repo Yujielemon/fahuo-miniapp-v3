@@ -148,11 +148,16 @@ public class AdminOrderService {
             if(!"PENDING_PAYMENT".equals(order.orderStatus())||!"UNPAID".equals(order.paymentStatus())
                     ||!"UNFULFILLED".equals(order.fulfillmentStatus()))
                 throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED","仅未付款订单可以指定发货仓库");
-            if(targetWarehouseId==order.warehouseId())return require(m,no);
             if(!OrderReservationIntegrity.matches(jdbc,m,order.id(),"RESERVED"))
                 throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED","订单库存预占不完整，无法指定仓库，请先核对预占");
             List<OrderReservationIntegrity.Aggregate> oldReservations=
                     OrderReservationIntegrity.reservedAggregates(jdbc,m,order.id());
+            // V45-4 W09: assigning a MULTI order to its primary warehouse
+            // must consolidate the reservations there, not silently no-op.
+            // Only an order already fully reserved at the target is a no-op.
+            if(targetWarehouseId==order.warehouseId()
+                    &&oldReservations.stream().allMatch(r->r.warehouseId()==targetWarehouseId))
+                return require(m,no);
             if(oldReservations.isEmpty())
                 throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED","订单没有库存预占，无法指定仓库");
             Map<Long,Long> demand=new LinkedHashMap<>();
