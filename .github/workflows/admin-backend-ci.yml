@@ -36,6 +36,7 @@ on:
       - fix/p0-3-fulfillment-task-repair
       - fix/v50-p0-2-package-fulfillment
       - fix/v51-return-p0
+      - fix/v51-return-p1
   pull_request:
     branches:
       - main
@@ -151,6 +152,11 @@ jobs:
                   "TEST-com.jiejie.fahuo.app.integration.V40ParentRowLockScopeTest.xml",
                   6,
                   "V40-2A parent row lock scope concurrency suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V51ReturnP1IntegrationTest.xml",
+                  6,
+                  "V51 return P1 MySQL integration suite",
               ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")

@@ -19,6 +19,18 @@ public class AdminRefundController {
     public ApiResponse<AdminRefundService.RefundView> create(@AuthenticationPrincipal StaffPrincipal staff,@RequestBody CreateRequest request){
         return ApiResponse.success(refunds.retryLegacy(staff.merchantId(),request.outTradeNo(),request.amount(),request.reason(),request.idempotencyKey()));
     }
+    // V51 P1: partial refund (amount < payment) and PAYMENT_REVIEW full
+    // refund entry points; both go through AdminRefundService.create rules.
+    @PostMapping("/partial")
+    @PreAuthorize("hasAuthority('REFUND_MANAGE')")
+    public ApiResponse<AdminRefundService.RefundView> partial(@AuthenticationPrincipal StaffPrincipal staff,@RequestBody CreateRequest request){
+        return ApiResponse.success(refunds.create(staff.merchantId(),staff.staffId(),request.outTradeNo(),request.amount(),request.reason(),request.idempotencyKey()));
+    }
+    @PostMapping("/review")
+    @PreAuthorize("hasAuthority('REFUND_MANAGE')")
+    public ApiResponse<AdminRefundService.RefundView> review(@AuthenticationPrincipal StaffPrincipal staff,@RequestBody CreateRequest request){
+        return ApiResponse.success(refunds.create(staff.merchantId(),staff.staffId(),request.outTradeNo(),request.amount(),request.reason(),request.idempotencyKey()));
+    }
     @GetMapping
     @PreAuthorize("hasAuthority('REFUND_READ')")
     public ApiResponse<List<AdminRefundService.RefundView>> list(@AuthenticationPrincipal StaffPrincipal staff,

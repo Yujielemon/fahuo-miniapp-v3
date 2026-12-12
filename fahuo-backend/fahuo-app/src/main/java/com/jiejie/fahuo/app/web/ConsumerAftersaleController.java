@@ -54,6 +54,28 @@ public class ConsumerAftersaleController {
         return ApiResponse.success(service.sendReturn(principal, no, id, command.carrier(), command.tracking()));
     }
 
+    // V51 P1: per-SKU partial refund and exchange (多退少补).
+    @PostMapping("/partial")
+    public ApiResponse<AdminAftersaleService.ConsumerView> submitPartial(
+            @AuthenticationPrincipal ConsumerPrincipal principal, @PathVariable String no,
+            @RequestBody Partial command) {
+        return ApiResponse.success(service.submitPartialItems(principal, no, command.reason(),
+                command.items() == null ? null : command.items().stream()
+                        .map(i -> new AdminAftersaleService.ItemQty(i.orderItemId(), i.quantity()))
+                        .toList()));
+    }
+
+    @PostMapping("/exchange")
+    public ApiResponse<AdminAftersaleService.ConsumerView> submitExchange(
+            @AuthenticationPrincipal ConsumerPrincipal principal, @PathVariable String no,
+            @RequestBody Exchange command) {
+        return ApiResponse.success(service.submitExchange(principal, no, command.reason(),
+                command.orderItemId(), command.exchangeSkuId(), command.quantity()));
+    }
+
     public record Reason(String reason) {}
+    public record Partial(String reason, List<Item> items) {}
+    public record Item(long orderItemId, int quantity) {}
+    public record Exchange(String reason, long orderItemId, long exchangeSkuId, int quantity) {}
     public record Tracking(String carrier, String tracking) {}
 }

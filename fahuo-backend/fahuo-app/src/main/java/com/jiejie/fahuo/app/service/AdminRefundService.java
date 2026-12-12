@@ -24,9 +24,19 @@ public class AdminRefundService {
     private final JdbcTemplate jdbc;
     private final WechatRefundGateway gateway;
     private final TransactionTemplate tx;
+    private final com.jiejie.fahuo.system.service.OperationLogService logs;
     public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager) {
+        this(jdbc,gateway,manager,null);
+    }
+    @org.springframework.beans.factory.annotation.Autowired
+    public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager,
+            com.jiejie.fahuo.system.service.OperationLogService logs) {
         this.jdbc = jdbc; this.gateway = gateway; this.tx = new TransactionTemplate(manager);
         this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
+        this.logs = logs;
+    }
+    private void opLog(long m,long actor,String action,String desc){
+        if(logs!=null&&actor>0)logs.record(m,actor,"REFUND",action,"PAYMENT_REFUND",null,desc,null,null);
     }
 
     public RefundView create(long merchantId, long operatorId, String tradeNo, BigDecimal amount, String reason, String key) {
@@ -43,8 +53,8 @@ public class AdminRefundService {
             Long orderId = jdbc.query("SELECT order_id FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?",
                     rs -> rs.next() ? rs.getLong(1) : null, merchantId, tradeNo);
             if (orderId == null) throw BusinessException.notFound("PAYMENT_NOT_FOUND","支付单不存在");
-            OrderRow order = SalesOrderLock.byId(jdbc,merchantId,orderId,"order_status,payment_status,fulfillment_status,fulfillment_mode",
-                    rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4)) : null);
+            OrderRow order = SalesOrderLock.byId(jdbc,merchantId,orderId,"order_status,payment_status,fulfillment_status,fulfillment_mode,order_no",
+                    rs -> rs.next() ? new OrderRow(rs.getString(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5)) : null);
             PaymentRow p = jdbc.query("""
                     SELECT id,transaction_id,amount,status,currency FROM payment_transaction
                     WHERE merchant_id=? AND out_trade_no=? FOR UPDATE
@@ -57,7 +67,12 @@ public class AdminRefundService {
                     throw BusinessException.conflict("REFUND_IDEMPOTENCY_CONFLICT","退款幂等键已用于其他请求");
                 return existing;
             }
-            if(order!=null&&"MULTI".equals(order.fulfillmentMode())) {
+            boolean shippedOrder = order != null && ("SHIPPED".equals(order.status())
+                    || "COMPLETED".equals(order.status())
+                    || Set.of("SHIPPED","SIGNED","PARTIALLY_SHIPPED").contains(order.fulfillment()));
+            // Whole-order money on a shipped MULTI order goes through
+            // return-refund approval, never direct creation.
+            if(order!=null&&"MULTI".equals(order.fulfillmentMode())&&amount.compareTo(p.amount())>=0) {
                 List<Long> shippedTasks=jdbc.query("""
                     SELECT id FROM order_fulfillment
                     WHERE merchant_id=? AND order_id=? AND status IN ('PARTIALLY_SHIPPED','SHIPPED','PARTIALLY_SIGNED','SIGNED')
@@ -79,14 +94,14 @@ public class AdminRefundService {
             // restock. Refunding first deadlocks recovery: restock is blocked
             // by the UNKNOWN label while label reconcile is blocked by the
             // refunded order state, so stock can never be restored.
-            List<Long> unresolvedLabels=jdbc.query("""
+            List<Long> unresolvedLabels=shippedOrder?new java.util.ArrayList<>():jdbc.query("""
                 SELECT l.id FROM logistics_package_label_order l
                 JOIN logistics_package p ON p.merchant_id=l.merchant_id
                   AND p.fulfillment_id=l.fulfillment_id AND p.id=l.package_id
                 WHERE l.merchant_id=? AND p.order_id=? AND l.status IN ('PENDING','UNKNOWN')
                 ORDER BY l.fulfillment_id,l.package_id,l.id FOR UPDATE
                 """,(rs,n)->rs.getLong(1),merchantId,orderId);
-            unresolvedLabels.addAll(jdbc.query("""
+            if(!shippedOrder)unresolvedLabels.addAll(jdbc.query("""
                 SELECT l.id FROM logistics_label_order l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                 WHERE l.merchant_id=? AND t.order_id=? AND l.status IN ('PENDING','UNKNOWN')
@@ -96,14 +111,14 @@ public class AdminRefundService {
                 log.warn("refund create blocked: order {} unresolved labels {}",orderId,unresolvedLabels);
                 throw BusinessException.conflict("REFUND_LABEL_UNKNOWN","电子面单申请仍在处理中或结果未知，须先核对外部运单后再退款");
             }
-            List<Long> activeWaybills=jdbc.query("""
+            List<Long> activeWaybills=shippedOrder?new java.util.ArrayList<>():jdbc.query("""
                 SELECT w.id FROM logistics_package_waybill w
                 JOIN logistics_package p ON p.merchant_id=w.merchant_id
                   AND p.fulfillment_id=w.fulfillment_id AND p.id=w.package_id
                 WHERE w.merchant_id=? AND p.order_id=? AND w.status='ACTIVE'
                 ORDER BY w.fulfillment_id,w.package_id,w.id FOR UPDATE
                 """,(rs,n)->rs.getLong(1),merchantId,orderId);
-            activeWaybills.addAll(jdbc.query("""
+            if(!shippedOrder)activeWaybills.addAll(jdbc.query("""
                 SELECT w.id FROM logistics_waybill w
                 JOIN shipping_task t ON t.merchant_id=w.merchant_id AND t.id=w.task_id
                 WHERE w.merchant_id=? AND t.order_id=? AND w.status='ACTIVE'
@@ -124,15 +139,23 @@ public class AdminRefundService {
                         || ("MULTI".equals(order.fulfillmentMode()) && "PACKED".equals(order.fulfillment())));
             boolean reviewRefund = order != null && "PAYMENT_REVIEW".equals(order.status()) && "PAID".equals(order.paymentStatus())
                     && "UNFULFILLED".equals(order.fulfillment());
+            if(order!=null&&"PARTIALLY_SHIPPED".equals(order.fulfillment()))
+                throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已部分发货，未发部分退款须走售后部分退审批（会取消未发货包裹）");
+            // Direct refund creation never bypasses aftersale approval:
+            // shipped orders (partial amounts included) refund only through
+            // the aftersale chain (return / per-SKU partial refund approval).
             if (order == null || !(normalPaid || reviewRefund)
                     || !"SUCCESS".equals(p.status())
                     || !"CNY".equals(p.currency()) || p.transactionId()==null || p.transactionId().isBlank())
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","仅支持正常已支付且未发货订单；异常收款及售后需另行核实");
             if (reviewRefund && amount.compareTo(p.amount())!=0)
                 throw BusinessException.conflict("REFUND_REVIEW_REQUIRED","支付异常订单仅支持按原支付单全额退款");
-            // Reserve every refund including unknown/abnormal/closed; never free a disputed amount automatically.
+            // Reserve every refund including unknown/abnormal/closed; never
+            // free a disputed amount automatically. Superseded rows (rebuilt
+            // after ABNORMAL/CLOSED) no longer reserve: the replacement row
+            // carries the same amount.
             BigDecimal reserved = jdbc.query("""
-                    SELECT amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE
+                    SELECT amount FROM payment_refund WHERE merchant_id=? AND payment_id=? AND superseded=0 FOR UPDATE
                     """, (rs,n)->rs.getBigDecimal(1), merchantId,p.id()).stream()
                     .reduce(BigDecimal.ZERO,BigDecimal::add);
             if (reserved.add(amount).compareTo(p.amount())>0)
@@ -142,6 +165,9 @@ public class AdminRefundService {
                     INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason)
                     VALUES(?,?,?,?,?,?,?)
                     """,merchantId,p.id(),operatorId,key,no,amount,cleanReason);
+            log.info("[{}] refund created refundNo={} amount={} operator={}",
+                    order.orderNo(),no,amount,operatorId);
+            opLog(merchantId,operatorId,"CREATE","["+order.orderNo()+"] 创建退款 "+no+" 金额"+amount+" "+cleanReason);
             return find(merchantId,no,true);
         });
         return execute(row);
@@ -193,6 +219,8 @@ public class AdminRefundService {
     }
     private RefundView execute(RefundRow row){
         Objects.requireNonNull(row);
+        if(row.superseded())throw BusinessException.conflict("REFUND_SUPERSEDED","该退款单已被重建替代，请查看新退款单");
+        if(row.manualRequired())throw BusinessException.conflict("REFUND_MANUAL_REQUIRED","该退款已转人工处理");
         if(Set.of("CREATING","UNKNOWN").contains(row.status())&&!gateway.refundCreationEnabled())
             throw BusinessException.conflict("REFUND_DISABLED","微信退款尚未启用");
         // The same merchant refund number is always reused after an uncertain response.
@@ -243,6 +271,81 @@ public class AdminRefundService {
                 log.warn("退款查单待核实，退款单号={}",row.no());
             }
         }
+        rebuildAbnormalRefunds();
+    }
+
+    /**
+     * V51 P1: ABNORMAL/CLOSED refunds are rebuilt as a new refund row (same
+     * payment and amount) up to 3 times with exponential backoff on
+     * updated_at (1, 2, 4 minutes); the old row is superseded so it stops
+     * reserving the amount, and an aftersale case pointing at it follows to
+     * the new refund number. After 3 rebuilds the refund is flagged
+     * manual_required and logged as an error for staff handling.
+     */
+    public void rebuildAbnormalRefunds() {
+        List<Pending> rows=jdbc.query("""
+                SELECT merchant_id,out_refund_no FROM payment_refund
+                WHERE status IN ('ABNORMAL','CLOSED') AND superseded=0 AND manual_required=0
+                  AND updated_at < DATE_SUB(NOW(3), INTERVAL (1<<retry_count) MINUTE)
+                ORDER BY updated_at,id LIMIT 30
+                """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
+        for (Pending row:rows) {
+            try { rebuildOne(row.merchantId(),row.no()); }
+            catch (RuntimeException ex) {
+                log.warn("退款异常重建失败，退款单号={}",row.no(),ex);
+            }
+        }
+    }
+    private void rebuildOne(long merchantId,String no) {
+        RefundRow fresh=tx.execute(s->{
+            long[] locator=jdbc.query("""
+                    SELECT p.order_id,p.id FROM payment_refund r
+                    JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                    WHERE r.merchant_id=? AND r.out_refund_no=?
+                    """,r->r.next()?new long[]{r.getLong(1),r.getLong(2)}:null,merchantId,no);
+            if(locator==null)return null;
+            String orderNo=SalesOrderLock.byId(jdbc,merchantId,locator[0],"order_no",
+                    r->r.next()?r.getString(1):null);
+            if(orderNo==null||jdbc.query("SELECT id FROM payment_transaction WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE",
+                    r->r.next()?r.getLong(1):null,merchantId,locator[1],locator[0])==null)return null;
+            RefundRow r=find(merchantId,no,true);
+            if(r==null||r.superseded()||r.manualRequired()
+                    ||!Set.of("ABNORMAL","CLOSED").contains(r.status()))return null;
+            if(r.retryCount()>=3){
+                jdbc.update("UPDATE payment_refund SET manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                        merchantId,no);
+                jdbc.update("""
+                        INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action)
+                        SELECT merchant_id,id,'SYSTEM',0,'REFUND_MANUAL' FROM aftersale_case
+                        WHERE merchant_id=? AND refund_no=?
+                        """,merchantId,no);
+                log.error("[{}] refund {} abnormal after {} rebuilds, manual handling required amount={}",
+                        orderNo,no,r.retryCount(),r.amount());
+                opLog(merchantId,r.operatorId(),"REFUND_MANUAL",
+                        "["+orderNo+"] 退款异常重试3次转人工 "+no+" 金额"+r.amount());
+                return null;
+            }
+            String freshNo=UUID.randomUUID().toString().replace("-","");
+            jdbc.update("""
+                    INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,
+                        out_refund_no,amount,reason,retry_count)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    """,merchantId,r.paymentId(),r.operatorId(),
+                    "retry-"+no+"-"+(r.retryCount()+1),freshNo,r.amount(),r.reason(),r.retryCount()+1);
+            jdbc.update("UPDATE payment_refund SET superseded=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                    merchantId,no);
+            int moved=jdbc.update("UPDATE aftersale_case SET refund_no=? WHERE merchant_id=? AND refund_no=?",
+                    freshNo,merchantId,no);
+            if(moved>0)jdbc.update("""
+                    INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action)
+                    SELECT merchant_id,id,'SYSTEM',0,'REFUND_RETRY' FROM aftersale_case
+                    WHERE merchant_id=? AND refund_no=?
+                    """,merchantId,freshNo);
+            log.info("[{}] refund rebuilt old={} new={} retry={} amount={} aftersaleMoved={}",
+                    orderNo,no,freshNo,r.retryCount()+1,r.amount(),moved);
+            return find(merchantId,freshNo,true);
+        });
+        if(fresh!=null)execute(fresh);
     }
     private void markUnknown(String no) {
         jdbc.update("""
@@ -271,6 +374,14 @@ public class AdminRefundService {
                     || (r.refundId()!=null && !r.refundId().equals(remote.refundId())))
                 throw BusinessException.conflict("REFUND_RESULT_MISMATCH","微信退款结果与本地记录不一致");
             if ("SUCCESS".equals(r.status())) return;
+            if (r.superseded() && "SUCCESS".equals(remote.status())) {
+                // The rebuilt replacement may also succeed: record the truth,
+                // flag manual handling and shout in the log.
+                jdbc.update("UPDATE payment_refund SET status='SUCCESS',refund_id=?,manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                        remote.refundId(),merchantId,no);
+                log.error("superseded refund {} turned SUCCESS after rebuild; check for double refund",no);
+                return;
+            }
             if ("CLOSED".equals(r.status()) && !"CLOSED".equals(remote.status()))
                 throw BusinessException.conflict("REFUND_STATE_CONFLICT","已关闭退款状态异常，需人工核实");
             if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) return;
@@ -344,7 +455,8 @@ public class AdminRefundService {
     }
     private static final String SELECT="""
             SELECT r.merchant_id,r.payment_id,r.out_refund_no,r.refund_id,r.amount,r.reason,r.status,
-                   p.out_trade_no,p.transaction_id,p.amount AS total
+                   p.out_trade_no,p.transaction_id,p.amount AS total,
+                   r.retry_count,r.manual_required,r.superseded,r.operator_id
             FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
             """;
     private RefundRow find(long merchantId,String no,boolean lock) {
@@ -363,14 +475,17 @@ public class AdminRefundService {
     private RefundRow map(java.sql.ResultSet rs) throws java.sql.SQLException {
         return new RefundRow(rs.getLong("merchant_id"),rs.getLong("payment_id"),rs.getString("out_refund_no"),
                 rs.getString("refund_id"),rs.getBigDecimal("amount"),rs.getString("reason"),rs.getString("status"),
-                rs.getString("out_trade_no"),rs.getString("transaction_id"),rs.getBigDecimal("total"));
+                rs.getString("out_trade_no"),rs.getString("transaction_id"),rs.getBigDecimal("total"),
+                rs.getInt("retry_count"),rs.getInt("manual_required")==1,rs.getInt("superseded")==1,
+                rs.getLong("operator_id"));
     }
     private RefundView view(RefundRow r){return new RefundView(r.no(),r.tradeNo(),r.refundId(),r.amount(),r.reason(),r.status());}
     private long fen(BigDecimal a){return a.movePointRight(2).longValueExact();}
-    private record OrderRow(String status,String paymentStatus,String fulfillment,String fulfillmentMode){}
+    private record OrderRow(String status,String paymentStatus,String fulfillment,String fulfillmentMode,String orderNo){}
     private record PaymentRow(long id,String transactionId,BigDecimal amount,String status,String currency){}
     private record Pending(long merchantId,String no){}
     private record RefundRow(long merchantId,long paymentId,String no,String refundId,BigDecimal amount,String reason,
-                             String status,String tradeNo,String transactionId,BigDecimal total){}
+                             String status,String tradeNo,String transactionId,BigDecimal total,
+                             int retryCount,boolean manualRequired,boolean superseded,long operatorId){}
     public record RefundView(String outRefundNo,String outTradeNo,String refundId,BigDecimal amount,String reason,String status){}
 }

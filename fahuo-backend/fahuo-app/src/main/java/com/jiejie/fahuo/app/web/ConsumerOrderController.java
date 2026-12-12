@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.web;
 
 import com.jiejie.fahuo.app.service.ConsumerOrderService;
+import com.jiejie.fahuo.app.service.ConsumerPaymentService;
 import com.jiejie.fahuo.app.service.ConsumerOrderService.ConfirmationView;
 import com.jiejie.fahuo.app.service.ConsumerOrderService.OrderView;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
@@ -25,9 +26,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/consumer/orders")
 public class ConsumerOrderController {
     private final ConsumerOrderService orders;
+    private final ConsumerPaymentService payments;
 
-    public ConsumerOrderController(ConsumerOrderService orders) {
+    public ConsumerOrderController(ConsumerOrderService orders, ConsumerPaymentService payments) {
         this.orders = orders;
+        this.payments = payments;
     }
 
     @GetMapping
@@ -66,6 +69,15 @@ public class ConsumerOrderController {
             @PathVariable @NotBlank @Size(max = 32) String orderNo,
             @AuthenticationPrincipal ConsumerPrincipal principal) {
         return ApiResponse.success(orders.getOrder(principal, orderNo));
+    }
+
+    // V51 P1: consumer cancel. Unpaid closes and releases stock; paid but
+    // unshipped auto-refunds; shipped is rejected towards aftersale.
+    @PostMapping("/{orderNo}/cancel")
+    public ApiResponse<ConsumerPaymentService.CancelView> cancel(
+            @PathVariable @NotBlank @Size(max = 32) String orderNo,
+            @AuthenticationPrincipal ConsumerPrincipal principal) {
+        return ApiResponse.success(payments.cancelOrder(principal, orderNo));
     }
 
     public record CreateOrderRequest(
