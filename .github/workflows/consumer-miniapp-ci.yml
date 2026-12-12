@@ -39,6 +39,14 @@ jobs:
         run: git config --global init.defaultObjectFormat sha256
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify Python environment
+        run: |
+          python --version
+          python -c "import json, pathlib; print('Python standard library OK')"
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
