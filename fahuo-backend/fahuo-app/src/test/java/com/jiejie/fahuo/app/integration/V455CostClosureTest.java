@@ -585,12 +585,14 @@ class V455CostClosureTest {
         transfer(warehouseId, warehouse2Id, 4);             // A: 6 / 120, B: 4 / 80
         PurchaseFixture second = purchaseReceive(warehouse2Id, 6, "50.00"); // B: 10 / 380
         purchaseMove(second, "RETURN", 2);                  // B: 8 / 280 at purchase cost
-        var order = paidOrder(7);                           // split A6 + B1
-        assertMoney("155", orderCost(order.orderId()).saleCost()); // 6*20 + 280/8
+        // 9 pieces: neither A6 nor B8 alone can fulfil, so split A6 + B3
+        // (single-warehouse-first would take all 7 from B for a 7 order).
+        var order = paidOrder(9);
+        assertMoney("225", orderCost(order.orderId()).saleCost()); // 6*20 + 3*(280/8)
         assertEquals(0, onHand(warehouseId));
-        assertEquals(7, onHand(warehouse2Id));
+        assertEquals(5, onHand(warehouse2Id));
         assertMoney("0", costValue(warehouseId));
-        assertMoney("245", costValue(warehouse2Id));
+        assertMoney("175", costValue(warehouse2Id));
 
         for (long warehouse : List.of(warehouseId, warehouse2Id)) {
             Map<String, Object> row = inventory(warehouse);
