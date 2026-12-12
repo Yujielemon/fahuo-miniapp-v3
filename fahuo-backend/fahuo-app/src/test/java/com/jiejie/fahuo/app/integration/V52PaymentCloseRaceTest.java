@@ -231,9 +231,13 @@ class V52PaymentCloseRaceTest {
     }
 
     private void expire(Fixture f) {
+        // ck_sales_order_payment_deadline requires payment_deadline_at >
+        // created_at, so backdate both, preserving the 15-minute window:
+        // the order was created 16 minutes ago and expired 1 minute ago.
         f.jdbc().update("""
                 UPDATE sales_order
-                SET payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
+                SET created_at=DATE_SUB(NOW(3), INTERVAL 16 MINUTE),
+                    payment_deadline_at=DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
                 WHERE id=?
                 """, f.order().orderId());
     }
