@@ -43,8 +43,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * return instruction, consumer ships back, per-line inspection
  * (received/sellable/quarantine), finance approval refunds the received
  * quantity at the paid allocation (original shipping fee kept) and restocks
- * only the sellable part to the original warehouse. Unshipped partial
- * refunds stay money-only. Assembly mirrors V51ReturnP1IntegrationTest;
+ * only the sellable part to the original warehouse. Unshipped per-SKU
+ * partial refunds are rejected (V45-3). Assembly mirrors V51ReturnP1IntegrationTest;
  * provider boundaries are faked, Docker is mandatory.
  */
 @Testcontainers
@@ -450,21 +450,22 @@ class V453PartialReturnClosureTest {
     }
 
     @Test
-    void unshippedPartialRefundStaysMoneyOnly() {
+    void unshippedPartialRefundIsRejected() {
         var order = createOrder(skuId, 4);
         settle(order); // PAID / UNFULFILLED
         long item = itemId(order, skuId);
 
-        var view = aftersale.submitPartialItems(principal, order.orderNo(), "未发货退一件",
-                List.of(new AdminAftersaleService.ItemQty(item, 1)));
-        aftersale.review(merchantId, view.id(), staff1, true, "同意退款", null);
-        var approved = aftersale.approve(merchantId, view.id(), staff2, "同意退款");
-        assertEquals("APPROVED", approved.status());
-        assertNotNull(approved.refundNo());
-        assertEquals(0, jdbc.queryForObject("""
-                SELECT COUNT(*) FROM inventory_txn
-                WHERE merchant_id=? AND reference_type='AFTERSALE_CASE'
-                """, Integer.class, merchantId));
+        // V45-3: money-only per-SKU refund while unshipped would leave the
+        // packages/reservations live to ship after refunding. Reject and
+        // guide to whole-order cancel or return after shipment.
+        BusinessException ex = assertThrows(BusinessException.class, () ->
+                aftersale.submitPartialItems(principal, order.orderNo(), "未发货退一件",
+                        List.of(new AdminAftersaleService.ItemQty(item, 1))));
+        assertEquals("AFTERSALE_UNSHIPPED_PARTIAL", ex.getCode());
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM aftersale_case WHERE merchant_id=?", Integer.class, merchantId));
+        assertEquals(0, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=?", Integer.class, merchantId));
     }
 
     private static final class FakePayGateway implements WechatPayGateway {

@@ -91,6 +91,24 @@ public class AdminRefundRestockService {
         boolean shipped=Set.of("SHIPPED","SIGNED").contains(o.fulfillment());
         boolean partial="PARTIALLY_SHIPPED".equals(o.fulfillment());
         boolean multi="MULTI".equals(o.fulfillmentMode());
+        // V45-3: preparePartialRefund recomputes a partially shipped order
+        // to SHIPPED/SIGNED once the unshipped part is refunded, so the
+        // unshipped-part restock must also be recognised from the approved
+        // PARTIAL_REFUND case itself — unless a whole-order sellable return
+        // already refunded, which keeps the shipped full-restock path.
+        boolean partialRestock=partial||(shipped&&multi
+            &&jdbc.query("""
+                SELECT c.id FROM aftersale_case c
+                JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
+                WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='PARTIAL_REFUND'
+                    AND c.status='APPROVED' AND r.status='SUCCESS'
+                """,r->r.next()?r.getLong(1):null,m,o.id())!=null
+            &&jdbc.query("""
+                SELECT c.id FROM aftersale_case c
+                JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
+                WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND'
+                    AND c.status='APPROVED' AND c.disposition='SELLABLE' AND r.status='SUCCESS'
+                """,r->r.next()?r.getLong(1):null,m,o.id())==null);
         if(multi&&!shipped&&!partial){
             List<MultiTask> fulfillmentTasks=jdbc.query("""
                 SELECT id,warehouse_id,status FROM order_fulfillment
@@ -147,12 +165,12 @@ public class AdminRefundRestockService {
             bad("RESTOCK_ORDER","仅正常全额付款且符合售后条件的订单可恢复");
         }
         BigDecimal expectedRefund=o.payable();long partialCaseId=0;
-        if(shipped&&jdbc.query("""
+        if(shipped&&!partialRestock&&jdbc.query("""
             SELECT c.id FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
             WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND' AND c.status='APPROVED'
                 AND c.disposition='SELLABLE' AND r.status='SUCCESS' FOR UPDATE
             """,r->r.next()?r.getLong(1):null,m,o.id())==null)bad("RESTOCK_RETURN","已发货订单须完成整单可售退货验收及全额退款");
-        if(partial){
+        if(partialRestock){
             var partialCase=jdbc.query("""
                 SELECT c.id,c.amount FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
                 WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='PARTIAL_REFUND' AND c.status='APPROVED'
@@ -177,7 +195,7 @@ public class AdminRefundRestockService {
             var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
             for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
         }
-        if(refunded.compareTo(expectedRefund)!=0)bad("RESTOCK_REFUND",partial?"须已核实未发部分退款成功":"须已核实全额退款成功");
+        if(refunded.compareTo(expectedRefund)!=0)bad("RESTOCK_REFUND",partialRestock?"须已核实未发部分退款成功":"须已核实全额退款成功");
         // A provider order may already exist remotely while its response is still
         // pending/unknown locally. Do not cancel the shipping task or restore stock
         // until that external side effect has been reconciled.
@@ -212,7 +230,7 @@ public class AdminRefundRestockService {
         for(Deduction d:deductions){
             if((!multi&&d.warehouse()!=o.warehouseId())||d.onHand()>=0||d.onHand()!=d.reserved()||deducted.putIfAbsent(new StockKey(d.warehouse(),d.sku()),-d.onHand())!=null)bad("RESTOCK_DEDUCTION","原库存扣减流水异常");
         }
-        if(partial){
+        if(partialRestock){
             // Only the cancelled unshipped packages come back, per original
             // warehouse; shipped packages keep their deduction.
             Map<StockKey,Long> unshipped=new TreeMap<>(Comparator.comparingLong(StockKey::warehouseId).thenComparingLong(StockKey::skuId));

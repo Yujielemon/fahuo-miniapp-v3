@@ -261,14 +261,23 @@ class V51ReturnP1IntegrationTest {
                 "SELECT id FROM sales_order_item WHERE merchant_id=? AND order_id=?",
                 Long.class, merchantId, order.orderId());
         refundGateway.createStatus = "SUCCESS";
+        // V45-3: per-SKU partial refunds require shipment first (unshipped
+        // money-only partials are rejected); signed orders return goods.
+        jdbc.update("""
+                UPDATE sales_order SET order_status='COMPLETED',fulfillment_status='SIGNED',completed_at=NOW(3)
+                WHERE merchant_id=? AND id=?
+                """, merchantId, order.orderId());
 
         for (int round = 0; round < 2; round++) {
             var view = aftersale.submitPartialItems(principal, order.orderNo(), "退一件",
                     List.of(new AdminAftersaleService.ItemQty(itemId, 1)));
             assertEquals("PARTIAL_REFUND", view.type());
             assertEquals(0, new BigDecimal("50.00").compareTo(view.amount())); // shipping kept
-            aftersale.review(merchantId, view.id(), staff1, true, "同意", null);
-            aftersale.approve(merchantId, view.id(), staff2, "同意退款");
+            aftersale.review(merchantId, view.id(), staff1, true, "同意退货", "寄回主仓，退货运费自付");
+            aftersale.sendReturn(principal, order.orderNo(), view.id(), "SF", "RETURN12345");
+            aftersale.inspectItems(merchantId, view.id(), staff1,
+                    List.of(new AdminAftersaleService.ItemInspection(itemId, 1, 1, 0)), "实收一件可售");
+            aftersale.approve(merchantId, view.id(), staff2, "验收后退款");
             assertEquals("SUCCESS", refunds.executeApproved(merchantId, view.id()).status());
         }
         assertEquals(2, jdbc.queryForObject(
@@ -277,11 +286,19 @@ class V51ReturnP1IntegrationTest {
         assertThrows(BusinessException.class, () -> aftersale.submitPartialItems(
                 principal, order.orderNo(), "再退三件",
                 List.of(new AdminAftersaleService.ItemQty(itemId, 3))));
-        // Cumulative cap through the admin partial entry: 100 success + 150 > 210.
-        BusinessException ex = assertThrows(BusinessException.class, () -> refunds.create(
-                merchantId, staff1, tradeNo, new BigDecimal("150.00"), "补偿",
-                "v51-partial-over-cap-01"));
-        assertEquals("REFUND_AMOUNT_EXCEEDED", ex.getCode());
+        // Cumulative cap: 100 success + 20 abnormal (reserved, V45-3) +
+        // 100 wanted > 210 paid.
+        long paymentId = jdbc.queryForObject(
+                "SELECT id FROM payment_transaction WHERE merchant_id=? AND order_id=?",
+                Long.class, merchantId, order.orderId());
+        jdbc.update("""
+                INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason,status)
+                VALUES(?,?,?,'v51-abnormal-cap-01','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',20.00,'异常退款','ABNORMAL')
+                """, merchantId, paymentId, staff1);
+        BusinessException ex = assertThrows(BusinessException.class, () -> aftersale.submitPartialItems(
+                principal, order.orderNo(), "再退两件",
+                List.of(new AdminAftersaleService.ItemQty(itemId, 2))));
+        assertEquals("AFTERSALE_REFUND_EXCEEDED", ex.getCode());
     }
 
     @Test

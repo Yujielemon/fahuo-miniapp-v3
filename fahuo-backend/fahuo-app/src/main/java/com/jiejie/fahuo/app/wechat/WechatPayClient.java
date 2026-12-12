@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.wechat;
 
 import com.wechat.pay.java.core.RSAAutoCertificateConfig;
+import com.wechat.pay.java.core.exception.ServiceException;
 import com.wechat.pay.java.core.RSAPublicKeyConfig;
 import com.wechat.pay.java.core.Config;
 import com.wechat.pay.java.core.notification.NotificationConfig;
@@ -196,7 +197,15 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
         QueryByOutRefundNoRequest request = new QueryByOutRefundNoRequest();
         request.setOutRefundNo(outRefundNo);
         initialize();
-        return refundResult(refundService.queryByOutRefundNo(request));
+        try {
+            return refundResult(refundService.queryByOutRefundNo(request));
+        } catch (ServiceException ex) {
+            // 查无此单: the original create never reached WeChat.
+            if ("RESOURCE_NOT_FOUND".equals(ex.getErrorCode())
+                    || "REFUND_NOT_EXIST".equals(ex.getErrorCode()))
+                throw new RefundNotFoundException(outRefundNo);
+            throw ex;
+        }
     }
 
     @Override

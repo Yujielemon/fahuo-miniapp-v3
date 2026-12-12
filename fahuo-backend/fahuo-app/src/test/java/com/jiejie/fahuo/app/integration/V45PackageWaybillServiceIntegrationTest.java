@@ -433,10 +433,13 @@ class V45PackageWaybillServiceIntegrationTest {
         assertEquals("SHIPPED", packageStatus(packageA));
         assertEquals("PACKED", packageStatus(packageB),
                 "仓库 A 的包裹发货不得改变仓库 B 的包裹状态");
-        assertEquals("PAID", jdbc.queryForObject(
+        // V45-3: unshipped part refunded + cancelled, remaining shipped
+        // package drives the order to SHIPPED/SHIPPED (not stuck in
+        // PARTIALLY_SHIPPED), so the shipped part can later be returned.
+        assertEquals("SHIPPED", jdbc.queryForObject(
                 "SELECT order_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId));
-        assertEquals("PARTIALLY_SHIPPED", jdbc.queryForObject(
+        assertEquals("SHIPPED", jdbc.queryForObject(
                 "SELECT fulfillment_status FROM sales_order WHERE merchant_id=? AND id=?",
                 String.class, merchantId, orderId),
                 "部分包裹发货后订单履约状态必须为 PARTIALLY_SHIPPED");

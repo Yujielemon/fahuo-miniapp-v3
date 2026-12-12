@@ -195,8 +195,10 @@ public class AdminAftersaleService {
     // signed order is a physical partial return: merchant review with a
     // return instruction, consumer ships back at their own cost, per-line
     // inspection, then finance approval refunds the received quantity and
-    // restocks the sellable part. Unshipped partial refunds keep the
-    // money-only path; the unshipped-part partial (no item rows) is separate.
+    // restocks the sellable part. Unshipped per-SKU partials are rejected
+    // (money would move while packages can still ship); the unshipped-part
+    // partial of a partially shipped order (no item rows at submit) is
+    // separate and cancels the unshipped packages.
     private boolean partialReturnFlow(long m,Order o,Case c){
         return "PARTIAL_REFUND".equals(c.type())
             &&Set.of("SHIPPED","SIGNED").contains(o.fulfillment())&&hasItems(m,c.id());
@@ -351,15 +353,25 @@ public class AdminAftersaleService {
             // independence rule by design; staff approval never does.
             if(actor!=0&&(Objects.equals(c.reviewedBy(),actor)||Objects.equals(c.inspectedBy(),actor)))bad("AFTERSALE_SELF_REVIEW","资金审批人与商家审核及验收人必须独立");
             // V45-3: shipped/signed per-SKU partial refunds must be inspected
-            // per line before money moves; unshipped ones stay money-only.
+            // per line before money moves; unshipped ones are rejected below.
             boolean partialReturn=partialReturnFlow(m,o,c);
             boolean needsInspection="RETURN_REFUND".equals(c.type())||partialReturn
                 ||("EXCHANGE".equals(c.type())&&!Set.of("UNFULFILLED","PACKED").contains(o.fulfillment()));
             if(needsInspection?!"INSPECTED".equals(c.status()):!"ACCEPTED".equals(c.status()))bad("AFTERSALE_STATE","尚未完成售后审核或退货验收");
+            // V45-3 defense in depth: a per-SKU partial case created before
+            // the submit guard (or against a since-regressed order) must
+            // never approve money-only while the order is still unshipped.
+            boolean perSkuPartial="PARTIAL_REFUND".equals(c.type())&&hasItems(m,id);
+            if(perSkuPartial&&Set.of("UNFULFILLED","PACKED").contains(o.fulfillment())){
+                log.error("[{}] unshipped per-SKU partial approve blocked caseId={} fulfillment={}",
+                        o.orderNo(),id,o.fulfillment());
+                bad("AFTERSALE_UNSHIPPED_PARTIAL","订单尚未发货，不能按商品部分退款；请整单取消退款，或发货后申请退货退款");
+            }
             Payment payment=validatePayment(m,o,c.type(),c.amount());
             // Per-SKU partial refunds carry aftersale_item rows; the
-            // unshipped-part partial (no item rows) cancels packages.
-            if("PARTIAL_REFUND".equals(c.type())&&!hasItems(m,id))preparePartialRefund(m,o,c,actor);
+            // unshipped-part partial (no item rows yet) cancels packages and
+            // writes the quantity occupation itself.
+            if("PARTIAL_REFUND".equals(c.type())&&!perSkuPartial)preparePartialRefund(m,o,c,actor);
             if(partialReturn)restockSellable(m,o,c,actor);
             if("REFUND_ONLY".equals(c.type())){
                 var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",(r,k)->new Task(r.getLong(1),r.getString(2)),m,o.id());
@@ -465,6 +477,15 @@ String refund=null;
             // PARTIAL_REFUND, which cancels the unshipped packages first.
             if("PARTIALLY_SHIPPED".equals(o.fulfillment()))
                 bad("AFTERSALE_PARTIAL_SHIPMENT","订单已部分发货，未发部分请走整单售后申请退未发部分");
+            // V45-3: an unshipped per-SKU partial refund would pay money
+            // while the packages/reservations stay live and can still ship
+            // (refund + goods). Cancelling only the claimed SKUs out of
+            // packed packages/reservations is not supported, so reject and
+            // guide to whole-order cancel refund, or return after shipment.
+            if(Set.of("UNFULFILLED","PACKED").contains(o.fulfillment())){
+                log.warn("[{}] unshipped per-SKU partial refund rejected fulfillment={}",o.orderNo(),o.fulfillment());
+                bad("AFTERSALE_UNSHIPPED_PARTIAL","订单尚未发货，不能按商品部分退款；请整单取消退款，或发货后申请退货退款");
+            }
             if("SIGNED".equals(o.fulfillment()))requireWithinReturnWindow(o);
             Map<Long,Integer> wanted=new LinkedHashMap<>();
             for(ItemQty item:items){
@@ -495,9 +516,9 @@ String refund=null;
                 jdbc.update("INSERT INTO aftersale_item(merchant_id,case_id,order_item_id,sku_id,quantity,amount) VALUES(?,?,?,?,?,?)",
                     m,id,row[0],row[1],row[2],row[3]);
             event(m,id,"CONSUMER",p.customerId(),"SUBMIT_PARTIAL");
-            // Shipped/signed: physical partial return (review instruction ->
-            // consumer ships back -> per-line inspection -> refund/restock).
-            // Unshipped: money-only. Original shipping fee is never refunded.
+            // Shipped/signed only: physical partial return (review
+            // instruction -> consumer ships back -> per-line inspection ->
+            // refund/restock). Original shipping fee is never refunded.
             log.info("[{}] partial refund submitted caseId={} amount={} lines={} returnFlow={}",
                     o.orderNo(),id,total,rows.size(),Set.of("SHIPPED","SIGNED").contains(o.fulfillment()));
             return consumer(require(m,id,false));
@@ -764,7 +785,7 @@ String refund=null;
                 SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r
                 JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
                 WHERE r.merchant_id=? AND p.order_id=? AND r.superseded=0
-                  AND r.status IN ('SUCCESS','CREATING','UNKNOWN','PROCESSING')
+                  AND r.status IN ('SUCCESS','CREATING','UNKNOWN','PROCESSING','ABNORMAL','CLOSED')
                 """,r->r.next()?r.getBigDecimal(1):BigDecimal.ZERO,m,o.id());
             amount=amount.min(o.paid().subtract(used==null?BigDecimal.ZERO:used))
                 .setScale(2,java.math.RoundingMode.HALF_UP);
@@ -835,11 +856,13 @@ String refund=null;
         Payment p=successful.get(0);
         if(p.amount().compareTo(o.payable())!=0||!"CNY".equals(p.currency())||!"WECHAT".equals(p.channel())||p.transaction()==null||p.transaction().isBlank())bad("AFTERSALE_PAYMENT","支付金额或身份异常");
         // V51 P1: existing refunds no longer blanket-block aftersale. The cap
-        // is cumulative SUCCESS + in-flight (CREATING/UNKNOWN/PROCESSING,
-        // superseded rebuild rows excluded) + this amount <= paid amount.
+        // is cumulative reserved refunds + this amount <= paid amount.
         // Whole-order types additionally require no successful refund at all.
-        // ABNORMAL/CLOSED rows do not consume the cap: they are rebuilt by
-        // AdminRefundService.reconcile (superseded) or flagged manual.
+        // V45-3: reserved means every non-superseded row, ABNORMAL/CLOSED
+        // included, exactly like AdminRefundService.create — an abnormal or
+        // closed refund may still be rebuilt or turn out SUCCESS at WeChat,
+        // so freeing its amount here would allow over-refunding. Superseded
+        // rows are excluded because the replacement row carries the amount.
         BigDecimal success=BigDecimal.ZERO,inFlight=BigDecimal.ZERO;
         for(Payment x:payments){
             var rows=jdbc.query("""
@@ -848,8 +871,7 @@ String refund=null;
                 """,(r,n)->new Object[]{r.getBigDecimal(1),r.getString(2)},m,x.id());
             for(Object[] row:rows){
                 if("SUCCESS".equals(row[1]))success=success.add((BigDecimal)row[0]);
-                else if(Set.of("CREATING","UNKNOWN","PROCESSING").contains(row[1]))
-                    inFlight=inFlight.add((BigDecimal)row[0]);
+                else inFlight=inFlight.add((BigDecimal)row[0]);
             }
         }
         boolean whole=!partial&&!exchange;
@@ -929,6 +951,26 @@ String refund=null;
             ORDER BY w.fulfillment_id,w.package_id,w.id FOR UPDATE
             """,(r,k)->r.getLong(1),m,o.id());
         if(!active.isEmpty())bad("AFTERSALE_PACKAGE_WAYBILL_ACTIVE","未发货包裹仍有有效电子面单，须先取消并核实");
+        // V45-3 quantity occupation: record the refunded unshipped quantity
+        // per order line on this case, so claimedQty caps later per-SKU
+        // partial returns / exchanges and the same pieces cannot be
+        // refunded twice (once as unshipped part, once as returned goods).
+        var occupation=jdbc.query("""
+            SELECT pi.order_item_id,i.sku_id,SUM(pi.quantity),i.unit_price
+            FROM logistics_package p
+            JOIN logistics_package_item pi ON pi.merchant_id=p.merchant_id AND pi.package_id=p.id
+            JOIN sales_order_item i ON i.merchant_id=p.merchant_id AND i.id=pi.order_item_id
+            WHERE p.merchant_id=? AND p.order_id=? AND p.status IN ('DRAFT','PACKED')
+            GROUP BY pi.order_item_id,i.sku_id,i.unit_price ORDER BY pi.order_item_id
+            """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getLong(3),r.getBigDecimal(4)},m,o.id());
+        for(Object[] line:occupation){
+            BigDecimal lineAmount=allocated(o,((BigDecimal)line[3])
+                .multiply(BigDecimal.valueOf((Long)line[2])));
+            jdbc.update("INSERT INTO aftersale_item(merchant_id,case_id,order_item_id,sku_id,quantity,amount) VALUES(?,?,?,?,?,?)",
+                m,c.id(),line[0],line[1],line[2],lineAmount);
+            log.info("[{}] partial refund quantity occupation caseId={} orderItem={} qty={} amount={}",
+                    o.orderNo(),c.id(),line[0],line[2],lineAmount);
+        }
         var packages=jdbc.query("""
             SELECT id,fulfillment_id,warehouse_id,status,package_no FROM logistics_package
             WHERE merchant_id=? AND order_id=? AND status IN ('DRAFT','PACKED')
@@ -967,6 +1009,66 @@ String refund=null;
                 VALUES(?,?,?,?,?,'STAFF','CANCEL_REFUND',?)
                 """,m,task[0],o.id(),task[1],actor,
                     "["+o.orderNo()+"] 部分发货退未发部分，售后单 #"+c.id()+" 资金审批取消未发货任务");
+        }
+        recomputeFulfillmentAfterPartialRefund(m,o,c,actor);
+    }
+    // V45-3: after the unshipped part is refunded and its packages/tasks are
+    // cancelled, the order must not stay PARTIALLY_SHIPPED forever (that
+    // blocked any later return of the shipped part). Recompute task and
+    // order fulfillment from the remaining live packages: all signed ->
+    // COMPLETED/SIGNED so the shipped part can enter return-refund; some
+    // still in transit -> SHIPPED (PARTIALLY_SIGNED per task when mixed).
+    private void recomputeFulfillmentAfterPartialRefund(long m,Order o,Case c,long actor){
+        var liveTasks=jdbc.query("""
+            SELECT id,warehouse_id,status FROM order_fulfillment
+            WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
+            ORDER BY id FOR UPDATE
+            """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getString(3)},m,o.id());
+        long shippedPkgs=0,signedPkgs=0;
+        for(Object[] task:liveTasks){
+            long[] counts=jdbc.query("""
+                SELECT COALESCE(SUM(status='SHIPPED'),0),COALESCE(SUM(status='SIGNED'),0),
+                       COALESCE(SUM(status IN ('DRAFT','PACKED')),0)
+                FROM logistics_package WHERE merchant_id=? AND fulfillment_id=?
+                """,r->r.next()?new long[]{r.getLong(1),r.getLong(2),r.getLong(3)}:new long[3],
+                m,task[0]);
+            shippedPkgs+=counts[0];signedPkgs+=counts[1];
+            if(counts[2]>0){
+                log.warn("[{}] partial refund recompute: task {} still has {} unshipped packages",
+                        o.orderNo(),task[0],counts[2]);
+                continue;
+            }
+            String derived=counts[1]>0&&counts[0]==0?"SIGNED"
+                :counts[1]>0?"PARTIALLY_SIGNED":counts[0]>0?"SHIPPED":null;
+            if(derived!=null&&!derived.equals(task[2])){
+                jdbc.update("UPDATE order_fulfillment SET status=? WHERE merchant_id=? AND id=? AND status=?",
+                        derived,m,task[0],task[2]);
+                log.info("[{}] partial refund recompute task {} {} -> {} caseId={}",
+                        o.orderNo(),task[0],task[2],derived,c.id());
+            }
+        }
+        if(shippedPkgs==0&&signedPkgs==0){
+            log.warn("[{}] partial refund recompute: no shipped/signed packages remain caseId={}",
+                    o.orderNo(),c.id());
+            return;
+        }
+        String fulfillment=shippedPkgs==0?"SIGNED":"SHIPPED";
+        String orderStatus=shippedPkgs==0?"COMPLETED":"SHIPPED";
+        int changed=jdbc.update("""
+            UPDATE sales_order SET order_status=?,fulfillment_status=?,
+                completed_at=CASE WHEN ?='COMPLETED' THEN COALESCE(completed_at,NOW(3)) ELSE completed_at END,
+                updated_at=NOW(3)
+            WHERE merchant_id=? AND id=? AND fulfillment_status='PARTIALLY_SHIPPED'
+            """,orderStatus,fulfillment,orderStatus,m,o.id());
+        if(changed==1){
+            event(m,c.id(),actor==0?"SYSTEM":"STAFF",actor,"FULFILLMENT_RECOMPUTED");
+            log.info("[{}] partial refund recompute order -> {}/{} shippedPkgs={} signedPkgs={} caseId={}",
+                    o.orderNo(),orderStatus,fulfillment,shippedPkgs,signedPkgs,c.id());
+            opLog(m,actor,"FULFILLMENT_RECOMPUTED",c.id(),
+                "["+o.orderNo()+"] 退未发部分后重算履约状态 "+orderStatus+"/"+fulfillment);
+        }else{
+            log.warn("[{}] partial refund recompute: order no longer PARTIALLY_SHIPPED caseId={}",
+                    o.orderNo(),c.id());
         }
     }
     // Defense in depth for REFUND_ONLY on MULTI: even if order-level status
