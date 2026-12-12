@@ -41,6 +41,10 @@ public class AdminOrderController{
     public ApiResponse<AdminOrderService.Summary> assignWarehouse(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no,@RequestBody AssignWarehouse body){
         return ApiResponse.success(service.assignWarehouse(p.merchantId(),no,p.staffId(),body==null?null:body.warehouseId()));
     }
+    @PostMapping("/{no}/regenerate-fulfillment-tasks") @PreAuthorize("hasAuthority('ORDER_READ') and hasAuthority('ORDER_FULFILLMENT_REPAIR')")
+    public ApiResponse<AdminOrderService.RegenerateResult> regenerateFulfillmentTasks(@AuthenticationPrincipal StaffPrincipal p,@PathVariable String no){
+        return ApiResponse.success(service.regenerateFulfillmentTasks(p.merchantId(),no,p.staffId()));
+    }
     public record Remark(String remark){}
     public record AssignWarehouse(Long warehouseId){}
 }

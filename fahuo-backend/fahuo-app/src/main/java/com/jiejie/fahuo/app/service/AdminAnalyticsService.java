@@ -51,8 +51,8 @@ public class AdminAnalyticsService {
                 FROM shipping_task t JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                 WHERE t.merchant_id=? AND t.shipped_at>=? AND t.shipped_at<? AND t.status='SHIPPED' AND o.paid_at IS NOT NULL AND t.shipped_at>=o.paid_at
                 """,r->{r.next();return new ShippingStats(r.getLong(1),r.getBigDecimal(2));},a);
-            long waiting=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.payment_status='PAID' AND o.fulfillment_status='UNFULFILLED'",m);
-            long blocked=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.fulfillment_status='UNFULFILLED' AND (EXISTS(SELECT 1 FROM aftersale_case c WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id AND c.active_order_id IS NOT NULL) OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id))",m);
+            long waiting=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.payment_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED')",m);
+            long blocked=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') AND (EXISTS(SELECT 1 FROM aftersale_case c WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id AND c.active_order_id IS NOT NULL) OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id))",m);
             InventoryStats stock=jdbc.query("""
                 SELECT COUNT(*),COALESCE(SUM(i.on_hand_qty),0),COALESCE(SUM(i.reserved_qty),0),
                 COALESCE(SUM(CASE WHEN i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty THEN 1 ELSE 0 END),0),

@@ -10,7 +10,8 @@ interface Order {id:number;orderNo:string;customerId:number;warehouseId:number;w
 interface Item {id:number;productName:string;styleCode:string;skuCode:string;specification:{colorName?:string;sizeName?:string};unitPrice:number;quantity:number;lineAmount:number;priceSource:string}
 interface Payment {outTradeNo:string;attemptNo:number;amount:number;status:string;successTime:string|null}
 interface Refund {outRefundNo:string;outTradeNo:string;amount:number;status:string;createdAt:string}
-interface Detail {order:Order;items:Item[];payments:Payment[];refunds:Refund[];fulfillmentBlockReason:string|null}
+interface Detail {order:Order;items:Item[];payments:Payment[];refunds:Refund[];fulfillmentBlockReason:string|null;fulfillmentMode:string;fulfillmentTaskCount:number;deductedWarehouseCount:number}
+interface RegenerateResult {orderNo:string;scenario:string;taskCount:number;orderStatus:string}
 interface Page {items:Order[];total:number}
 interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
 interface Address {recipientName:string;phone:string;province:string;city:string;district:string;detailAddress:string;postalCode?:string}
@@ -55,6 +56,24 @@ async function assignWarehouse(){
     if(data.code!=='SUCCESS')throw new Error(data.message)
     ElMessage.success('已指定发货仓库');await load();if(visible.value&&detail.value?.order.orderNo===no)await open(no)
   }catch(e){ElMessage.error(getErrorMessage(e))}
+  finally{busy.value=false}
+}
+function tasksMissing(){
+  const d=detail.value
+  return !!d&&d.fulfillmentMode==='MULTI'&&d.order.orderStatus==='PAID'&&d.order.paymentStatus==='PAID'
+    &&d.order.fulfillmentStatus==='UNFULFILLED'&&!d.order.reviewReason
+    &&d.fulfillmentTaskCount!==d.deductedWarehouseCount
+}
+async function regenerateTasks(){
+  const no=detail.value?.order.orderNo;if(!no||busy.value)return
+  busy.value=true
+  try{
+    await ElMessageBox.confirm('将按订单原库存扣减仓库重新生成履约任务，操作会记录日志。','确认补生成履约任务')
+    const {data}=await http.post<ApiResponse<RegenerateResult>>('/v1/admin/orders/'+encodeURIComponent(no)+'/regenerate-fulfillment-tasks')
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    ElMessage.success('履约任务已补生成，共 '+data.data.taskCount+' 个')
+    await load();if(visible.value&&detail.value?.order.orderNo===no)await open(no)
+  }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
 }
 async function showAddress(){
@@ -148,6 +167,12 @@ watch(()=>route.query.orderNo,(value)=>{
           <el-button type="primary" :loading="busy" :disabled="!assignWarehouseId||assignWarehouseId===detail.order.warehouseId" @click="assignWarehouse" style="margin-left:8px">指定发货仓库</el-button>
         </div>
         <div v-else-if="detail.order.orderStatus!=='PENDING_PAYMENT'||detail.order.paymentStatus!=='UNPAID'">仅未付款订单可以指定发货仓库。</div>
+        <template v-if="tasksMissing()">
+          <h3>履约任务补偿</h3>
+          <el-alert :title="'多仓订单履约任务缺失或不一致：应有 '+detail.deductedWarehouseCount+' 个（按扣减仓库），现有 '+detail.fulfillmentTaskCount+' 个。定时扫尾会自动补偿，也可在此手动补生成，操作会记录日志。'" type="warning" :closable="false" style="margin-bottom:8px"/>
+          <el-button v-if="auth.hasPermission('ORDER_FULFILLMENT_REPAIR')" type="primary" :loading="busy" @click="regenerateTasks">补生成履约任务</el-button>
+          <div v-else>当前账号没有补生成履约任务的权限（ORDER_FULFILLMENT_REPAIR），请联系管理员处理。</div>
+        </template>
         <h3>商家内部备注</h3>
         <el-input v-model="remark" type="textarea" maxlength="500" show-word-limit :disabled="!auth.hasPermission('ORDER_REMARK')" />
         <el-button v-if="auth.hasPermission('ORDER_REMARK')" :loading="busy" @click="update('remark')">保存备注</el-button>

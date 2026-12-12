@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 @Service
@@ -48,6 +49,11 @@ public class ConsumerPaymentService {
     private final ObjectMapper objectMapper;
     private final TransactionTemplate transactions;
     private final String merchantCode;
+    // P0-3: consecutive fulfillment-task repair failures per order
+    // (merchantId:orderId), kept only to decide when the failure log line
+    // escalates to an error-level "needs manual intervention" line. The log
+    // itself is the record; there is deliberately no admin todo for this.
+    private final ConcurrentHashMap<String, Integer> taskRepairFailures = new ConcurrentHashMap<>();
 
     public ConsumerPaymentService(
             JdbcTemplate jdbc,
@@ -235,7 +241,7 @@ public class ConsumerPaymentService {
                             candidate.orderNo(), exception.getErrorCode());
                 }
             } catch (RuntimeException exception) {
-                log.warn("定时核实微信支付状态失败，订单号={}", candidate.orderNo());
+                log.warn("定时核实微信支付状态失败，订单号={}，原因={}", candidate.orderNo(), exception.getMessage());
             } finally {
                 touchAttempt(candidate.outTradeNo());
             }
@@ -300,7 +306,7 @@ public class ConsumerPaymentService {
                             candidate.orderNo(), exception.getErrorCode());
                 }
             } catch (RuntimeException exception) {
-                log.warn("微信支付查单异常，暂不释放库存，订单号={}", candidate.orderNo());
+                log.warn("微信支付查单异常，暂不释放库存，订单号={}，原因={}", candidate.orderNo(), exception.getMessage());
             } finally {
                 touchAttempt(candidate.outTradeNo());
             }
@@ -507,7 +513,7 @@ public class ConsumerPaymentService {
                     attempt.outTradeNo(), exception.getErrorCode());
             return ReconcileResult.WAIT;
         } catch (RuntimeException exception) {
-            log.warn("微信支付状态核实异常，支付单号={}", attempt.outTradeNo());
+            log.warn("微信支付状态核实异常，支付单号={}，原因={}", attempt.outTradeNo(), exception.getMessage());
             return ReconcileResult.WAIT;
         }
     }
@@ -982,10 +988,120 @@ public class ConsumerPaymentService {
                             candidate.orderNo(), exception.getErrorCode());
                 }
             } catch (RuntimeException exception) {
-                log.warn("支付异常订单自动核实失败，订单号={}", candidate.orderNo());
+                log.warn("支付异常订单自动核实失败，订单号={}，原因={}", candidate.orderNo(), exception.getMessage());
             }
         }
         return resolved;
+    }
+
+    /**
+     * P0-3: scheduled compensation for paid MULTI orders whose warehouse
+     * fulfillment tasks are missing or inconsistent with the deducted stock
+     * allocation. Settlement is the only place tasks are generated, inside
+     * the settlement transaction; a deterministic generation failure rolls
+     * the whole settlement back and the 30-second reconciliation then
+     * retries it forever with only a warn log, and a PAID order that lost
+     * its tasks has no regeneration entry at all. This sweep is the
+     * settlement-external, observable compensation path: every candidate,
+     * success, skip and failure is logged with the order number, because
+     * the log is the record operators work from. Alerting stays minimal:
+     * ten consecutive failures for one order add one error-level
+     * manual-intervention line; there is no admin todo.
+     * Returns how many orders had their tasks repaired this round.
+     */
+    public int repairMissingFulfillmentTasks() {
+        List<TaskRepairCandidate> candidates;
+        try {
+            candidates = inTransaction(() -> jdbc.query("""
+                    SELECT o.merchant_id, o.id AS order_id, o.order_no,
+                      (SELECT GROUP_CONCAT(DISTINCT r.warehouse_id ORDER BY r.warehouse_id)
+                       FROM sales_order_item_reservation r
+                       WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id
+                         AND r.status='DEDUCTED') AS warehouse_ids,
+                      (SELECT COUNT(*) FROM order_fulfillment f
+                       WHERE f.merchant_id=o.merchant_id AND f.order_id=o.id) AS task_count
+                    FROM sales_order o
+                    WHERE o.fulfillment_mode='MULTI' AND o.order_status='PAID'
+                      AND o.payment_status='PAID' AND o.fulfillment_status='UNFULFILLED'
+                      AND o.payment_review_reason IS NULL
+                      AND (SELECT COUNT(DISTINCT r.warehouse_id)
+                           FROM sales_order_item_reservation r
+                           WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id
+                             AND r.status='DEDUCTED') >= 2
+                      AND (SELECT COUNT(*) FROM order_fulfillment f
+                           WHERE f.merchant_id=o.merchant_id AND f.order_id=o.id)
+                          <> (SELECT COUNT(DISTINCT r.warehouse_id)
+                              FROM sales_order_item_reservation r
+                              WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id
+                                AND r.status='DEDUCTED')
+                    ORDER BY o.id
+                    LIMIT 100
+                    """, (rs, rowNum) -> new TaskRepairCandidate(
+                    rs.getLong("merchant_id"), rs.getLong("order_id"), rs.getString("order_no"),
+                    rs.getString("warehouse_ids"), rs.getInt("task_count"))));
+        } catch (RuntimeException exception) {
+            log.error("履约任务补偿扫尾候选查询失败，原因={}", exception.getMessage(), exception);
+            return 0;
+        }
+        if (candidates.isEmpty()) {
+            log.debug("履约任务补偿扫尾完成，候选订单=0，补生成成功=0，失败=0，跳过=0");
+            return 0;
+        }
+        int repaired = 0;
+        int failed = 0;
+        int skipped = 0;
+        for (TaskRepairCandidate candidate : candidates) {
+            String failureKey = candidate.merchantId() + ":" + candidate.orderId();
+            try {
+                Integer tasks = inTransaction(() -> {
+                    // Lock the order row first (canonical lock order); if a
+                    // concurrent sweep or manual repair already holds it, skip
+                    // this round instead of queueing behind it.
+                    TaskRepairState state = SalesOrderLock.byNumberSkipLocked(
+                            jdbc, candidate.merchantId(), candidate.orderNo(),
+                            "fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason",
+                            rs -> rs.next() ? new TaskRepairState(rs.getString(1), rs.getString(2),
+                                    rs.getString(3), rs.getString(4), rs.getString(5)) : null);
+                    if (state == null) return null;
+                    if (!"MULTI".equals(state.mode()) || !"PAID".equals(state.orderStatus())
+                            || !"PAID".equals(state.paymentStatus())
+                            || !"UNFULFILLED".equals(state.fulfillmentStatus())
+                            || state.reviewReason() != null) return -1;
+                    return OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(
+                            jdbc, candidate.merchantId(), candidate.orderId());
+                });
+                if (tasks == null) {
+                    skipped++;
+                    log.info("履约任务补偿跳过（订单正被其他流程处理），订单号={}", candidate.orderNo());
+                    continue;
+                }
+                if (tasks < 0) {
+                    skipped++;
+                    taskRepairFailures.remove(failureKey);
+                    log.info("履约任务补偿跳过（订单状态已变化，不再符合补偿条件），订单号={}",
+                            candidate.orderNo());
+                    continue;
+                }
+                repaired++;
+                taskRepairFailures.remove(failureKey);
+                log.info("履约任务补偿成功，订单号={}，任务数={}，仓库={}，原任务数={}",
+                        candidate.orderNo(), tasks, candidate.warehouseIds(), candidate.taskCount());
+            } catch (RuntimeException exception) {
+                failed++;
+                if (taskRepairFailures.size() > 5000) taskRepairFailures.clear();
+                int consecutive = taskRepairFailures.merge(failureKey, 1, Integer::sum);
+                log.error("履约任务补偿失败，订单号={}，连续失败次数={}，原因={}",
+                        candidate.orderNo(), consecutive, exception.getMessage(), exception);
+                if (consecutive >= 10) {
+                    log.error("履约任务补偿连续失败需人工介入，订单号={}，连续失败次数={}，"
+                                    + "请按订单号检索日志并核对预占与扣减流水，或在管理端手动补生成",
+                            candidate.orderNo(), consecutive);
+                }
+            }
+        }
+        log.info("履约任务补偿扫尾完成，候选订单={}，补生成成功={}，失败={}，跳过={}",
+                candidates.size(), repaired, failed, skipped);
+        return repaired;
     }
 
     private String truncateReviewReason(String reason) {
@@ -1318,6 +1434,12 @@ public class ConsumerPaymentService {
     private record RepairItem(long id, long skuId, long quantity) {}
     private record RepairReservation(long itemId, long skuId, long warehouseId, long quantity, String status) {}
     private record ReviewCandidate(long merchantId, long orderId, String orderNo, String outTradeNo) {}
+
+    // P0-3 fulfillment-task repair sweep helpers.
+    private record TaskRepairCandidate(long merchantId, long orderId, String orderNo,
+                                       String warehouseIds, int taskCount) {}
+    private record TaskRepairState(String mode, String orderStatus, String paymentStatus,
+                                   String fulfillmentStatus, String reviewReason) {}
 
     private record ExpiredCandidate(
             long orderId, String orderNo, String outTradeNo, String paymentState

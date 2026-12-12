@@ -26,13 +26,15 @@ on:
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
       - fix/v40-2a-final-cross-warehouse-concurrency
-            - fix/v47-admin-assign-warehouse
+        - fix/v47-admin-assign-warehouse
       - fix/v49-kuaidi100-extensions
       - fix/v46-payment-review-auto-resolve
       - fix/v48-wechat-address-import
       - fix/v42-1-wechat-profile-consent
       - fix/warehouse-empty-items-guard
       - feat/v51-admin-sidebar
+      - fix/p0-3-fulfillment-task-repair
+      - fix/v50-p0-2-package-fulfillment
   pull_request:
     branches:
       - main
@@ -47,6 +49,7 @@ on:
       - fix/v40-2a-transaction-lock-order
       - fix/v40-2a-final-waybill-state-races
       - fix/v40-2a-parent-lock-scope
+      - fix/v40-2a-final-cross-warehouse-concurrency
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -115,8 +118,13 @@ jobs:
           reports = [
               (
                   "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
-                  24,
-                  "Existing MySQL integration suite",
+                  26,
+                  "Existing MySQL integration suite including V45 package schema and partial-shipment regression",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V45PackageWaybillServiceIntegrationTest.xml",
+                  7,
+                  "V50-P0-2 package waybill MySQL service integration suite",
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
@@ -243,6 +251,25 @@ jobs:
                   raise SystemExit(f"Unexpected parent-lock deadlock/timeout or unavailable counter: {file.name}")
               print(f"Parent-lock accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
           PY
+      - name: Require V50-P0-2 package-waybill zero-deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          suite = Path("fahuo-app/target/mysql-lock-diagnostics/V45PackageWaybillServiceIntegrationTest")
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 7:
+              raise SystemExit(f"Expected 7 V50-P0-2 MySQL acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected V50-P0-2 deadlock/timeout or unavailable counter: {file.name}")
+              print(f"V50-P0-2 accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
+          PY
       - name: Upload MySQL lock diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -299,7 +326,11 @@ jobs:
         run: npm ci
       - name: Build admin
         working-directory: fahuo-admin
-        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=1024
+        run: |
+          node -e "const limit=require('node:v8').getHeapStatistics().heap_size_limit; console.log('Node V8 heap limit:', Math.round(limit/1024/1024), 'MiB'); if (limit < 900*1024*1024) process.exit(1)"
+          npm run build
       - name: Upload admin distribution
         uses: actions/upload-artifact@v4
         with:
