@@ -35,7 +35,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * V46: PAYMENT_REVIEW auto-verify + reservation repair.
  *
  * Every test uses an isolated MySQL 8.4 Testcontainer. Docker being unavailable
- * disables this class at the JUnit level, but the CI XML gate requires all six
+ * disables this class at the JUnit level, but the CI XML gate requires all seven
  * tests to execute with zero skips; an unavailable Docker runtime therefore
  * fails acceptance instead of silently accepting an untested payment path.
  */
