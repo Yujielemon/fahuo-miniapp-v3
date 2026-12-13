@@ -155,7 +155,7 @@ public class AdminRefundService {
             // after ABNORMAL/CLOSED) no longer reserve: the replacement row
             // carries the same amount.
             BigDecimal reserved = jdbc.query("""
-                    SELECT amount FROM payment_refund WHERE merchant_id=? AND payment_id=? AND superseded=0 FOR UPDATE
+                    SELECT amount FROM payment_refund WHERE merchant_id=? AND payment_id=? AND (superseded=0 OR status='SUCCESS') FOR UPDATE
                     """, (rs,n)->rs.getBigDecimal(1), merchantId,p.id()).stream()
                     .reduce(BigDecimal.ZERO,BigDecimal::add);
             if (reserved.add(amount).compareTo(p.amount())>0)
@@ -317,7 +317,7 @@ public class AdminRefundService {
             if(orderNo==null||jdbc.query("SELECT id FROM payment_transaction WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE",
                     r->r.next()?r.getLong(1):null,merchantId,locator[1],locator[0])==null)return null;
             RefundRow r=find(merchantId,no,true);
-            if(r==null||r.superseded()||r.manualRequired())return null;
+            if(r==null||r.superseded()||(r.manualRequired()&&!manualConfirmed))return null;
             if(!Set.of("CREATING","UNKNOWN").contains(r.status())){
                 // WeChat acknowledged this refund before, now it is gone:
                 // resending could double-refund, a human must reconcile.
@@ -351,20 +351,55 @@ public class AdminRefundService {
      * manual_required and logged as an error for staff handling.
      */
     public void rebuildAbnormalRefunds() {
+        // V56 (user-confirmed): ABNORMAL never auto-rebuilds (double-refund
+        // window if staff refunded manually at the merchant console); flag
+        // manual_required for the todo list and wait for confirmRebuild.
+        // CLOSED keeps auto-rebuild.
+        List<Pending> abnormal=jdbc.query("""
+                SELECT merchant_id,out_refund_no FROM payment_refund
+                WHERE status='ABNORMAL' AND superseded=0 AND manual_required=0
+                ORDER BY updated_at,id LIMIT 30
+                """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
+        for (Pending row:abnormal) {
+            RefundRow r=find(row.merchantId(),row.no(),false);
+            if(r==null)continue;
+            jdbc.update("UPDATE payment_refund SET manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=? AND manual_required=0",
+                    row.merchantId(),row.no());
+            jdbc.update("""
+                    INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action)
+                    SELECT merchant_id,id,'SYSTEM',0,'REFUND_MANUAL' FROM aftersale_case
+                    WHERE merchant_id=? AND refund_no=?
+                    """,row.merchantId(),row.no());
+            log.error("refund {} ABNORMAL flagged manual_required, awaiting staff confirm-rebuild amount={}",row.no(),r.amount());
+            opLog(row.merchantId(),r.operatorId(),"REFUND_MANUAL",
+                    "退款ABNORMAL转人工确认重建 "+row.no()+" 金额"+r.amount());
+        }
         List<Pending> rows=jdbc.query("""
                 SELECT merchant_id,out_refund_no FROM payment_refund
-                WHERE status IN ('ABNORMAL','CLOSED') AND superseded=0 AND manual_required=0
+                WHERE status='CLOSED' AND superseded=0 AND manual_required=0
                   AND updated_at < DATE_SUB(NOW(3), INTERVAL (1<<retry_count) MINUTE)
                 ORDER BY updated_at,id LIMIT 30
                 """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
         for (Pending row:rows) {
-            try { rebuildOne(row.merchantId(),row.no()); }
+            try { rebuildOne(row.merchantId(),row.no(),false); }
             catch (RuntimeException ex) {
                 log.warn("退款异常重建失败，退款单号={}",row.no(),ex);
             }
         }
     }
-    private void rebuildOne(long merchantId,String no) {
+    /** Staff-confirmed rebuild of an ABNORMAL refund flagged manual. */
+    public RefundView confirmRebuild(long merchantId,long operatorId,String no) {
+        RefundRow r=find(merchantId,no,false);
+        if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
+        if(!"ABNORMAL".equals(r.status())||r.superseded())
+            throw BusinessException.conflict("REFUND_NOT_ABNORMAL","仅ABNORMAL退款可人工确认重建");
+        log.info("refund {} ABNORMAL rebuild confirmed by operator={} amount={}",no,operatorId,r.amount());
+        opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建ABNORMAL退款 "+no+" 金额"+r.amount());
+        String fresh=rebuildOne(merchantId,no,true);
+        if(fresh==null)throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","退款重建被阻断（已达重试上限或状态变化），请人工处理");
+        return get(merchantId,fresh);
+    }
+    private String rebuildOne(long merchantId,String no,boolean manualConfirmed) {
         RefundRow fresh=tx.execute(s->{
             long[] locator=jdbc.query("""
                     SELECT p.order_id,p.id FROM payment_refund r
@@ -377,7 +412,7 @@ public class AdminRefundService {
             if(orderNo==null||jdbc.query("SELECT id FROM payment_transaction WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE",
                     r->r.next()?r.getLong(1):null,merchantId,locator[1],locator[0])==null)return null;
             RefundRow r=find(merchantId,no,true);
-            if(r==null||r.superseded()||r.manualRequired()
+            if(r==null||r.superseded()||(r.manualRequired()&&!manualConfirmed)
                     ||!Set.of("ABNORMAL","CLOSED").contains(r.status()))return null;
             if(r.retryCount()>=3){
                 jdbc.update("UPDATE payment_refund SET manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
@@ -413,7 +448,8 @@ public class AdminRefundService {
                     orderNo,no,freshNo,r.retryCount()+1,r.amount(),moved);
             return find(merchantId,freshNo,true);
         });
-        if(fresh!=null)execute(fresh);
+        if(fresh!=null){execute(fresh);return fresh.no();}
+        return null;
     }
     private void markUnknown(String no) {
         jdbc.update("""
