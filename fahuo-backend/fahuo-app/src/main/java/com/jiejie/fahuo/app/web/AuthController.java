@@ -45,8 +45,7 @@ public class AuthController {
 
     @GetMapping("/me")
     public ApiResponse<UserProfile> me(@AuthenticationPrincipal StaffPrincipal principal) {
-        return ApiResponse.success(new UserProfile(principal.staffId(), principal.merchantId(),
-                principal.username(), principal.displayName(), principal.roles(), principal.permissions()));
+        return ApiResponse.success(authService.profile(principal));
     }
 
     private String clientIp(HttpServletRequest request) {

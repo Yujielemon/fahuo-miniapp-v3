@@ -345,7 +345,7 @@ async function handleLogout(): Promise<void> {
                   <strong>{{ displayName }}</strong>
                   <span>账号：{{ auth.user?.username || '-' }}</span>
                   <span>角色：{{ roleLabel }}</span>
-                  <span>商户ID：{{ auth.user?.merchantId ?? '-' }}</span>
+                  <span>商户编码：{{ auth.user?.merchantCode ?? '-' }}</span>
                 </div>
                 <el-dropdown-item command="logout" divided>
                   <el-icon><SwitchButton /></el-icon>

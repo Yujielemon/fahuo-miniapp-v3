@@ -2782,6 +2782,8 @@ class Stage0MysqlIntegrationTest {
         var filter=new com.jiejie.fahuo.auth.security.JwtAuthenticationFilter(jwt,jdbc);
         var root=auth.login(new com.jiejie.fahuo.auth.dto.LoginRequest("system-test","root-admin","Test-Only-Password-123"),null,null);
         var principal=jwt.parseAccessToken(root.accessToken());
+        assertEquals("system-test",root.user().merchantCode());
+        assertEquals("system-test",auth.profile(principal).merchantCode());
         long m=principal.merchantId(),actor=principal.staffId();
         assertTrue(filter.isCurrentStaff(principal));
         var employees=new com.jiejie.fahuo.system.service.StaffManagementService(jdbc,encoder);
