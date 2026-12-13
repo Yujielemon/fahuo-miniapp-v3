@@ -330,7 +330,7 @@ public class AdminAftersaleService {
                 long capacity=alloc.getValue()-restocked.getOrDefault(alloc.getKey(),0L);
                 if(capacity<=0)continue;
                 long qty=Math.min(capacity,remaining);
-                warehouse.applyAftersaleRestock(m,alloc.getKey(),sku,qty,c.id());
+                warehouse.applyAftersaleRestock(m,alloc.getKey(),sku,qty,c.id(),actor);
                 remaining-=qty;
                 log.info("[{}] partial return restocked caseId={} warehouse={} sku={} qty={}",
                         o.orderNo(),c.id(),alloc.getKey(),sku,qty);

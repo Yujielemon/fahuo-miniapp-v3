@@ -69,7 +69,7 @@ public class AdminRefundRestockService {
                 if(locked.stream().anyMatch(w->w.status()!=1))bad("WAREHOUSE_DISABLED","原仓库已停用");
                 WarehouseStockLocks.stockRows(jdbc,m,quantities.keySet().stream()
                         .map(k->new WarehouseStockLocks.StockKey(k.warehouseId(),k.skuId())).toList());
-                for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,item.getKey().warehouseId(),item.getKey().skuId(),item.getValue(),id);
+                for(var item:quantities.entrySet())warehouse.applyRefundRestock(m,item.getKey().warehouseId(),item.getKey().skuId(),item.getValue(),id,actor);
                 if(plan.partial()){
                     // Shipped part stays live; only the unshipped part is
                     // refunded/restocked, the order is not closed.

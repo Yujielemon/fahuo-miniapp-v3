@@ -195,7 +195,7 @@ public class AdminPurchaseService {
             if(approve){
                 allowed(o,move.type());activeWarehouse(m,o.warehouseId());Item i=lockItem(m,id,move.itemId());capacity(i,move.type(),move.quantity());
                 boolean receiving="RECEIVE".equals(move.type());
-                warehouse.applyPurchaseMovement(m,o.warehouseId(),i.skuId(),receiving?move.quantity():-move.quantity(),move.id());
+                warehouse.applyPurchaseMovement(m,o.warehouseId(),i.skuId(),receiving?move.quantity():-move.quantity(),move.id(),actor);
                 jdbc.update(receiving?"UPDATE purchase_item SET received_qty=received_qty+? WHERE merchant_id=? AND order_id=? AND id=?":"UPDATE purchase_item SET returned_qty=returned_qty+? WHERE merchant_id=? AND order_id=? AND id=?",move.quantity(),m,id,i.id());
             }
             jdbc.update("UPDATE purchase_movement SET status=?,reviewed_by=?,review_note=?,reviewed_at=NOW(3) WHERE merchant_id=? AND order_id=? AND id=?",result,actor,n,m,id,key);

@@ -353,13 +353,10 @@ public class ConsumerOrderService {
             throw new IllegalStateException("仓库分配存在剩余数量，回滚整单");
 
         for (var allocation : allocations) {
-            jdbc.update("""
-                    INSERT INTO inventory_txn
-                        (merchant_id, warehouse_id, sku_id, txn_type,
-                         on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                    VALUES (?, ?, ?, 'RESERVE', 0, ?, 'SALES_ORDER', ?, '消费者下单库存预占')
-                    """, principal.merchantId(), allocation.warehouseId(), allocation.skuId(),
-                    allocation.quantity(), orderId);
+            InventoryTxnAudit.record(jdbc, principal.merchantId(), allocation.warehouseId(),
+                    allocation.skuId(), "RESERVE", 0, allocation.quantity(),
+                    "SALES_ORDER", orderId, "消费者下单库存预占",
+                    "CUSTOMER", principal.customerId(), false);
         }
 
         List<Long> cartItemIds = lines.stream().map(CartLine::cartItemId).toList();
@@ -593,14 +590,11 @@ public class ConsumerOrderService {
                         "订单超时释放库存失败，订单ID=" + order.orderId()
                                 + "，SKU=" + reservation.skuId());
             }
-            jdbc.update("""
-                    INSERT INTO inventory_txn
-                        (merchant_id, warehouse_id, sku_id, txn_type,
-                         on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                    VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, ?)
-                    """, order.merchantId(), reservation.warehouseId(),
-                    reservation.skuId(), -reservation.quantity(), order.orderId(),
-                    requireExpired?"未付款订单超时释放库存":"未付款订单取消释放库存");
+            InventoryTxnAudit.record(jdbc, order.merchantId(), reservation.warehouseId(),
+                    reservation.skuId(), "RELEASE", 0, -reservation.quantity(),
+                    "SALES_ORDER", order.orderId(),
+                    requireExpired?"未付款订单超时释放库存":"未付款订单取消释放库存",
+                    "SYSTEM", null, false);
         }
 
         jdbc.update("""
