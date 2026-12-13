@@ -230,10 +230,6 @@ async function handleLogout(): Promise<void> {
           </el-button>
 
           <el-breadcrumb separator="/">
-            <el-breadcrumb-item>商家后台</el-breadcrumb-item>
-            <el-breadcrumb-item v-if="currentGroup">
-              {{ currentGroup.title }}
-            </el-breadcrumb-item>
             <el-breadcrumb-item>{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
 
