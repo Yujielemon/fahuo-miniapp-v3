@@ -465,9 +465,15 @@ async function handleLogout(): Promise<void> {
 }
 
 .menu-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
   margin-left: 8px;
+  line-height: 1;
 
   :deep(.el-badge__content) {
+    position: static;
+    transform: none;
     border: none;
   }
 }
