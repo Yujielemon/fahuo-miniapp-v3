@@ -423,6 +423,29 @@ async function handleLogout(): Promise<void> {
   overflow-x: hidden;
   border-right: none;
   background: transparent;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+
+  &:hover {
+    scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+  }
+
+  &::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  &::-webkit-scrollbar-thumb {
+    background: transparent;
+    border-radius: 4px;
+  }
+
+  &:hover::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.45);
+  }
+
+  &::-webkit-scrollbar-track {
+    background: transparent;
+  }
 
   :deep(.el-sub-menu__title),
   :deep(.el-menu-item) {
