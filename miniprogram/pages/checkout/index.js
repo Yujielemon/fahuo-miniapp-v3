@@ -51,6 +51,7 @@ Page({
    if(seq===this._seq&&token===getAccessToken())this.showOrder(order,owner,key)
   }catch(e){if(seq===this._seq){
     if(e.code==='ORDER_REQUEST_NOT_FOUND'&&e.statusCode===404)this.setData({retryReady:true,notice:'暂未查到原订单。如需继续，请核对当前内容后使用同一提交编号重试。'})
+    else if(e.statusCode===401)this.setData({error:'登录已过期，请重新登录后查询原提交结果（提交编号已保留，不会重复下单）'})
     else this.setData({error:e.message||'订单查询失败，请稍后重试'})
   }}finally{this.setData({recovering:false})}
  },
@@ -81,7 +82,8 @@ Page({
    this.showOrder(order,c.checkoutOwner,key)
   }catch(e){
    if(token!==getAccessToken()||this._hidden)return
-   this.setData({error:(e.message||'订单结果未确认')+'；请先查询原提交结果',confirmation:null,notice:'再次提交仍使用原编号，不会自动创建新编号'})
+   if(e.statusCode===401)this.setData({error:'登录已过期，本次提交未被服务器受理。请重新登录后使用原提交编号重试（编号已保留，不会重复下单）',confirmation:null,notice:'重新登录后再次提交仍使用原编号'})
+   else this.setData({error:(e.message||'订单结果未确认')+'；请先查询原提交结果',confirmation:null,notice:'再次提交仍使用原编号，不会自动创建新编号'})
   }finally{
    this.setData({submitting:false})
    if(!this._hidden&&token!==getAccessToken())this.loadConfirmation()

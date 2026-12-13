@@ -50,6 +50,7 @@ public class ConsumerAddressService {
     @Transactional
     public AddressView create(ConsumerPrincipal principal, AddressCommand command) {
         requireActiveCustomer(principal, true);
+        requireNotDuplicate(principal, command, null);
         Integer count = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM customer_address
                 WHERE merchant_id=? AND customer_id=?
@@ -77,12 +78,18 @@ public class ConsumerAddressService {
             ConsumerPrincipal principal, long addressId, AddressCommand command) {
         requireActiveCustomer(principal, true);
         findOwned(principal, addressId);
+        requireNotDuplicate(principal, command, addressId);
         if (command.isDefault()) clearDefault(principal);
+        // is_default follows the form switch exactly: turning it off on the
+        // current default cancels the default (previously the CASE expression
+        // could only set it, so cancelling silently did nothing). Cancelling
+        // the only default leaves no default; checkout then asks the customer
+        // to pick an address instead of guessing.
         jdbc.update("""
                 UPDATE customer_address
                 SET recipient_name=?, phone=?, province=?, city=?, district=?,
                     detail_address=?, postal_code=?,
-                    is_default=CASE WHEN ?=1 THEN 1 ELSE is_default END,
+                    is_default=?,
                     updated_at=NOW(3)
                 WHERE merchant_id=? AND customer_id=? AND id=?
                 """,
@@ -183,6 +190,60 @@ public class ConsumerAddressService {
             throw BusinessException.notFound("CUSTOMER_ADDRESS_NOT_FOUND", "收货地址不存在");
         }
         return rows.get(0);
+    }
+
+    /**
+     * Reject an address that duplicates one the customer already saved
+     * (same recipient, phone, region and detail after trimming/collapsing
+     * whitespace and stripping phone separators). Runs under the customer
+     * row lock taken by requireActiveCustomer(lock=true), so concurrent
+     * saves of the same address cannot both pass. No unique index: existing
+     * databases may already hold duplicates and must keep migrating.
+     */
+    private void requireNotDuplicate(
+            ConsumerPrincipal principal, AddressCommand command, Long excludeId) {
+        List<AddressView> existing = jdbc.query("""
+                SELECT id, recipient_name, phone, province, city, district,
+                       detail_address, postal_code, is_default, created_at, updated_at
+                FROM customer_address
+                WHERE merchant_id=? AND customer_id=? AND (? IS NULL OR id<>?)
+                """, (rs, rowNum) -> new AddressView(
+                rs.getLong("id"),
+                rs.getString("recipient_name"),
+                rs.getString("phone"),
+                rs.getString("province"),
+                rs.getString("city"),
+                rs.getString("district"),
+                rs.getString("detail_address"),
+                rs.getString("postal_code"),
+                rs.getBoolean("is_default"),
+                rs.getTimestamp("created_at").toLocalDateTime(),
+                rs.getTimestamp("updated_at").toLocalDateTime()
+        ), principal.merchantId(), principal.customerId(), excludeId, excludeId);
+        String key = duplicateKey(command.recipientName(), command.phone(),
+                command.province(), command.city(), command.district(),
+                command.detailAddress());
+        for (AddressView address : existing) {
+            if (key.equals(duplicateKey(address.recipientName(), address.phone(),
+                    address.province(), address.city(), address.district(),
+                    address.detailAddress()))) {
+                throw BusinessException.conflict("CUSTOMER_ADDRESS_DUPLICATE",
+                        "该收货地址已存在，请勿重复添加");
+            }
+        }
+    }
+
+    private static String duplicateKey(String recipient, String phone, String province,
+                                       String city, String district, String detail) {
+        return String.join("\u0001",
+                normalize(recipient),
+                phone == null ? "" : phone.replaceAll("[\\s()\\-]", ""),
+                normalize(province), normalize(city), normalize(district),
+                normalize(detail));
+    }
+
+    private static String normalize(String value) {
+        return value == null ? "" : value.trim().replaceAll("\\s+", " ");
     }
 
     private String blankToNull(String value) {

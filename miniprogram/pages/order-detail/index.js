@@ -1,6 +1,7 @@
 const { getOrder, startWechatPayment, getPaymentStatus, aftersale, cancelOrder } = require('../../api/order')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
+const env=require('../../config/env')
 const {view,remaining,countdown,validLaunch}=require('../../utils/payment-state')
 
 const STATUS_LABELS = {
@@ -46,6 +47,7 @@ Page({
     aftersaleBusy: false,
     cancelling: false,
     aftersaleLoaded: false,
+    merchantWechatId: env.merchantWechatId||'',
     returnNames: RETURN_NAMES,
     returnIndex: 0,
     returnTracking: ''
@@ -231,8 +233,12 @@ Page({
     if(order?.shipment||(Array.isArray(order?.packageShipments)&&order.packageShipments.length))wx.navigateTo({url:'/pages/logistics/index?orderNo='+encodeURIComponent(this.orderNo)})
   },
   goAftersale() {
+    // P1-9: PAYMENT_REVIEW orders cannot apply for aftersale (backend
+    // rejects them); only let the user view an existing case's progress.
+    if(this.data.order?.orderStatus==='PAYMENT_REVIEW'&&!this.data.aftersaleCase)return
     if(this.data.order?.paymentStatus==='PAID')wx.navigateTo({url:'/pages/aftersale/index?orderNo='+encodeURIComponent(this.orderNo)})
   },
+  copyMerchantWechat(){if(this.data.merchantWechatId)wx.setClipboardData({data:this.data.merchantWechatId})},
   copyTracking() {
     const shipment = this.data.order && this.data.order.shipment
     if (shipment && shipment.trackingNo) wx.setClipboardData({ data: shipment.trackingNo })

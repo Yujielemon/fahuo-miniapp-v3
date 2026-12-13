@@ -1,6 +1,6 @@
 <view class="page">
  <view wx:if="{{loading}}" class="state-card">正在读取收货地址…</view>
- <view wx:if="{{error}}" class="error-text">{{error}}<button size="mini" disabled="{{saving||loading}}" bindtap="loadAddresses">刷新</button></view>
+ <view wx:if="{{error}}" class="error-text">{{error}}<button size="mini" disabled="{{saving||loading}}" bindtap="loadAddresses">刷新</button><button size="mini" bindtap="goLogin">微信登录</button></view>
  <view wx:if="{{loginRequired}}" class="state-card"><view>请先微信登录</view><button class="add-button" bindtap="goLogin">微信登录</button></view>
  <block wx:elif="{{!loading}}">
   <view wx:for="{{addresses}}" wx:key="id" class="address-card">

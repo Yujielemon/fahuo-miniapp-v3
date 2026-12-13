@@ -1,7 +1,7 @@
 <view class="page">
  <view wx:if="{{loading}}" class="state-card">正在核对商品、价格和库存…</view>
  <view wx:if="{{notice}}" class="notice-card">{{notice}}</view>
- <view wx:if="{{error}}" class="error-card">{{error}}<button wx:if="{{!submitting&&!recovering&&!orderNo}}" class="refresh" bindtap="loadConfirmation">重新核对</button></view>
+ <view wx:if="{{error}}" class="error-card">{{error}}<button wx:if="{{!submitting&&!recovering&&!orderNo}}" class="refresh" bindtap="loadConfirmation">重新核对</button><button class="refresh" bindtap="goLogin">登录 / 个人中心</button></view>
  <view wx:if="{{orderNo}}" class="section-card"><view class="section-heading">订单已创建</view><view>{{orderNo}}</view><button class="refresh" bindtap="openOrder">查看订单</button></view>
  <view wx:if="{{pendingUnknown&&!orderNo}}" class="notice-card"><view>已有待确认的提交编号，请先查询是否生成订单。</view><button class="refresh" loading="{{recovering}}" disabled="{{recovering||submitting}}" bindtap="recover">查询原订单</button><button wx:if="{{retryReady&&!confirmation}}" class="refresh" bindtap="loadConfirmation">重新核对结算内容</button></view>
  <block wx:if="{{confirmation&&!orderNo}}">

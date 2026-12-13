@@ -394,3 +394,69 @@ test('pre-start livestream share retains the activity context for recipients ope
  assert.match(share.path,/livestreamActivityId=56/)
  assert.match(share.path,/shareSource=LIVESTREAM/)
 })
+
+test('P1-5 address save failure keeps the form and the loaded list',async()=>{
+ const api=require(root+'/api/address')
+ storage.set('fahuo_consumer_access_token','tok-p1')
+ const form={recipientName:'张三',phone:'13800138000',province:'山东省',city:'济南市',district:'历下区',detailAddress:'泉城路1号',postalCode:'',isDefault:true}
+ for(const statusCode of [500,401,409]){
+  api.createAddress=()=>{const e=new Error(statusCode===409?'该收货地址已存在，请勿重复添加':'boom');e.statusCode=statusCode;return Promise.reject(e)}
+  const p=page('/pages/address/index.js')
+  p._token='tok-p1';p._hidden=false
+  p.data.loading=false;p.data.formVisible=true;p.data.form={...form};p.data.addresses=[{id:7}]
+  await p.saveAddress()
+  assert.equal(p.data.formVisible,true,'form stays open on '+statusCode)
+  assert.equal(p.data.form.detailAddress,'泉城路1号')
+  assert.deepEqual(p.data.addresses,[{id:7}],'list not cleared on '+statusCode)
+  assert.match(p.data.error,statusCode===401?/登录已过期/:statusCode===409?/已存在/:/保存结果未确认/)
+ }
+ storage.delete('fahuo_consumer_access_token')
+})
+
+test('P1-6 logistics auto-refreshes once on first entry and respects cooldown',()=>{
+ const p=page('/pages/logistics/index.js')
+ let refreshes=0,packageRefreshes=0
+ p.refresh=()=>{refreshes++};p.refreshPackage=()=>{packageRefreshes++}
+ p._hidden=false
+ p.data.shipment={refreshSupported:true};p.data.cooldown=0
+ p.data.packageShipments=[{packageId:1,refreshSupported:true,cooldown:0},{packageId:2,refreshSupported:true,cooldown:30}]
+ p.autoRefreshOnce();p.autoRefreshOnce()
+ assert.equal(refreshes,1)
+ assert.equal(packageRefreshes,1,'cooling-down package is skipped')
+})
+
+test('P1-9 PAYMENT_REVIEW cannot enter aftersale apply, existing case still viewable',()=>{
+ const p=page('/pages/order-detail/index.js')
+ p.orderNo='NO-P1'
+ nav=''
+ p.data.order={paymentStatus:'PAID',orderStatus:'PAYMENT_REVIEW'};p.data.aftersaleCase=null
+ p.goAftersale();assert.equal(nav,'')
+ p.data.aftersaleCase={id:3}
+ p.goAftersale();assert.match(nav,/pages\/aftersale\/index/)
+ const {canApply}=require(root+'/utils/aftersale')
+ assert.equal(canApply({paymentStatus:'PAID',orderStatus:'PAYMENT_REVIEW'},null),false)
+ const wxml=require('fs').readFileSync(root+'/pages/order-detail/index.wxml','utf8')
+ assert.match(wxml,/PAYMENT_REVIEW' && !aftersaleCase/)
+ assert.match(wxml,/merchantWechatId/)
+ const env=require(root+'/config/env')
+ assert.equal(Object.hasOwn(env,'merchantWechatId'),true)
+})
+
+test('P1-10 expired login guides to re-login on add-cart and checkout submit',()=>{
+ const fs=require('fs')
+ const product=fs.readFileSync(root+'/pages/product/index.js','utf8')
+ assert.match(product,/e\.statusCode===401/)
+ assert.match(product,/登录已过期/)
+ const checkout=fs.readFileSync(root+'/pages/checkout/index.js','utf8')
+ assert.match(checkout,/e\.statusCode===401/)
+ assert.match(checkout,/提交编号已保留/)
+})
+
+test('P1-4/P1-7/P1-8 already-fixed surfaces stay present',()=>{
+ const fs=require('fs')
+ const detail=fs.readFileSync(root+'/pages/order-detail/index.wxml','utf8')
+ assert.match(detail,/packageShipments/,'multi-package shipments rendered')
+ assert.match(detail,/取消订单/,'consumer cancel entry rendered')
+ const orderApi=fs.readFileSync(root+'/api/order.js','utf8')
+ assert.match(orderApi,/\/cancel/)
+})

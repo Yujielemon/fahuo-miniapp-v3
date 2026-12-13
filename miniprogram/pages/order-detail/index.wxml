@@ -14,7 +14,7 @@
       <view wx:if="{{paymentNotice}}" class="payment-notice">{{paymentNotice}}</view>
       <view wx:if="{{paymentError}}" class="payment-hint">{{paymentError}}</view>
       <button class="retry" disabled="{{paying||paymentChecking}}" loading="{{paymentChecking}}" bindtap="refreshPayment">刷新订单及付款结果</button>
-      <view wx:if="{{order.orderStatus === 'PAYMENT_REVIEW'}}" class="payment-hint">微信支付已确认收款，订单库存或付款时效需要商家人工核实，请联系商家。</view>
+      <view wx:if="{{order.orderStatus === 'PAYMENT_REVIEW'}}" class="payment-hint">微信支付已确认收款，订单库存或付款时效需要商家人工核实，请联系商家处理退款或继续发货。<block wx:if="{{merchantWechatId}}">商家客服微信：{{merchantWechatId}} <text class="copy-link" bindtap="copyMerchantWechat">复制</text></block><text wx:else>（商家客服微信号待商家配置）</text></view>
       <view wx:if="{{order.orderStatus === 'CLOSED'}}" class="payment-hint">订单已关闭，不能继续付款。</view>
     </view>
 
@@ -50,7 +50,8 @@
         <view wx:if="{{aftersaleCase}}">{{aftersaleCase.type === 'RETURN_REFUND' ? '退货退款' : '仅退款'}} · {{aftersaleCase.statusLabel}}</view>
         <view wx:if="{{aftersaleCase && aftersaleCase.refundLabel}}" class="payment-hint">{{aftersaleCase.refundLabel}}</view>
         <view wx:elif="{{!aftersaleCase}}">当前订单暂无售后申请</view>
-        <button size="mini" bindtap="goAftersale">{{aftersaleCase ? '查看售后进度 ›' : '申请售后 ›'}}</button>
+        <view wx:if="{{order.orderStatus === 'PAYMENT_REVIEW' && !aftersaleCase}}" class="payment-hint">订单待商家人工核实，暂不能在线申请售后，请联系商家客服处理。</view>
+        <button wx:else size="mini" bindtap="goAftersale">{{aftersaleCase ? '查看售后进度 ›' : '申请售后 ›'}}</button>
         <view class="payment-hint">未发货订单申请仅退款；已发货订单申请退货退款。提交申请不等于退款成功。</view>
       </block>
     </view>
