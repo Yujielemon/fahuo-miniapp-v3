@@ -75,7 +75,7 @@ public class AdminSystemService {
   long m=p.merchantId();List<String> perms=p.permissions();
   Long waiting=perms.contains("SHIPPING_READ")?count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAID' AND payment_status='PAID' AND fulfillment_status IN ('UNFULFILLED','PACKED')",List.of(m)):null;
   Long aftersale=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM aftersale_case WHERE merchant_id=? AND status='PENDING'",List.of(m)):null;
-  Long refundManual=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND superseded=0 AND (manual_required=1 OR status='ABNORMAL')",List.of(m)):null;
+  Long refundManual=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND (manual_required=1 OR (superseded=0 AND status='ABNORMAL'))",List.of(m)):null;
   Long paymentReview=perms.contains("PAYMENT_EXCEPTION_READ")?count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW'",List.of(m)):null;
   Long lowStock=perms.contains("WAREHOUSE_READ")?count("SELECT COUNT(*) FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1 WHERE i.merchant_id=? AND i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty",List.of(m)):null;
   Long labelUnknown=perms.contains("LOGISTICS_READ")?count("SELECT (SELECT COUNT(*) FROM logistics_label_order WHERE merchant_id=? AND status='UNKNOWN')+(SELECT COUNT(*) FROM logistics_package_label_order WHERE merchant_id=? AND status='UNKNOWN')",List.of(m,m)):null;

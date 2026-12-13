@@ -24,7 +24,7 @@ public class AdminSystemController{
  public ApiResponse<AdminSystemService.Page<AdminSystemService.Session>> sessions(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) Long staffId,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.sessions(p.merchantId(),staffId,page,pageSize));}
  @PostMapping("/security/sessions/revoke") @PreAuthorize("hasAuthority('SYS_SESSION_REVOKE') and hasRole('SUPER_ADMIN')")
  public ApiResponse<Void> revoke(@AuthenticationPrincipal StaffPrincipal p,@RequestBody Revoke c){s.revoke(p,c.staffId());return ApiResponse.success();}
- @PostMapping("/security/password") public ApiResponse<Void> password(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminSystemService.PasswordCommand c){s.changePassword(p,c);return ApiResponse.success();}
+ @PostMapping("/security/password") @PreAuthorize("hasAuthority('ROLE_STAFF')") public ApiResponse<Void> password(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminSystemService.PasswordCommand c){s.changePassword(p,c);return ApiResponse.success();}
  @GetMapping("/audit") @PreAuthorize("hasAuthority('SYS_OPERATION_LOG_READ')")
  public ApiResponse<AdminSystemService.Page<AdminSystemService.Audit>> audit(@AuthenticationPrincipal StaffPrincipal p,@RequestParam(required=false) String module,@RequestParam(required=false) Long actor,@RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int pageSize){return ApiResponse.success(s.audit(p.merchantId(),module,actor,page,pageSize));}
  @GetMapping("/notifications") @PreAuthorize("hasAuthority('SYS_NOTIFICATION_READ')")
@@ -32,7 +32,7 @@ public class AdminSystemController{
  @PostMapping("/notifications/read") @PreAuthorize("hasAuthority('SYS_NOTIFICATION_READ')")
  public ApiResponse<Void> read(@AuthenticationPrincipal StaffPrincipal p,@RequestBody Read c){s.read(p,c.key());return ApiResponse.success();}
  // Workbench todo counts; per-module read permissions filter inside the service.
- @GetMapping("/dashboard/todos")
+ @GetMapping("/dashboard/todos") @PreAuthorize("hasAuthority('ROLE_STAFF')")
  public ApiResponse<AdminSystemService.Todos> todos(@AuthenticationPrincipal StaffPrincipal p){return ApiResponse.success(s.todos(p));}
  public record Revoke(long staffId){}
  public record Read(String key){}

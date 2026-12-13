@@ -47,5 +47,10 @@ public class AdminRefundController {
     public ApiResponse<AdminRefundService.RefundView> sync(@AuthenticationPrincipal StaffPrincipal staff,@PathVariable String no){
         return ApiResponse.success(refunds.sync(staff.merchantId(),no));
     }
+    @PostMapping("/{no}/confirm-rebuild")
+    @PreAuthorize("hasAuthority('REFUND_MANAGE')")
+    public ApiResponse<AdminRefundService.RefundView> confirmRebuild(@AuthenticationPrincipal StaffPrincipal staff,@PathVariable String no){
+        return ApiResponse.success(refunds.confirmRebuild(staff.merchantId(),staff.staffId(),no));
+    }
     public record CreateRequest(String outTradeNo,BigDecimal amount,String reason,String idempotencyKey){}
 }
