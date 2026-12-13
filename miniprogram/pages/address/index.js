@@ -75,8 +75,13 @@ Page({
    this.setData({saving:false,formVisible:false,editingId:null,form:empty(),parseText:''})
    if(this.data.selectMode)this.returnAddress(saved);else{await this.loadAddresses();wx.showToast({title:'地址已保存',icon:'success'})}
   }catch(e){if(!this._hidden){
-    if(!e.statusCode||e.statusCode>=500)this.setData({formVisible:false,editingId:null,form:empty(),addresses:[]})
-    this.setData({error:(e.message||'保存结果未确认')+'，请先刷新地址列表核实'})
+    // P1-5: never throw away the form or the loaded list on failure. On
+    // 5xx/no-response the save may still have landed, so keep the form for
+    // comparison and ask the user to refresh the list before re-saving
+    // (the backend duplicate check also guards a blind re-save).
+    if(e.statusCode===401)this.setData({error:'登录已过期，表单已保留。请点上方“微信登录”重新登录后再保存。'})
+    else if(!e.statusCode||e.statusCode>=500)this.setData({error:'保存结果未确认，表单已保留。请先刷新地址列表核实是否已保存，再决定是否重新保存。'})
+    else this.setData({error:e.message||'地址保存失败，请核对后重试'})
   }}
   finally{this.setData({saving:false});if(!this._hidden&&token!==getAccessToken())this.loadAddresses()}
  },
