@@ -54,10 +54,14 @@ public class AdminCostService {
         });
     }
     public Adjustment review(long m,long id,long actor,boolean approve,String note){
+        return review(m,id,actor,approve,note,false);
+    }
+    public Adjustment review(long m,long id,long actor,boolean approve,String note,boolean allowSelfReview){
         String n=note(note);
         return tx.execute(s->{
             Adjustment before=require(m,id,false);Stock inv=lockStock(m,before.inventoryId());Adjustment a=require(m,id,true);
-            if(a.createdBy()==actor)bad("COST_SELF_REVIEW","提交人与复核人必须不同");
+            if(a.createdBy()==actor&&!allowSelfReview)
+                throw BusinessException.forbidden("COST_SELF_REVIEW","当前账号不能审批自己提交的成本调整");
             String state=approve?"APPROVED":"REJECTED";
             if(!"PENDING".equals(a.status())){if(state.equals(a.status())&&Objects.equals(a.reviewedBy(),actor)&&n.equals(a.reviewNote()))return a;bad("COST_STATE","调整已处理");}
             if(approve){
