@@ -347,7 +347,8 @@ class V51ReturnP1IntegrationTest {
                     WHERE merchant_id=? AND out_refund_no=?
                     """, merchantId, current);
         }
-        assertThrows(BusinessException.class, () -> refunds.confirmRebuild(merchantId, staff1, current));
+        String exhausted = current;
+        assertThrows(BusinessException.class, () -> refunds.confirmRebuild(merchantId, staff1, exhausted));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT manual_required FROM payment_refund WHERE merchant_id=? AND out_refund_no=?",
                 Integer.class, merchantId, current));
