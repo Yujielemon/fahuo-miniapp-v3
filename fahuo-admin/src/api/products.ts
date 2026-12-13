@@ -18,6 +18,7 @@ export interface ProductListItem {
   status: number
   sortOrder: number
   coverImageUrl: string | null
+  basePrice: number | null
   skuCount: number
   activeSkuCount: number
   updatedAt: string
@@ -30,6 +31,7 @@ export interface ProductSku {
   sizeName: string | null
   specificationJson: string | null
   imageUrl: string | null
+  basePrice: number | null
   status: number
   sortOrder: number
 }
@@ -52,6 +54,7 @@ export interface ProductDetail {
   description: string | null
   detailContent: string | null
   coverImageUrl: string | null
+  basePrice: number | null
   status: number
   sortOrder: number
   updatedAt: string
@@ -136,6 +139,22 @@ export const productApi = {
     const response = await http.put<ApiResponse<void>>(
       `/v1/admin/products/${id}`,
       payload
+    )
+    unwrap(response)
+  },
+
+  async setProductBasePrice(id: number, basePrice: string | null): Promise<void> {
+    const response = await http.put<ApiResponse<void>>(
+      `/v1/admin/products/${id}/base-price`,
+      { basePrice }
+    )
+    unwrap(response)
+  },
+
+  async setSkuBasePrice(skuId: number, basePrice: string | null): Promise<void> {
+    const response = await http.put<ApiResponse<void>>(
+      `/v1/admin/skus/${skuId}/base-price`,
+      { basePrice }
     )
     unwrap(response)
   },

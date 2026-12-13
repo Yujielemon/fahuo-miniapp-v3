@@ -1,4 +1,8 @@
 {
   "navigationBarTitleText": "发货小程序",
-  "enablePullDownRefresh": false
+  "enablePullDownRefresh": true,
+  "onReachBottomDistance": 100,
+  "usingComponents": {
+    "bottom-nav": "/components/bottom-nav/index"
+  }
 }

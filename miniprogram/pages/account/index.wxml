@@ -1,0 +1,55 @@
+<view class="page">
+ <view class="profile-card">
+  <view class="profile-head">
+   <button wx:if="{{loggedIn}}" class="avatar-picker" open-type="chooseAvatar" bindchooseavatar="onChooseAvatar" loading="{{avatarUploading}}" disabled="{{avatarUploading}}">
+    <image wx:if="{{profile&&profile.avatarUrl}}" class="avatar-image" src="{{profile.avatarUrl}}" mode="aspectFill"/>
+    <view wx:else class="avatar">微</view>
+   </button>
+   <view wx:else class="avatar">微</view>
+   <view class="profile-body">
+    <view class="name">{{loggedIn&&profile?profile.displayName||'微信用户':'欢迎使用发货小程序'}}</view>
+    <view class="hint-light">{{loggedIn&&profile?'客户编号 '+profile.customerNo:'微信登录后同步购物车及订单'}}</view>
+    <view wx:if="{{loggedIn&&profile}}" class="hint-light">手机号 {{profile.phoneMasked}}</view>
+    <view wx:if="{{loggedIn&&profile}}" class="hint-light">注册时间 {{profile.createdAtLabel}}</view>
+   </view>
+  </view>
+  <button wx:if="{{!loggedIn}}" class="login" loading="{{loading||busy}}" disabled="{{loading||busy}}" bindtap="login">微信一键登录</button>
+  <view wx:if="{{error}}" class="profile-error">{{error}}</view>
+  <button wx:if="{{error}}" class="login" disabled="{{busy||loading}}" bindtap="loadProfile">刷新账户</button>
+ </view>
+
+ <view wx:if="{{loggedIn&&profile&&profileSetupVisible}}" class="profile-setup-card">
+  <view class="setup-title">完善个人资料</view>
+  <view class="setup-copy">点击头像选择头像，确认昵称；手机号授权为选填，不授权也可以继续浏览和购物。</view>
+  <button class="setup-skip" disabled="{{phoneBinding}}" bindtap="dismissProfileSetup">稍后完善</button>
+ </view>
+
+ <view wx:if="{{loggedIn&&profile}}" class="card">
+  <view class="heading">个人资料</view>
+  <view class="profile-edit-row">
+   <text>微信昵称</text>
+   <input class="nickname-input" type="nickname" value="{{nicknameDraft}}" maxlength="32" placeholder="设置昵称" bindinput="onNicknameInput"/>
+  </view>
+  <button class="save-profile" loading="{{profileSaving}}" disabled="{{profileSaving||avatarUploading}}" bindtap="saveProfile">保存昵称</button>
+  <view class="hint">点击上方头像可更换头像；昵称由你主动设置并保存。</view>
+  <view class="phone-row" wx:if="{{!profile.phoneBound}}">
+   <view class="phone-description">手机号：尚未绑定（选填）</view>
+   <button class="phone-consent" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber" loading="{{phoneBinding}}" disabled="{{phoneBinding}}">授权微信手机号</button>
+  </view>
+  <view class="phone-bound" wx:else>手机号：{{profile.phoneMasked}}</view>
+ </view>
+
+ <view class="card"><view class="heading"><text>我的订单</text><text class="link" data-filter="ALL" bindtap="goOrders">全部订单 ›</text></view>
+ <view class="order-grid"><view wx:for="{{counts}}" wx:key="key" wx:if="{{item.key==='UNPAID'||item.key==='WAIT_SHIP'||item.key==='SHIPPED'||item.key==='AFTERSALE'}}" class="order-entry" data-filter="{{item.key}}" bindtap="goOrders"><view class="count">{{item.count===null?'—':item.count}}</view><view>{{item.label}}</view></view></view><view wx:if="{{summaryError}}" class="hint">{{summaryError}}</view></view>
+ <view class="card"><view class="entry" bindtap="goAddress"><text>收货地址</text><text>›</text></view><view class="entry" bindtap="goCart"><text>购物车</text><text>›</text></view><view class="entry" bindtap="goHome"><text>返回首页继续选购</text><text>›</text></view></view>
+ <view class="card"><view class="heading">账户安全</view><view class="hint">订单和客户专属价格以服务端绑定身份为准。退出登录后需重新验证微信身份。</view><button wx:if="{{loggedIn}}" class="logout" disabled="{{busy||loading}}" bindtap="logout">退出登录</button></view>
+ <view class="version-card">
+  <view class="version-heading">版本信息</view>
+  <view class="version-row"><text class="version-label">版本标识</text><text class="version-value">{{versionInfo.version}}</text></view>
+  <view class="version-row"><text class="version-label">版本阶段</text><text class="version-value">{{versionInfo.stage}}</text></view>
+  <view class="version-row"><text class="version-label">功能代码提交</text><text class="version-value version-commit">{{versionInfo.commit}}</text></view>
+  <view class="version-row"><text class="version-label">GitHub PR</text><text class="version-value">{{versionInfo.pullRequest}}</text></view>
+  <view class="version-note">{{versionInfo.change}}</view>
+ </view>
+ <bottom-nav current="account" />
+</view>

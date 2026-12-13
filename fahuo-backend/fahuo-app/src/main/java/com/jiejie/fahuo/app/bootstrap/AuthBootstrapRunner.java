@@ -134,7 +134,8 @@ public class AuthBootstrapRunner implements ApplicationRunner {
                 WHERE status = 1 AND permission_code IN (
                     'PRODUCT_READ', 'PRODUCT_CREATE', 'PRODUCT_UPDATE',
                     'PRODUCT_PUBLISH', 'PRODUCT_SKU_MANAGE',
-                    'PRODUCT_CATEGORY_MANAGE'
+                    'PRODUCT_CATEGORY_MANAGE', 'PRICE_READ', 'PRICE_RULE_MANAGE',
+                    'PRICE_ADJUST', 'PRICE_QUOTE'
                 )
                 """, productManagerRoleId);
 

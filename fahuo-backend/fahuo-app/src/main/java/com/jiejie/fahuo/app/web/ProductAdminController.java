@@ -3,18 +3,23 @@ package com.jiejie.fahuo.app.web;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import com.jiejie.fahuo.product.ProductManagementService;
+import com.jiejie.fahuo.product.ProductBasePriceService;
 import com.jiejie.fahuo.product.ProductManagementService.CategorySaveCommand;
 import com.jiejie.fahuo.product.ProductManagementService.CategoryView;
 import com.jiejie.fahuo.product.ProductManagementService.ImageCommand;
 import com.jiejie.fahuo.product.ProductManagementService.ProductDetail;
 import com.jiejie.fahuo.product.ProductManagementService.ProductPage;
 import com.jiejie.fahuo.product.ProductManagementService.ProductSaveCommand;
+import com.jiejie.fahuo.product.ProductManagementService.ProductListItem;
+import com.jiejie.fahuo.product.ProductManagementService.ProductSkuView;
 import com.jiejie.fahuo.product.ProductManagementService.SkuSaveCommand;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -22,6 +27,7 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @RestController
@@ -29,13 +35,16 @@ import java.util.List;
 @RequestMapping("/api/v1/admin")
 public class ProductAdminController {
     private final ProductManagementService products;
+    private final ProductBasePriceService basePrices;
     private final com.jiejie.fahuo.system.service.OperationLogService logs;
 
     public ProductAdminController(
             ProductManagementService products,
+            ProductBasePriceService basePrices,
             com.jiejie.fahuo.system.service.OperationLogService logs
     ) {
         this.products = products;
+        this.basePrices = basePrices;
         this.logs = logs;
     }
 
@@ -49,9 +58,20 @@ public class ProductAdminController {
             @RequestParam(defaultValue = "1") @Min(1) int page,
             @RequestParam(defaultValue = "20") @Min(1) @Max(100) int pageSize
     ) {
-        return ApiResponse.success(products.listProducts(
+        ProductPage result = products.listProducts(
                 principal.merchantId(), q, status, categoryId, page, pageSize
-        ));
+        );
+        if (principal.permissions().contains("PRICE_READ")) {
+            return ApiResponse.success(result);
+        }
+        List<ProductListItem> maskedItems = result.items().stream()
+                .map(item -> new ProductListItem(
+                        item.id(), item.productName(), item.styleCode(), item.categoryId(),
+                        item.categoryName(), item.status(), item.sortOrder(), item.coverImageUrl(),
+                        null, item.skuCount(), item.activeSkuCount(), item.updatedAt()))
+                .toList();
+        return ApiResponse.success(new ProductPage(
+                maskedItems, result.total(), result.page(), result.pageSize()));
     }
 
     @GetMapping("/products/{id}")
@@ -60,7 +80,20 @@ public class ProductAdminController {
             @AuthenticationPrincipal StaffPrincipal principal,
             @PathVariable long id
     ) {
-        return ApiResponse.success(products.getProduct(principal.merchantId(), id));
+        ProductDetail detail = products.getProduct(principal.merchantId(), id);
+        if (principal.permissions().contains("PRICE_READ")) {
+            return ApiResponse.success(detail);
+        }
+        List<ProductSkuView> maskedSkus = detail.skus().stream()
+                .map(sku -> new ProductSkuView(
+                        sku.id(), sku.skuCode(), sku.colorName(), sku.sizeName(),
+                        sku.specificationJson(), sku.imageUrl(), null, sku.status(), sku.sortOrder()))
+                .toList();
+        return ApiResponse.success(new ProductDetail(
+                detail.id(), detail.categoryId(), detail.categoryName(), detail.productName(),
+                detail.styleCode(), detail.subtitle(), detail.description(), detail.detailContent(),
+                detail.coverImageUrl(), null, detail.status(), detail.sortOrder(),
+                detail.updatedAt(), maskedSkus, detail.images()));
     }
 
     @PostMapping("/products")
@@ -87,6 +120,34 @@ public class ProductAdminController {
         products.updateProduct(principal.merchantId(), id, request.toCommand());
         record(principal, servletRequest, "UPDATE", "PRODUCT", id,
                 "编辑商品：" + request.productName());
+        return ApiResponse.success();
+    }
+
+    @PutMapping("/products/{id}/base-price")
+    @PreAuthorize("hasAuthority('PRICE_ADJUST') and hasAuthority('PRICE_READ')")
+    public ApiResponse<Void> updateProductBasePrice(
+            @PathVariable long id,
+            @Valid @RequestBody BasePriceRequest request,
+            @AuthenticationPrincipal StaffPrincipal principal,
+            HttpServletRequest servletRequest
+    ) {
+        basePrices.setProductBasePrice(principal.merchantId(), id, request.basePrice());
+        record(principal, servletRequest, "UPDATE_BASE_PRICE", "PRODUCT", id,
+                "调整商品基础价格");
+        return ApiResponse.success();
+    }
+
+    @PutMapping("/skus/{skuId}/base-price")
+    @PreAuthorize("hasAuthority('PRICE_ADJUST')")
+    public ApiResponse<Void> updateSkuBasePrice(
+            @PathVariable long skuId,
+            @Valid @RequestBody BasePriceRequest request,
+            @AuthenticationPrincipal StaffPrincipal principal,
+            HttpServletRequest servletRequest
+    ) {
+        basePrices.setSkuBasePrice(principal.merchantId(), skuId, request.basePrice());
+        record(principal, servletRequest, "UPDATE_BASE_PRICE", "PRODUCT_SKU", skuId,
+                "调整规格基础价格");
         return ApiResponse.success();
     }
 
@@ -244,6 +305,12 @@ public class ProductAdminController {
                     imageUrl, status, sortOrder);
         }
     }
+
+    public record BasePriceRequest(
+            @Digits(integer = 10, fraction = 2)
+            @DecimalMin(value = "0.00", inclusive = true)
+            BigDecimal basePrice
+    ) {}
 
     public record CategoryRequest(
             @NotBlank @Size(max = 64) String categoryName,

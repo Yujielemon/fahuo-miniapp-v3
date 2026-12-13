@@ -1,32 +1,37 @@
 <view class="page">
   <view class="hero">
-    <view class="brand">发货小程序</view>
-    <view class="subtitle">输入款式编号或规格编号，快速查找商品</view>
-    <view class="search-entry" bindtap="goSearch">
+    <view class="hero-title">找到你喜欢的商品</view>
+    <view class="hero-subtitle">直播商品编号 · 快速选购</view>
+    <view class="search-box">
       <text class="search-icon">⌕</text>
-      <text class="search-placeholder">请输入商品编号</text>
-      <text class="search-action">搜索</text>
+      <input class="search-input" maxlength="64" value="{{keyword}}" placeholder="输入款式编号或规格编号" confirm-type="search" bindinput="onInput" bindconfirm="goSearch"/>
+      <button class="search-button" bindtap="goSearch">搜索</button>
     </view>
   </view>
-
-  <view class="section">
-    <view class="section-title">快捷入口</view>
-    <view class="entry-grid">
-      <view class="entry-card" bindtap="goSearch">
-        <view class="entry-icon search">⌕</view>
-        <view class="entry-title">商品搜索</view>
-        <view class="entry-desc">按款式或规格编号查找</view>
-      </view>
-      <view class="entry-card" bindtap="showComingSoon">
-        <view class="entry-icon order">▤</view>
-        <view class="entry-title">我的订单</view>
-        <view class="entry-desc">查看订单及发货进度</view>
+  <view class="section-heading"><text class="section-title">在售商品</text><text class="section-tip">按商家设置排序</text></view>
+  <view wx:if="{{error}}" class="state"><view class="state-title">商品加载失败</view><view>{{error}}</view><button class="retry" bindtap="refreshCatalog">重新加载</button></view>
+  <view wx:elif="{{loading && !products.length}}" class="state">正在加载商品…</view>
+  <view wx:elif="{{loaded && !products.length}}" class="state"><view class="state-title">暂无上架商品</view><view>请稍后刷新，或联系商家。</view></view>
+  <view wx:else class="product-grid">
+    <view wx:for="{{products}}" wx:key="id" class="product-card" data-id="{{item.id}}" bindtap="openProduct">
+      <image wx:if="{{item.displayImage && !item.imageFailed}}" class="cover" src="{{item.displayImage}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.id}}" binderror="imageError"/>
+      <view wx:else class="cover placeholder">暂无商品图片</view>
+      <view class="card-body">
+        <view class="product-name">{{item.productName}}</view>
+        <view class="code">款号 {{item.styleCode}}</view>
+        <view wx:if="{{item.skuCount}}" class="spec">{{item.skuCount}} 个启用规格</view>
+        <view wx:if="{{item.priceReady}}" class="price-caption">参考规格：{{item.specLabel}}</view>
+        <view class="{{item.priceReady?'price':'price-unavailable'}}">{{item.priceLabel}}</view>
+        <view class="choose">查看商品 · 选规格 ›</view>
       </view>
     </view>
   </view>
-
-  <view class="notice">
-    <view class="notice-title">购物提示</view>
-    <view class="notice-text">商品价格、库存及订单金额以提交订单时服务端校验结果为准。</view>
+  <view wx:if="{{products.length}}" class="footer-state">
+    <view wx:if="{{loading}}">正在加载…</view>
+    <view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view>
+    <button wx:elif="{{hasMore}}" class="more" bindtap="loadMore">加载更多商品</button>
+    <view wx:else>已展示全部当前商品</view>
+    <view class="price-note">报价对应参考规格，实际价格与库存以选购及结算时服务端校验为准。</view>
   </view>
+  <bottom-nav current="home" />
 </view>

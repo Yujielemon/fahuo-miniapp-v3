@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.auth.security;
 
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.auth.service.JwtTokenService;
 import io.jsonwebtoken.JwtException;
@@ -22,10 +23,23 @@ import java.util.List;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
     private final JwtTokenService jwtTokenService;
 
-    public JwtAuthenticationFilter(JwtTokenService jwtTokenService) {
-        this.jwtTokenService = jwtTokenService;
+    private final org.springframework.jdbc.core.JdbcTemplate jdbc;
+    public JwtAuthenticationFilter(JwtTokenService jwtTokenService,org.springframework.jdbc.core.JdbcTemplate jdbc) {
+        this.jwtTokenService = jwtTokenService;this.jdbc=jdbc;
     }
 
+    public boolean isCurrentConsumer(ConsumerPrincipal c){
+        return java.util.Objects.equals(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM customer c JOIN sys_merchant m ON m.id=c.merchant_id AND m.status=1
+            WHERE c.merchant_id=? AND c.id=? AND c.status=1 AND c.auth_version=?
+            """,Long.class,c.merchantId(),c.customerId(),c.authVersion()),1L);
+    }
+    public boolean isCurrentStaff(StaffPrincipal p){
+        return java.util.Objects.equals(jdbc.queryForObject("""
+            SELECT COUNT(*) FROM sys_staff s JOIN sys_merchant m ON m.id=s.merchant_id AND m.status=1
+            WHERE s.id=? AND s.merchant_id=? AND s.status=1 AND s.deleted=0 AND s.auth_version=?
+            """,Long.class,p.staffId(),p.merchantId(),p.authVersion()),1L);
+    }
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
@@ -33,16 +47,25 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")
                 && SecurityContextHolder.getContext().getAuthentication() == null) {
             try {
-                StaffPrincipal principal = jwtTokenService.parseAccessToken(header.substring(7).trim());
+                Object principal = jwtTokenService.parsePrincipal(header.substring(7).trim());
                 List<SimpleGrantedAuthority> authorities = new ArrayList<>();
-                principal.roles().forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
-                principal.permissions().forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));
+                if (principal instanceof StaffPrincipal staff) {
+                    if(!isCurrentStaff(staff))throw new IllegalArgumentException("员工会话已失效");
+                    authorities.add(new SimpleGrantedAuthority("ROLE_STAFF"));
+                    staff.roles().forEach(role -> authorities.add(new SimpleGrantedAuthority("ROLE_" + role)));
+                    staff.permissions().forEach(permission -> authorities.add(new SimpleGrantedAuthority(permission)));
+                } else if (principal instanceof ConsumerPrincipal consumer) {
+                    if(!isCurrentConsumer(consumer))throw new IllegalArgumentException("客户会话已失效");
+                    authorities.add(new SimpleGrantedAuthority("ROLE_CONSUMER"));
+                } else {
+                    throw new IllegalArgumentException("未知的登录主体");
+                }
 
                 UsernamePasswordAuthenticationToken authentication =
                         new UsernamePasswordAuthenticationToken(principal, null, authorities);
                 authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                 SecurityContextHolder.getContext().setAuthentication(authentication);
-            } catch (JwtException | IllegalArgumentException ex) {
+            } catch (JwtException | IllegalArgumentException | org.springframework.dao.DataAccessException ex) {
                 SecurityContextHolder.clearContext();
             }
         }

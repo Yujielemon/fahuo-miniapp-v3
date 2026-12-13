@@ -1,0 +1,28 @@
+<view class="page">
+ <view wx:if="{{loading}}" class="state-card">正在核对商品、价格和库存…</view>
+ <view wx:if="{{notice}}" class="notice-card">{{notice}}</view>
+ <view wx:if="{{error}}" class="error-card">{{error}}<button wx:if="{{!submitting&&!recovering&&!orderNo}}" class="refresh" bindtap="loadConfirmation">重新核对</button><button class="refresh" bindtap="goLogin">登录 / 个人中心</button></view>
+ <view wx:if="{{orderNo}}" class="section-card"><view class="section-heading">订单已创建</view><view>{{orderNo}}</view><button class="refresh" bindtap="openOrder">查看订单</button></view>
+ <view wx:if="{{pendingUnknown&&!orderNo}}" class="notice-card"><view>已有待确认的提交编号，请先查询是否生成订单。</view><button class="refresh" loading="{{recovering}}" disabled="{{recovering||submitting}}" bindtap="recover">查询原订单</button><button wx:if="{{retryReady&&!confirmation}}" class="refresh" bindtap="loadConfirmation">重新核对结算内容</button></view>
+ <block wx:if="{{confirmation&&!orderNo}}">
+  <view class="section-card">
+   <view class="section-heading">收货地址</view>
+   <view wx:if="{{confirmation.selectedAddress}}" class="address-option active"><view class="address-content"><view class="address-recipient">{{confirmation.selectedAddress.recipientName}}　{{confirmation.selectedAddress.phone}}</view><view class="address-text">{{confirmation.selectedAddress.province}}{{confirmation.selectedAddress.city}}{{confirmation.selectedAddress.district}}{{confirmation.selectedAddress.detailAddress}}</view></view><text wx:if="{{confirmation.selectedAddress.isDefault}}" class="default-tag">默认</text></view>
+   <view wx:else class="empty-address">请选择收货地址</view>
+   <button class="address-manage" disabled="{{submitting||recovering}}" bindtap="manageAddresses">{{confirmation.selectedAddress?'更换 / 管理地址 ›':'新增 / 选择地址 ›'}}</button>
+   <view wx:if="{{confirmation.addresses.length>1}}" class="address-list"><view class="subheading">其他收货地址</view><button wx:for="{{confirmation.addresses}}" wx:key="id" wx:if="{{selectedAddressId!==item.id}}" class="other-address" data-id="{{item.id}}" disabled="{{submitting||recovering}}" bindtap="selectAddress">{{item.recipientName}} · {{item.city}}{{item.district}}{{item.detailAddress}}</button></view>
+  </view>
+  <view class="section-card">
+   <view class="section-heading">商品清单（{{confirmation.itemCount}}种 / {{confirmation.totalQuantity}}件）</view>
+   <view wx:for="{{confirmation.items}}" wx:key="cartItemId" class="order-item">
+    <image wx:if="{{item.imageUrl&&!item.imageFailed}}" class="item-image" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.cartItemId}}" binderror="imageError"/><view wx:else class="item-image placeholder">暂无图片</view>
+    <view class="item-info"><view class="item-name">{{item.productName}}</view><view class="item-spec">{{item.styleCode}} · {{item.skuCode}}</view><view class="item-spec">{{item.colorName}} {{item.sizeName}}</view><view wx:for="{{item.extraSpecs}}" wx:for-item="spec" wx:key="index" class="item-spec">{{spec.label}}：{{spec.value}}</view><view class="item-price-row"><text wx:if="{{item.priceAvailable}}" class="item-price">{{item.priceLabel}}</text><text wx:else class="unavailable">价格不可用</text><text class="item-quantity">× {{item.quantity}}</text></view><view wx:if="{{item.priceAvailable}}" class="source">{{item.sourceLabel}}</view><view wx:if="{{!item.stockAvailable||!item.sellable}}" class="unavailable">库存不足或商品不可售</view><view wx:if="{{item.priceAvailable}}" class="item-line-amount">小计 {{item.lineLabel}}</view></view>
+   </view>
+  </view>
+  <view class="section-card"><view class="section-heading">订单备注（选填）</view><textarea class="remark-input" maxlength="500" value="{{remark}}" disabled="{{submitting||recovering}}" placeholder="发货等备注，请勿填写支付密码等敏感信息" bindinput="inputRemark"/><view class="subheading">{{remark.length}} / 500</view></view>
+  <view class="section-card amount-card"><view class="section-heading">费用明细</view><view class="amount-row"><text>商品金额（已按适用价格计算）</text><text>{{confirmation.itemLabel}}</text></view><view class="amount-row"><text>运费</text><text>{{confirmation.shippingLabel}}</text></view><view class="amount-row payable"><text>应付金额</text><text>{{confirmation.payableLabel}}</text></view><view class="subheading">正式订单创建后请在15分钟内付款；库存以服务端预占为准。</view></view>
+  <view wx:if="{{blockingMessages.length}}" class="blocking-card"><view class="blocking-title">暂不能提交订单</view><view wx:for="{{blockingMessages}}" wx:key="*this" class="blocking-message">• {{item}}</view><button class="refresh" disabled="{{submitting||recovering}}" bindtap="loadConfirmation">重新核对</button></view>
+  <view class="bottom-bar"><view class="bottom-total"><view class="bottom-label">应付金额（含运费）</view><view class="bottom-price">{{confirmation.payableLabel}}</view></view><button class="submit-button" loading="{{submitting}}" disabled="{{loading||submitting||recovering||!confirmation.ready||(pendingUnknown&&!retryReady)}}" bindtap="submitOrder">{{pendingUnknown?'使用原编号重试':'提交订单'}}</button></view>
+ </block>
+ <view wx:if="{{!loading&&!confirmation&&!pendingUnknown&&!orderNo}}" class="state-card"><button class="refresh" bindtap="goLogin">登录 / 个人中心</button><button class="refresh" bindtap="goCart">返回购物车</button></view>
+</view>

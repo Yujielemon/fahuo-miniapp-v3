@@ -1,0 +1,94 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="state-card">正在读取订单…</view>
+  <view wx:elif="{{error}}" class="state-card error">{{error}}<button class="retry" bindtap="manualRefresh">重新读取订单</button><button class="retry" bindtap="goLogin">登录 / 个人中心</button></view>
+  <block wx:elif="{{order}}">
+    <view class="status-card">
+      <view class="status-title">{{statusLabel}}</view>
+      <view class="order-no">订单编号：{{order.orderNo}} <text class="copy-link" bindtap="copyOrderNo">复制</text></view>
+      <block wx:if="{{order.orderStatus === 'PENDING_PAYMENT'}}">
+        <view class="payment-total">¥{{order.payableAmount}}</view>
+        <view class="deadline">剩余付款时间</view><view class="countdown">{{remainingText}}</view>
+        <view class="payment-hint">{{paymentView?paymentView.label:'正在核实支付状态'}}</view>
+        <view class="payment-footnote">{{paymentView?paymentView.message:'请等待服务器确认，暂勿付款。'}}</view>
+      </block>
+      <view wx:if="{{paymentNotice}}" class="payment-notice">{{paymentNotice}}</view>
+      <view wx:if="{{paymentError}}" class="payment-hint">{{paymentError}}</view>
+      <button class="retry" disabled="{{paying||paymentChecking}}" loading="{{paymentChecking}}" bindtap="refreshPayment">刷新订单及付款结果</button>
+      <view wx:if="{{order.orderStatus === 'PAYMENT_REVIEW'}}" class="payment-hint">微信支付已确认收款，订单库存或付款时效需要商家人工核实，请联系商家处理退款或继续发货。<block wx:if="{{merchantWechatId}}">商家客服微信：{{merchantWechatId}} <text class="copy-link" bindtap="copyMerchantWechat">复制</text></block><text wx:else>（商家客服微信号待商家配置）</text></view>
+      <view wx:if="{{order.orderStatus === 'CLOSED'}}" class="payment-hint">订单已关闭，不能继续付款。</view>
+    </view>
+
+    <view wx:if="{{order.shipment}}" class="section-card">
+      <view class="section-title">物流信息</view>
+      <view>物流公司：{{order.shipment.carrierName}}</view>
+      <view>物流单号：{{order.shipment.trackingNo}} <text class="copy-link" bindtap="copyTracking">复制</text></view>
+      <view>商家确认发货：{{order.shipment.shippedAt}}</view>
+      <view wx:if="{{order.shipment.tracks.length}}" class="payment-hint">最新动态：{{order.shipment.tracks[0].description}}</view>
+      <view wx:else class="payment-hint">物流轨迹尚未同步。商家登记发货不代表快递已揽收。</view>
+      <button size="mini" bindtap="goLogistics">查看物流详情 ›</button>
+    </view>
+
+    <view wx:if="{{order.packageShipments && order.packageShipments.length}}" class="section-card">
+      <view class="section-title">多仓包裹物流</view>
+      <view wx:for="{{order.packageShipments}}" wx:key="packageId" class="package-shipment">
+        <view class="item-name">{{item.warehouseName}} · {{item.packageNo}}</view>
+        <view class="item-code">状态：{{item.status === 'SIGNED' ? '已签收' : item.status === 'SHIPPED' ? '已发货' : item.status === 'PACKED' ? '已打包' : '待发货'}}</view>
+        <view wx:if="{{item.trackingNo}}">物流公司：{{item.carrierName}}</view>
+        <view wx:if="{{item.trackingNo}}">物流单号：{{item.trackingNo}}</view>
+        <view wx:if="{{item.shippedAt}}" class="item-code">商家确认发货：{{item.shippedAt}}</view>
+        <view wx:if="{{item.tracks.length}}" class="payment-hint">最新动态：{{item.tracks[0].description}}</view>
+        <view wx:elif="{{item.trackingNo}}" class="payment-hint">物流轨迹尚未同步，系统会按包裹独立更新。</view>
+        <view wx:else class="payment-hint">该包裹尚未申请面单或确认发货。</view>
+      </view>
+      <button size="mini" bindtap="goLogistics">查看全部包裹物流 ›</button>
+    </view>
+
+    <view class="section-card" wx:if="{{order.paymentStatus === 'PAID'}}">
+      <view class="section-title">售后服务</view>
+      <view wx:if="{{aftersaleError}}" class="payment-hint">{{aftersaleError}}，请刷新订单后重试。</view>
+      <block wx:if="{{aftersaleLoaded}}">
+        <view wx:if="{{aftersaleCase}}">{{aftersaleCase.type === 'RETURN_REFUND' ? '退货退款' : '仅退款'}} · {{aftersaleCase.statusLabel}}</view>
+        <view wx:if="{{aftersaleCase && aftersaleCase.refundLabel}}" class="payment-hint">{{aftersaleCase.refundLabel}}</view>
+        <view wx:elif="{{!aftersaleCase}}">当前订单暂无售后申请</view>
+        <view wx:if="{{order.orderStatus === 'PAYMENT_REVIEW' && !aftersaleCase}}" class="payment-hint">订单待商家人工核实，暂不能在线申请售后，请联系商家客服处理。</view>
+        <button wx:else size="mini" bindtap="goAftersale">{{aftersaleCase ? '查看售后进度 ›' : '申请售后 ›'}}</button>
+        <view class="payment-hint">未发货订单申请仅退款；已发货订单申请退货退款。提交申请不等于退款成功。</view>
+      </block>
+    </view>
+
+    <view class="section-card">
+      <view class="section-title">收货信息</view>
+      <view class="recipient">{{order.recipientName}}　{{order.recipientPhone}}</view>
+      <view class="address">{{order.addressSnapshot.province}}{{order.addressSnapshot.city}}{{order.addressSnapshot.district}}{{order.addressSnapshot.detailAddress}}</view>
+    </view>
+
+    <view class="section-card">
+      <view class="section-title">商品明细</view>
+      <view wx:for="{{order.items}}" wx:key="itemId" class="order-item">
+        <view class="item-name">{{item.productName}}</view>
+        <view class="item-code">{{item.styleCode}} · {{item.skuCode}}</view>
+        <view class="item-spec">{{item.specificationSnapshot.colorName}} {{item.specificationSnapshot.sizeName}}</view>
+        <view class="item-bottom">
+          <text>¥{{item.unitPrice}} × {{item.quantity}}</text>
+          <text class="line-amount">¥{{item.lineAmount}}</text>
+        </view>
+      </view>
+    </view>
+
+    <view class="section-card">
+      <view class="section-title">金额信息</view>
+      <view class="amount-row"><text>商品金额</text><text>¥{{order.itemAmount}}</text></view>
+      <view class="amount-row"><text>运费</text><text>¥{{order.shippingFee}}</text></view>
+      <view class="amount-row payable"><text>应付金额</text><text>¥{{order.payableAmount}}</text></view>
+      <view wx:if="{{order.paymentStatus === 'PAID'}}" class="paid-row">实付金额：¥{{order.paidAmount}}</view>
+    </view>
+
+    <view wx:if="{{order.orderStatus === 'PENDING_PAYMENT'}}" class="payment-actions">
+      <view class="bottom-amount"><text>应付金额</text><view>¥{{order.payableAmount}}</view></view>
+      <button class="pay-button" loading="{{paying}}" disabled="{{paying||paymentChecking||!paymentView||!paymentView.canPay}}" bindtap="payNow">微信支付</button>
+    </view>
+    <button wx:if="{{order.orderStatus === 'PENDING_PAYMENT'||order.orderStatus === 'PAID'}}" class="cart-button" loading="{{cancelling}}" disabled="{{cancelling||paying}}" bindtap="cancelOrderTap">取消订单</button>
+    <view wx:if="{{order.orderStatus === 'SHIPPED'||order.orderStatus === 'COMPLETED'}}" class="payment-hint">已发货订单不能取消，可申请售后退货退款。</view>
+    <button wx:if="{{order.orderStatus === 'CLOSED'||order.paymentStatus === 'PAID'}}" class="cart-button" bindtap="goHome">返回首页继续选购</button>
+  </block>
+</view>

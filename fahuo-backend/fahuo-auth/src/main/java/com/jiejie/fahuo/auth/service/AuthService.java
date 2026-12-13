@@ -88,12 +88,12 @@ public class AuthService {
         }
 
         List<RefreshRecord> records = jdbc.query("""
-                SELECT id, staff_id, merchant_id, family_id, expires_at, revoked_at
+                SELECT id, staff_id, merchant_id, family_id, expires_at, revoked_at, auth_version
                 FROM sys_refresh_token WHERE token_hash = ?
                 """, (rs, rowNum) -> new RefreshRecord(
                 rs.getLong("id"), rs.getLong("staff_id"), rs.getLong("merchant_id"),
                 rs.getString("family_id"), rs.getTimestamp("expires_at").toLocalDateTime(),
-                rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toLocalDateTime()
+                rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),rs.getLong("auth_version")
         ), sha256(rawToken));
 
         if (records.isEmpty()) {
@@ -105,7 +105,7 @@ public class AuthService {
         }
 
         StaffAccount staff = findStaffById(old.merchantId(), old.staffId());
-        if (staff == null || staff.status() != 1) {
+        if (staff == null || staff.status() != 1 || staff.authVersion()!=old.authVersion()) {
             jdbc.update("UPDATE sys_refresh_token SET revoked_at = NOW(3) WHERE id = ? AND revoked_at IS NULL", old.id());
             throw BusinessException.unauthorized("AUTH_ACCOUNT_DISABLED", "账号不可用");
         }
@@ -126,10 +126,10 @@ public class AuthService {
         LocalDateTime expiresAt = LocalDateTime.now().plusDays(jwtTokenService.refreshTokenTtlDays());
         jdbc.update("""
                 INSERT INTO sys_refresh_token
-                    (staff_id, merchant_id, token_hash, family_id, expires_at, ip_address, user_agent, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3))
+                    (staff_id, merchant_id, token_hash, family_id, expires_at, ip_address, user_agent, auth_version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
                 """, staff.id(), staff.merchantId(), newHash, old.familyId(),
-                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent));
+                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent),staff.authVersion());
 
         return new AuthTokenResponse("Bearer", accessToken, jwtTokenService.accessTokenTtlSeconds(),
                 newRawToken, jwtTokenService.refreshTokenTtlSeconds(), toProfile(principal));
@@ -151,10 +151,10 @@ public class AuthService {
 
         jdbc.update("""
                 INSERT INTO sys_refresh_token
-                    (staff_id, merchant_id, token_hash, family_id, expires_at, ip_address, user_agent, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NOW(3))
+                    (staff_id, merchant_id, token_hash, family_id, expires_at, ip_address, user_agent, auth_version, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(3))
                 """, principal.staffId(), principal.merchantId(), sha256(refreshToken), familyId,
-                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent));
+                Timestamp.valueOf(expiresAt), safeIp(ipAddress), safeUserAgent(userAgent),principal.authVersion());
 
         return new AuthTokenResponse("Bearer", accessToken, jwtTokenService.accessTokenTtlSeconds(),
                 refreshToken, jwtTokenService.refreshTokenTtlSeconds(), toProfile(principal));
@@ -179,7 +179,7 @@ public class AuthService {
                 """, String.class, staff.id(), staff.merchantId());
 
         return new StaffPrincipal(staff.id(), staff.merchantId(), staff.username(),
-                staff.displayName(), roles, permissions);
+                staff.displayName(), roles, permissions,staff.authVersion());
     }
 
     private UserProfile toProfile(StaffPrincipal p) {
@@ -197,18 +197,18 @@ public class AuthService {
 
     private StaffAccount findStaff(long merchantId, String username) {
         List<StaffAccount> rows = jdbc.query("""
-                SELECT id, merchant_id, username, password_hash, display_name, status, locked_until
+                SELECT id, merchant_id, username, password_hash, display_name, status, locked_until, auth_version
                 FROM sys_staff WHERE merchant_id = ? AND username = ? AND deleted = 0 LIMIT 1
                 """, (rs, n) -> new StaffAccount(rs.getLong("id"), rs.getLong("merchant_id"),
                 rs.getString("username"), rs.getString("password_hash"), rs.getString("display_name"),
                 rs.getInt("status"), rs.getTimestamp("locked_until") == null ? null :
-                rs.getTimestamp("locked_until").toLocalDateTime()), merchantId, username);
+                rs.getTimestamp("locked_until").toLocalDateTime(),rs.getLong("auth_version")), merchantId, username);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
     private StaffAccount findStaffById(long merchantId, long staffId) {
         List<StaffAccount> rows = jdbc.query("""
-                SELECT s.id, s.merchant_id, s.username, s.password_hash, s.display_name, s.status, s.locked_until
+                SELECT s.id, s.merchant_id, s.username, s.password_hash, s.display_name, s.status, s.locked_until,s.auth_version
                 FROM sys_staff s
                 JOIN sys_merchant m ON m.id = s.merchant_id AND m.status = 1
                 WHERE s.merchant_id = ? AND s.id = ? AND s.deleted = 0
@@ -216,7 +216,7 @@ public class AuthService {
                 """, (rs, n) -> new StaffAccount(rs.getLong("id"), rs.getLong("merchant_id"),
                 rs.getString("username"), rs.getString("password_hash"), rs.getString("display_name"),
                 rs.getInt("status"), rs.getTimestamp("locked_until") == null ? null :
-                rs.getTimestamp("locked_until").toLocalDateTime()), merchantId, staffId);
+                rs.getTimestamp("locked_until").toLocalDateTime(),rs.getLong("auth_version")), merchantId, staffId);
         return rows.isEmpty() ? null : rows.get(0);
     }
 
@@ -256,10 +256,10 @@ public class AuthService {
     }
 
     private record StaffAccount(long id, long merchantId, String username, String passwordHash,
-                                String displayName, int status, LocalDateTime lockedUntil) {
+                                String displayName, int status, LocalDateTime lockedUntil,long authVersion) {
     }
 
     private record RefreshRecord(long id, long staffId, long merchantId, String familyId,
-                                 LocalDateTime expiresAt, LocalDateTime revokedAt) {
+                                 LocalDateTime expiresAt, LocalDateTime revokedAt,long authVersion) {
     }
 }

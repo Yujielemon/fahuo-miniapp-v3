@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.auth.service;
 
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
@@ -43,6 +44,8 @@ public class JwtTokenService {
                 .issuer(issuer)
                 .subject(Long.toString(principal.staffId()))
                 .id(UUID.randomUUID().toString())
+                .claim("principalType", "STAFF")
+                .claim("authVersion", principal.authVersion())
                 .claim("merchantId", principal.merchantId())
                 .claim("username", principal.username())
                 .claim("displayName", principal.displayName())
@@ -54,22 +57,64 @@ public class JwtTokenService {
                 .compact();
     }
 
-    public StaffPrincipal parseAccessToken(String token) {
-        Claims claims = Jwts.parser()
-                .verifyWith(signingKey)
-                .requireIssuer(issuer)
-                .build()
-                .parseSignedClaims(token)
-                .getPayload();
+    public String issueConsumerAccessToken(ConsumerPrincipal principal) {
+        Instant now = Instant.now();
+        return Jwts.builder()
+                .issuer(issuer)
+                .subject(Long.toString(principal.customerId()))
+                .id(UUID.randomUUID().toString())
+                .claim("principalType", "CONSUMER")
+                .claim("customerId", principal.customerId())
+                .claim("authVersion",principal.authVersion())
+                .claim("merchantId", principal.merchantId())
+                .claim("displayName", principal.displayName())
+                .claim("roles", List.of("CONSUMER"))
+                .issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusSeconds(accessTokenMinutes * 60)))
+                .signWith(signingKey)
+                .compact();
+    }
 
+    /**
+     * Supports legacy staff tokens without principalType as STAFF.
+     * Consumers and staff remain distinct principal types and authorities.
+     */
+    public Object parsePrincipal(String token) {
+        Claims claims = parseClaims(token);
+        String principalType = claims.get("principalType", String.class);
+        if ("CONSUMER".equals(principalType)) {
+            return new ConsumerPrincipal(
+                    Long.parseLong(String.valueOf(claims.get("customerId"))),
+                    Long.parseLong(String.valueOf(claims.get("merchantId"))),
+                    claims.get("displayName", String.class),claims.get("authVersion")==null?0L:Long.parseLong(String.valueOf(claims.get("authVersion"))));
+        }
+        if (principalType != null && !"STAFF".equals(principalType)) {
+            throw new IllegalArgumentException("未知的 JWT 主体类型");
+        }
         return new StaffPrincipal(
                 Long.parseLong(claims.getSubject()),
                 Long.parseLong(String.valueOf(claims.get("merchantId"))),
                 claims.get("username", String.class),
                 claims.get("displayName", String.class),
                 toStringList(claims.get("roles")),
-                toStringList(claims.get("permissions"))
-        );
+                toStringList(claims.get("permissions")),claims.get("authVersion")==null?0L:Long.parseLong(String.valueOf(claims.get("authVersion"))));
+    }
+
+    public StaffPrincipal parseAccessToken(String token) {
+        Object principal = parsePrincipal(token);
+        if (!(principal instanceof StaffPrincipal staffPrincipal)) {
+            throw new IllegalArgumentException("当前令牌不是商家员工令牌");
+        }
+        return staffPrincipal;
+    }
+
+    private Claims parseClaims(String token) {
+        return Jwts.parser()
+                .verifyWith(signingKey)
+                .requireIssuer(issuer)
+                .build()
+                .parseSignedClaims(token)
+                .getPayload();
     }
 
     private List<String> toStringList(Object value) {

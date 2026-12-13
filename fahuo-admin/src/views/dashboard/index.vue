@@ -1,231 +1,101 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { useAuthStore } from '../../stores/auth'
-
-const auth = useAuthStore()
-
-const today = computed(() =>
-  new Intl.DateTimeFormat('zh-CN', {
-    dateStyle: 'full',
-  }).format(new Date())
-)
-
-const statistics = [
-  {
-    title: '今日订单',
-    value: '--',
-    description: '等待订单统计接口',
-  },
-  {
-    title: '待发货订单',
-    value: '--',
-    description: '等待发货管理接口',
-  },
-  {
-    title: '今日营业额',
-    value: '--',
-    description: '等待财务统计接口',
-  },
-  {
-    title: '库存预警',
-    value: '--',
-    description: '等待库存预警接口',
-  },
-]
+import {computed,onMounted,ref} from 'vue'
+import {ElMessage} from 'element-plus'
+import {http} from '../../api/http'
+import type {ApiResponse} from '../../api/types'
+import {getErrorMessage} from '../../api/error'
+import {useAuthStore} from '../../stores/auth'
+const auth=useAuthStore(),base='/v1/admin/analytics'
+interface Day{date:string;created:number;paidCreated:number;normalPaid:number;successTransactions:number;receipts:number;orderPaid:number;cohortRefunds:number;refundedOrders:number;shipped:number;purchaseReceived:number;purchaseReturned:number}
+interface Dashboard{from:string;to:string;asOf:string;daily:Day[];created:number;paidCreated:number;normalPaid:number;successTransactions:number;receipts:number;orderPaid:number;cohortRefunds:number;refundedOrders:number;shipped:number;shipping:{measuredOrders:number;averageHours:number|null};customers:{buyers:number;repeatBuyers:number};inventory:{rows:number;onHand:number;reserved:number;lowStock:number;unknownCost:number};noSalesStock:number;waitingShipment:number;blockedShipment:number;pendingRefunds:number;paymentReview:number;purchaseReceived:number;purchaseReturned:number}
+interface Rank{id:number;label:string;quantity:number;amount:number;orders:number}
+interface Source{source:string;quantity:number;amount:number;orders:number}
+interface Customer{customerId:number;orders:number;paid:number;refunded:number}
+interface Supplier{supplierId:number;name:string;receivedQty:number;received:number;returned:number}
+interface Rankings{products:Rank[];skus:Rank[];priceSources:Source[];customers:Customer[];suppliers:Supplier[]}
+interface CostReport{orders:number;knownOrders:number;excludedOrders:number;knownNetReceipts:number;knownNetCost:number;knownContribution:number;periodRecordedExpenses:number}
+const dashboard=ref<Dashboard|null>(null),ranks=ref<Rankings|null>(null),cost=ref<CostReport|null>(null)
+const loading=ref(false),exporting=ref(false),error=ref(''),costError=ref(''),grain=ref('day'),rankTab=ref('products'),dailyPage=ref(1)
+const day=(d:Date)=>{const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);const v=(t:string)=>p.find(x=>x.type===t)?.value||'';return v('year')+'-'+v('month')+'-'+v('day')}
+const range=ref<[string,string]>([day(new Date(Date.now()-29*86400000)),day(new Date())])
+const loadedRange=ref<[string,string]|null>(null)
+const money=(v:number)=>Number(v).toLocaleString('zh-CN',{style:'currency',currency:'CNY',maximumFractionDigits:2})
+const percentage=(a:number,b:number)=>b>0?(a/b*100).toFixed(2)+'%':'—'
+const cards=computed(()=>{const d=dashboard.value;if(!d)return [];return [
+ {label:'创建订单',value:String(d.created),hint:'按创建日期'},
+ {label:'创建订单付款率',value:percentage(d.paidCreated,d.created),hint:'截至当前已付款 '+d.paidCreated+' 笔'},
+ {label:'成功支付交易额',value:money(d.receipts),hint:'含异常及重复收款'},
+ {label:'正常付款订单实付',value:money(d.orderPaid),hint:'按付款日期'},
+ {label:'付款群组累计退款',value:money(d.cohortRefunds),hint:'截至查询时，非当期退款额'},
+ {label:'正常付款订单数',value:String(d.normalPaid),hint:'异常付款不归属销售'},
+ {label:'群组退款订单率',value:percentage(d.refundedOrders,d.normalPaid),hint:'已有成功退款 '+d.refundedOrders+' 笔'},
+ {label:'群组退款金额率',value:percentage(d.cohortRefunds,d.orderPaid),hint:'累计退款 / 正常付款实付'},
+ {label:'确认发货单数',value:String(d.shipped),hint:'按确认发货日期'},
+ {label:'平均付款至发货',value:d.shipping.averageHours===null?'—':Number(d.shipping.averageHours).toFixed(2)+' 小时',hint:'有效样本 '+d.shipping.measuredOrders+' 笔'},
+ {label:'付款客户数',value:String(d.customers.buyers),hint:'期间正常付款订单客户去重'},
+ {label:'期间复购客户率',value:percentage(d.customers.repeatBuyers,d.customers.buyers),hint:'期间至少2笔正常付款订单'},
+ {label:'采购验收金额',value:money(d.purchaseReceived),hint:'按验收复核日期'},
+ {label:'采购退货金额',value:money(d.purchaseReturned),hint:'按退货复核日期'}
+]})
+const backlog=computed(()=>{const d=dashboard.value;if(!d)return [];return [
+ {label:'待发货正常状态订单',value:d.waitingShipment},{label:'其中有售后/退款记录',value:d.blockedShipment},
+ {label:'退款待执行/核实',value:d.pendingRefunds},{label:'付款异常订单',value:d.paymentReview},
+ {label:'低库存仓库SKU',value:d.inventory.lowStock},{label:'未知成本仓库SKU',value:d.inventory.unknownCost},
+ {label:'当前有库存、期间无正常付款销售的仓库SKU',value:d.noSalesStock},{label:'现有库存件数',value:d.inventory.onHand},{label:'预占库存件数',value:d.inventory.reserved}
+]})
+function groupKey(s:string){if(grain.value==='month')return s.slice(0,7);if(grain.value==='week'){const d=new Date(s+'T00:00:00Z');d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10)}return s}
+const trend=computed(()=>{const map=new Map<string,{label:string;receipts:number;orderPaid:number;refunds:number;orders:number}>();for(const d of dashboard.value?.daily||[]){const k=groupKey(d.date);const r=map.get(k)||{label:k,receipts:0,orderPaid:0,refunds:0,orders:0};r.receipts+=Number(d.receipts);r.orderPaid+=Number(d.orderPaid);r.refunds+=Number(d.cohortRefunds);r.orders+=d.normalPaid;map.set(k,r)}return [...map.values()]})
+const maxTrend=computed(()=>Math.max(1,...trend.value.map(d=>Math.max(d.receipts,d.orderPaid,d.refunds))))
+const dailyRows=computed(()=>dashboard.value?.daily.slice((dailyPage.value-1)*20,dailyPage.value*20)||[])
+let seq=0
+async function get<T>(url:string,params:Record<string,unknown>){const {data}=await http.get<ApiResponse<T>>(url,{params});if(data.code!=='SUCCESS')throw new Error(data.message);return data.data}
+async function load(){
+ if(!auth.hasPermission('ANALYTICS_READ'))return
+ const n=++seq;loading.value=true;error.value='';costError.value='';dashboard.value=null;ranks.value=null;cost.value=null;loadedRange.value=null;dailyPage.value=1
+ try{
+  if(!range.value?.[0]||!range.value?.[1])throw new Error('请选择日期范围')
+  const from=range.value[0],to=range.value[1],params={from,to}
+  const [d,r]=await Promise.all([get<Dashboard>(base+'/dashboard',params),get<Rankings>(base+'/rankings',params)])
+  if(n!==seq)return
+  dashboard.value=d;ranks.value=r;loadedRange.value=[from,to]
+  if(auth.hasPermission('COST_READ'))try{const c=await get<CostReport>('/v1/admin/finance/cost/report',params);if(n===seq)cost.value=c}catch(e){if(n===seq)costError.value=getErrorMessage(e)}
+ }catch(e){if(n===seq)error.value=getErrorMessage(e)}finally{if(n===seq)loading.value=false}
+}
+function preset(days:number){range.value=[day(new Date(Date.now()-(days-1)*86400000)),day(new Date())];void load()}
+async function exportDaily(){if(exporting.value||!loadedRange.value)return;exporting.value=true;const [from,to]=loadedRange.value
+ try{const r=await http.get<Blob>(base+'/export',{params:{from,to},responseType:'blob'});if(!String(r.headers['content-type']).includes('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))throw new Error('导出响应无效');const url=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=url;a.download='analytics-'+from+'-'+to+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);ElMessage.success('经营日报已下载')}
+ catch(e){ElMessage.error(getErrorMessage(e))}finally{exporting.value=false}}
+onMounted(load)
 </script>
-
 <template>
-  <div class="dashboard">
-    <div class="welcome-section">
-      <div>
-        <h2>欢迎回来，{{ auth.user?.displayName || '管理员' }}</h2>
-        <p>{{ today }} · 祝您工作顺利</p>
-      </div>
-
-      <el-tag type="success" effect="light">
-        管理员已登录
-      </el-tag>
-    </div>
-
-    <el-row :gutter="18" class="statistics-row">
-      <el-col
-        v-for="item in statistics"
-        :key="item.title"
-        :xs="24"
-        :sm="12"
-        :xl="6"
-      >
-        <el-card shadow="hover" class="statistics-card">
-          <div class="statistics-title">
-            {{ item.title }}
-          </div>
-
-          <div class="statistics-value">
-            {{ item.value }}
-          </div>
-
-          <div class="statistics-description">
-            {{ item.description }}
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-row :gutter="18" class="content-row">
-      <el-col :xs="24" :lg="16">
-        <el-card shadow="never" class="content-card">
-          <template #header>
-            <div class="card-header">
-              <strong>经营数据概览</strong>
-              <el-tag type="info" size="small">待接入</el-tag>
-            </div>
-          </template>
-
-          <el-empty
-            description="订单、销售及发货统计接口尚未接入"
-            :image-size="110"
-          />
-        </el-card>
-      </el-col>
-
-      <el-col :xs="24" :lg="8">
-        <el-card shadow="never" class="content-card">
-          <template #header>
-            <strong>账号信息</strong>
-          </template>
-
-          <div class="account-info">
-            <div>
-              <span>管理员账号</span>
-              <strong>{{ auth.user?.username || '--' }}</strong>
-            </div>
-
-            <div>
-              <span>显示名称</span>
-              <strong>{{ auth.user?.displayName || '--' }}</strong>
-            </div>
-
-            <div>
-              <span>商家 ID</span>
-              <strong>{{ auth.user?.merchantId ?? '--' }}</strong>
-            </div>
-
-            <div>
-              <span>角色数量</span>
-              <strong>{{ auth.user?.roles.length ?? 0 }}</strong>
-            </div>
-
-            <div>
-              <span>权限数量</span>
-              <strong>{{ auth.user?.permissions.length ?? 0 }}</strong>
-            </div>
-          </div>
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-card shadow="never" class="content-card development-card">
-      <template #header>
-        <strong>系统建设进度</strong>
-      </template>
-
-      <el-alert
-        title="前端基础框架已建立"
-        description="当前已完成管理员登录、JWT 认证框架、路由保护及后台主布局。后续将逐步接入商品、客户、订单、发货、仓库、财务等业务模块。"
-        type="success"
-        :closable="false"
-        show-icon
-      />
+ <div class="dashboard">
+  <el-card shadow="never"><div class="welcome"><div><h2>欢迎回来，{{auth.user?.displayName||'管理员'}}</h2><span>经营数据工作台 · 北京时间 {{day(new Date())}}</span></div><el-tag type="success">已登录</el-tag></div></el-card>
+  <el-card v-if="!auth.hasPermission('ANALYTICS_READ')" shadow="never"><el-empty description="当前账号无经营分析权限，请从左侧菜单进入授权业务模块。"/></el-card>
+  <template v-else>
+   <el-card shadow="never"><el-form inline><el-form-item label="统计日期"><el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="false"/></el-form-item><el-button type="primary" :loading="loading" @click="load">查询</el-button><el-button :disabled="loading" @click="preset(1)">今日</el-button><el-button :disabled="loading" @click="preset(7)">近7日</el-button><el-button :disabled="loading" @click="preset(30)">近30日</el-button><el-button v-if="auth.hasPermission('ANALYTICS_EXPORT')" :loading="exporting" :disabled="loading||!loadedRange" @click="exportDaily">导出经营日报 XLSX</el-button></el-form>
+    <el-alert v-if="error" :title="error" type="error" :closable="false"/><div v-if="dashboard" class="hint">数据查询时间：{{dashboard.asOf}}；所选范围 {{dashboard.from}} 至 {{dashboard.to}}。经营指标并非会计利润或银行余额，群组退款为截至当前累计。</div>
+   </el-card>
+   <el-card v-if="loading&&!dashboard" v-loading="loading" shadow="never" style="min-height:100px">正在读取经营数据</el-card>
+   <template v-if="dashboard">
+    <el-row :gutter="12"><el-col v-for="c in cards" :key="c.label" :xs="12" :sm="8" :xl="6" class="metric"><el-card shadow="never"><div class="hint">{{c.label}}</div><strong class="value">{{c.value}}</strong><div class="hint">{{c.hint}}</div></el-card></el-col></el-row>
+    <el-card shadow="never"><template #header><div class="welcome"><strong>销售趋势（人民币）</strong><el-radio-group v-model="grain"><el-radio-button value="day">日</el-radio-button><el-radio-button value="week">周</el-radio-button><el-radio-button value="month">月</el-radio-button></el-radio-group></div></template>
+      <div class="legend"><span>■ 成功交易额</span><span>■ 正常订单实付</span><span>■ 群组累计退款</span></div>
+      <div class="trend" role="img" aria-label="按所选日期粒度展示成功支付交易额、正常付款订单实付及群组累计退款的柱状图"><div v-for="d in trend" :key="d.label" class="group" :title="d.label+'：交易 '+money(d.receipts)+' / 正常实付 '+money(d.orderPaid)+' / 累计退款 '+money(d.refunds)"><div class="bars"><div :style="{height:(d.receipts/maxTrend*100)+'%'}"/><div :style="{height:(d.orderPaid/maxTrend*100)+'%'}"/><div :style="{height:(d.refunds/maxTrend*100)+'%'}"/></div><small>{{d.label}}</small></div></div>
+      <el-table :data="dailyRows" size="small"><el-table-column prop="date" label="日期" min-width="110"/><el-table-column prop="created" label="创建订单"/><el-table-column prop="paidCreated" label="已付款创建单"/><el-table-column prop="normalPaid" label="正常付款单"/><el-table-column prop="receipts" label="成功交易额" min-width="110"/><el-table-column prop="orderPaid" label="正常实付" min-width="110"/><el-table-column prop="cohortRefunds" label="群组累计退款" min-width="120"/><el-table-column prop="refundedOrders" label="群组退款单数" min-width="120"/><el-table-column prop="shipped" label="确认发货"/><el-table-column prop="purchaseReceived" label="采购验收" min-width="110"/><el-table-column prop="purchaseReturned" label="采购退货" min-width="110"/></el-table><el-pagination v-model:current-page="dailyPage" :page-size="20" :total="dashboard.daily.length" layout="total,prev,pager,next"/>
     </el-card>
-  </div>
+    <el-card shadow="never"><template #header><strong>当前业务待办及库存快照</strong></template><el-row :gutter="12"><el-col v-for="b in backlog" :key="b.label" :xs="12" :sm="8" :lg="6" class="metric"><div class="snapshot"><div class="hint">{{b.label}}</div><strong>{{b.value}}</strong></div></el-col></el-row><div class="hint">库存无销售仅为所选期间无正常付款记录的筛选参考，不是库存库龄或周转率。待发货数量不是可直接履约数量，须通过发货安全校验。</div></el-card>
+    <el-card v-if="ranks" shadow="never"><template #header><strong>商品、客户及采购分析</strong></template><el-alert title="商品/SKU及价格来源按正常付款订单历史商品行统计，未冲减退款、不含运费；客户为期间正常订单实付及截至当前退款。排名最多20条，价格来源全部显示。" type="info" :closable="false"/>
+     <el-tabs v-model="rankTab"><el-tab-pane label="商品排行" name="products"/><el-tab-pane label="SKU排行" name="skus"/><el-tab-pane label="价格来源" name="sources"/><el-tab-pane label="客户排行" name="customers"/><el-tab-pane label="供应商排行" name="suppliers"/></el-tabs>
+     <el-table v-if="rankTab==='products'||rankTab==='skus'" :data="rankTab==='products'?ranks.products:ranks.skus"><el-table-column prop="id" label="ID"/><el-table-column prop="label" label="历史名称/编号" min-width="150"/><el-table-column prop="quantity" label="原付款数量"/><el-table-column prop="amount" label="商品行金额"/><el-table-column prop="orders" label="订单数"/></el-table>
+     <el-table v-else-if="rankTab==='sources'" :data="ranks.priceSources"><el-table-column prop="source" label="实际价格来源" min-width="160"/><el-table-column prop="quantity" label="原付款数量"/><el-table-column prop="amount" label="商品行金额"/><el-table-column prop="orders" label="涉及订单数"/></el-table>
+     <el-table v-else-if="rankTab==='customers'" :data="ranks.customers"><el-table-column prop="customerId" label="客户ID"/><el-table-column prop="orders" label="正常订单数"/><el-table-column prop="paid" label="实付"/><el-table-column prop="refunded" label="群组累计退款"/></el-table>
+     <el-table v-else :data="ranks.suppliers"><el-table-column prop="supplierId" label="供应商ID"/><el-table-column prop="name" label="供应商名称"/><el-table-column prop="receivedQty" label="验收件数"/><el-table-column prop="received" label="验收金额"/><el-table-column prop="returned" label="退货金额"/></el-table>
+    </el-card>
+    <el-card v-if="auth.hasPermission('COST_READ')" shadow="never"><template #header><strong>成本核算及订单贡献</strong></template><el-alert v-if="costError" :title="costError" type="error" :closable="false"/><el-descriptions v-if="cost" :column="2" border><el-descriptions-item label="成本覆盖率">{{percentage(cost.knownOrders,cost.orders)}}</el-descriptions-item><el-descriptions-item label="成本可核算/排除">{{cost.knownOrders}} / {{cost.excludedOrders}}</el-descriptions-item><el-descriptions-item label="可核算净收款">{{money(cost.knownNetReceipts)}}</el-descriptions-item><el-descriptions-item label="净商品成本">{{money(cost.knownNetCost)}}</el-descriptions-item><el-descriptions-item label="可核算订单贡献">{{money(cost.knownContribution)}}</el-descriptions-item><el-descriptions-item label="期间已复核其他费用（独立口径）">{{money(cost.periodRecordedExpenses)}}</el-descriptions-item></el-descriptions><div class="hint">独立成本权限，数据来自V26。未知成本不按零计；成本群组与正常销售排名的排除条件不完全相同，不能直接当作正式利润表。</div></el-card>
+   </template>
+  </template>
+ </div>
 </template>
-
-<style scoped lang="scss">
-.dashboard {
-  display: flex;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.welcome-section {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-
-  h2 {
-    margin: 0 0 8px;
-    color: #273449;
-    font-size: 23px;
-  }
-
-  p {
-    margin: 0;
-    color: #8b97a8;
-    font-size: 13px;
-  }
-}
-
-.statistics-row,
-.content-row {
-  row-gap: 18px;
-}
-
-.statistics-card {
-  min-height: 150px;
-  border: none;
-}
-
-.statistics-title {
-  color: #8290a3;
-  font-size: 14px;
-}
-
-.statistics-value {
-  margin: 18px 0 12px;
-  color: #34435a;
-  font-size: 30px;
-  font-weight: 700;
-}
-
-.statistics-description {
-  color: #a1aab7;
-  font-size: 12px;
-}
-
-.content-card {
-  height: 100%;
-  border: none;
-}
-
-.card-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.account-info {
-  display: flex;
-  flex-direction: column;
-
-  div {
-    display: flex;
-    justify-content: space-between;
-    padding: 14px 0;
-    border-bottom: 1px solid #f0f2f5;
-    font-size: 13px;
-  }
-
-  span {
-    color: #8793a4;
-  }
-
-  strong {
-    color: #34435a;
-  }
-}
-
-.development-card {
-  min-height: 120px;
-}
+<style scoped>
+.dashboard{display:flex;flex-direction:column;gap:16px}.welcome{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.welcome h2{margin:0 0 8px;font-size:22px}.metric{margin-bottom:12px}.value{display:block;font-size:23px;margin:10px 0;overflow-wrap:anywhere}.hint{color:#707b8c;font-size:12px;line-height:1.6}.snapshot{padding:10px;border:1px solid #e6e9ef;border-radius:6px;min-height:65px}.snapshot strong{font-size:20px}.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;margin-bottom:8px}.legend span:nth-child(1){color:#2563eb}.legend span:nth-child(2){color:#16a34a}.legend span:nth-child(3){color:#d97706}.trend{display:flex;gap:8px;overflow-x:auto;padding:12px 4px 16px;margin-bottom:12px;border-bottom:1px solid #e6e9ef}.group{min-width:80px;flex:1;text-align:center}.bars{display:flex;justify-content:center;align-items:flex-end;gap:3px;height:160px;border-bottom:1px solid #dce1e8}.bars div{width:19%;background:#2563eb}.bars div:nth-child(2){background:#16a34a}.bars div:nth-child(3){background:#d97706}.group small{font-size:10px;color:#707b8c;white-space:nowrap}
 </style>

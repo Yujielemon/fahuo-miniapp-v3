@@ -1,0 +1,93 @@
+const api=require('../../api/cart')
+const {getProduct}=require('../../api/product')
+const {getAccessToken}=require('../../utils/request')
+const {payload,productUrl}=require('../../utils/catalog')
+const {decorateCart}=require('../../utils/cart-safety')
+const {selection,norm}=require('../../utils/product-selection')
+Page({
+ data:{loading:true,mutating:false,error:'',loginRequired:false,cart:null,allSelected:false,editing:false,editLoading:false,editError:'',editItem:null,editSkus:[],editSelection:null,removeActivity:false},
+ onShow(){this._hidden=false;this.loadCart()},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._editSeq=(this._editSeq||0)+1},
+ onUnload(){this.onHide()},
+ onPullDownRefresh(){this.loadCart().finally(()=>wx.stopPullDownRefresh())},
+ find(id){return this.data.cart?.items.find(x=>String(x.itemId)===String(id))},
+ async loadCart(){
+  if(this.data.mutating)return
+  const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
+  if(!token){this._cartToken=null;this.setData({loading:false,loginRequired:true,cart:null,error:'',editing:false});return}
+  if(this._cartToken!==token)this.setData({cart:null,editing:false})
+  this.setData({loading:true,error:'',loginRequired:false})
+  try{const r=await api.getCart();if(seq!==this._seq)return
+   if(token!==getAccessToken()){this.setData({cart:null,loading:false,error:'登录状态已更新，请刷新购物车',loginRequired:!getAccessToken()});return}
+   this.apply(r,token)
+  }catch(e){if(seq===this._seq)this.setData({loading:false,cart:null,loginRequired:e.statusCode===401,error:e.message||'购物车读取失败'})}
+ },
+ apply(r,token){
+  const cart=decorateCart(payload(r),this._cartToken===token?this.data.cart:null)
+  this._cartToken=token
+  this.setData({cart,allSelected:cart.itemCount>0&&cart.selectedItemCount===cart.itemCount,loading:false,loginRequired:false,error:''})
+ },
+ async run(action){
+  if(this.data.mutating||this.data.loading||!this.data.cart)return false
+  const token=getAccessToken()
+  if(!token||token!==this._cartToken){this.loadCart();return false}
+  const seq=(this._seq||0)+1;this._seq=seq
+  this.setData({mutating:true,error:''})
+  try{const r=await action();if(seq!==this._seq||token!==getAccessToken())return false
+   this.apply(r,token);return true
+  }catch(e){if(seq===this._seq){this.setData({cart:null,error:(e.message||'操作未确认')+'，请重新读取购物车核实',loginRequired:e.statusCode===401});}return false}
+  finally{this.setData({mutating:false});if(!this._hidden&&(seq!==this._seq||token!==getAccessToken()))this.loadCart()}
+ },
+ changeQuantity(e){
+  const x=this.find(e.currentTarget.dataset.id),delta=Number(e.currentTarget.dataset.delta)
+  if(!x||![1,-1].includes(delta))return
+  const n=x.quantity+delta;if(n<1||n>999||(delta>0&&(x.sellable!==true||n>x.availableQuantity)))return
+  return this.run(()=>api.updateCartItemQuantity(x.itemId,n))
+ },
+ toggleItem(e){const x=this.find(e.currentTarget.dataset.id);if(x)return this.run(()=>api.updateCartItemSelection(x.itemId,!x.selected))},
+ toggleAll(){if(this.data.cart?.itemCount)return this.run(()=>api.updateCartSelection(!this.data.allSelected))},
+ confirmRemove(e){const x=this.find(e.currentTarget.dataset.id);if(x)this.confirmDelete([x.itemId],'删除此商品？')},
+ removeSelected(){const ids=(this.data.cart?.items||[]).filter(x=>x.selected).map(x=>x.itemId);if(ids.length)this.confirmDelete(ids,'删除已选 '+ids.length+' 种商品？')},
+ confirmDelete(ids,msg){if(this.data.mutating||this.data.loading)return;wx.showModal({title:'删除购物车商品',content:msg,confirmText:'删除',confirmColor:'#A63830',success:r=>{if(r.confirm)this.run(()=>api.removeCartItems(ids))}})},
+ clear(){if(this.data.cart?.itemCount)wx.showModal({title:'清空购物车',content:'确定删除当前购物车中的全部商品？',confirmText:'清空',confirmColor:'#A63830',success:r=>{if(r.confirm)this.run(()=>api.clearCart())}})},
+ imageError(e){const id=e.currentTarget.dataset.id;const cart=this.data.cart;if(cart)this.setData({cart:{...cart,items:cart.items.map(x=>String(x.itemId)===String(id)?{...x,imageFailed:true}:x)}})},
+ openProduct(e){const x=this.find(e.currentTarget.dataset.id);if(x&&!this.data.mutating)wx.navigateTo({url:productUrl(x.productId,x.skuId)+(x.livestreamActivityId?'&livestreamActivityId='+encodeURIComponent(x.livestreamActivityId):'')})},
+ async beginEdit(e){
+  const x=this.find(e.currentTarget.dataset.id);if(!x||this.data.mutating||this.data.loading)return
+  const seq=(this._editSeq||0)+1;this._editSeq=seq
+  this.setData({editing:true,editLoading:true,editError:'',editItem:x,editSkus:[],editSelection:null,removeActivity:false})
+  try{const p=payload(await getProduct(x.productId));if(seq!==this._editSeq)return
+   if(String(p.id)!==String(x.productId))throw Error('商品响应不匹配')
+   const skus=Array.isArray(p.skus)?p.skus:[]
+   const s=skus.find(s=>String(s.id)===String(x.skuId))||skus[0]
+   this.setData({editSkus:skus,editSelection:s?selection(skus,norm(s.colorName),norm(s.sizeName),String(s.id)===String(x.skuId)?s.id:null):null,editError:skus.length?'':'暂无可替换规格'})
+  }catch(e){if(seq===this._editSeq)this.setData({editError:e.message||'规格读取失败'})}
+  finally{if(seq===this._editSeq)this.setData({editLoading:false})}
+ },
+ closeEdit(){if(this.data.mutating)return;this._editSeq=(this._editSeq||0)+1;this.setData({editing:false,editItem:null,editSelection:null})},
+ editColor(e){const color=e.currentTarget.dataset.value,rows=this.data.editSkus.filter(s=>norm(s.colorName)===color);if(!rows.length||this.data.mutating)return
+  const size=rows.some(s=>norm(s.sizeName)===this.data.editSelection.selectedSize)?this.data.editSelection.selectedSize:norm(rows[0].sizeName)
+  this.setData({editSelection:selection(this.data.editSkus,color,size,null)})
+ },
+ editSize(e){const size=e.currentTarget.dataset.value,s=this.data.editSelection;if(!s||this.data.mutating||!this.data.editSkus.some(x=>norm(x.colorName)===s.selectedColor&&norm(x.sizeName)===size))return;this.setData({editSelection:selection(this.data.editSkus,s.selectedColor,size,null)})},
+ editSku(e){const s=this.data.editSkus.find(x=>String(x.id)===String(e.currentTarget.dataset.id));if(s&&!this.data.mutating)this.setData({editSelection:selection(this.data.editSkus,norm(s.colorName),norm(s.sizeName),s.id)})},
+ toggleActivity(e){this.setData({removeActivity:!!e.detail.value})},
+ async saveEdit(){
+  const row=this.data.editItem,sku=this.data.editSelection?.selectedSku
+  if(!row||!sku||this.data.mutating||sku.availableQuantity<row.quantity)return
+  const ok=await this.run(()=>api.replaceCartSku(row,sku.id,this.data.removeActivity))
+  this.closeEdit()
+  if(ok)wx.showToast({title:'规格已更新，请核对新价格',icon:'none'})
+ },
+ goLogin(){wx.navigateTo({url:'/pages/account/index'})},
+ goHome(){const pages=getCurrentPages();if(pages.length>1&&pages[pages.length-2].route==='pages/index/index')wx.navigateBack();else wx.reLaunch({url:'/pages/index/index'})},
+ async checkout(){
+  if(this.data.mutating||this.data.loading||!this.data.cart?.canCheckout)return
+  const before=this.data.cart.items.filter(x=>x.selected).map(x=>[String(x.itemId),String(x.skuId),x.quantity,String(x.livestreamActivityId??''),String(x.unitPrice),x.priceSource])
+  await this.loadCart()
+  const cart=this.data.cart;if(!cart?.canCheckout||this.data.loading||this._hidden)return
+  const after=cart.items.filter(x=>x.selected).map(x=>[String(x.itemId),String(x.skuId),x.quantity,String(x.livestreamActivityId??''),String(x.unitPrice),x.priceSource])
+  if(JSON.stringify(before)!==JSON.stringify(after)){wx.showToast({title:'商品或价格已变化，请重新确认',icon:'none'});return}
+  wx.navigateTo({url:'/pages/checkout/index'})
+ }
+})

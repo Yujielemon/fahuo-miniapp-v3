@@ -64,6 +64,15 @@ fahuo:
     public-base-url: ${FAHUO_PUBLIC_FILE_BASE_URL:}
   consumer:
     merchant-code: ${FAHUO_CONSUMER_MERCHANT_CODE:fahuo}
+    # Experimental checkout: keep false until package fulfillment is fully verified.
+    multi-warehouse-checkout-enabled: ${FAHUO_MULTI_WAREHOUSE_CHECKOUT_ENABLED:false}
+  aftersale:
+    # V51 return P0 defaults, pending user confirmation.
+    return-window-days: ${FAHUO_AFTERSALE_RETURN_WINDOW_DAYS:7}
+    partial-refund-shipping-fee: ${FAHUO_AFTERSALE_PARTIAL_REFUND_SHIPPING_FEE:false}
+    wechat:
+      app-id: ${WECHAT_MINIAPP_APP_ID:}
+      app-secret: ${WECHAT_MINIAPP_APP_SECRET:}
   jwt:
     secret-base64: ${FAHUO_JWT_SECRET_BASE64}
     issuer: ${FAHUO_JWT_ISSUER:fahuo-backend}
@@ -76,6 +85,58 @@ fahuo:
     admin-username: ${FAHUO_BOOTSTRAP_ADMIN_USERNAME:}
     admin-password: ${FAHUO_BOOTSTRAP_ADMIN_PASSWORD:}
     admin-display-name: ${FAHUO_BOOTSTRAP_ADMIN_DISPLAY_NAME:系统管理员}
+  order:
+    expiry-scan-ms: ${FAHUO_ORDER_EXPIRY_SCAN_MS:30000}
+  logistics:
+    wechat-enabled: ${WECHAT_LOGISTICS_ENABLED:false}
+    kuaidi100:
+      enabled: ${KUAIDI100_ENABLED:false}
+      subscription-enabled: ${KUAIDI100_SUBSCRIBE_ENABLED:false}
+      customer: ${KUAIDI100_CUSTOMER:}
+      key: ${KUAIDI100_KEY:}
+      secret: ${KUAIDI100_SECRET:}
+      label-enabled: ${KUAIDI100_LABEL_ENABLED:false}
+      label-order-url: ${KUAIDI100_LABEL_ORDER_URL:https://api.kuaidi100.com/label/order}
+      label-cancel-url: ${KUAIDI100_LABEL_CANCEL_URL:https://api.kuaidi100.com/label/order}
+      label-reprint-url: ${KUAIDI100_LABEL_REPRINT_URL:https://api.kuaidi100.com/label/order}
+      label-callback-url: ${KUAIDI100_LABEL_CALLBACK_URL:}
+      callback-url: ${KUAIDI100_CALLBACK_URL:}
+      salt: ${KUAIDI100_SALT:}
+      query-url: ${KUAIDI100_QUERY_URL:https://poll.kuaidi100.com/poll/query.do}
+      poll-url: ${KUAIDI100_POLL_URL:https://poll.kuaidi100.com/poll}
+      label-auto-apply-enabled: ${KUAIDI100_LABEL_AUTO_APPLY_ENABLED:true}
+      label-auto-select-mode: ${KUAIDI100_LABEL_AUTO_SELECT_MODE:PRIORITY}
+      auto-number-url: ${KUAIDI100_AUTO_NUMBER_URL:https://api.kuaidi100.com/stdio/autoNumber}
+      estimate-price-url: ${KUAIDI100_ESTIMATE_PRICE_URL:https://api.kuaidi100.com/stdio/estimatePrice}
+      reachable-url: ${KUAIDI100_REACHABLE_URL:https://api.kuaidi100.com/reachable.do}
+      map-track-url: ${KUAIDI100_MAP_TRACK_URL:https://poll.kuaidi100.com/poll/maptrack.do}
+      intercept-callback-url: ${KUAIDI100_INTERCEPT_CALLBACK_URL:}
+      custom-print-tempid: ${KUAIDI100_CUSTOM_PRINT_TEMPID:}
+      custom-print-type: ${KUAIDI100_CUSTOM_PRINT_TYPE:IMAGE}
+      custom-print-siid: ${KUAIDI100_CUSTOM_PRINT_SIID:}
+      sms-enabled: ${KUAIDI100_SMS_ENABLED:false}
+      sms-userid: ${KUAIDI100_SMS_USERID:}
+      sms-seller: ${KUAIDI100_SMS_SELLER:}
+      sms-template-shipped: ${KUAIDI100_SMS_TEMPLATE_SHIPPED:}
+      sms-template-signed: ${KUAIDI100_SMS_TEMPLATE_SIGNED:}
+      sms-url: ${KUAIDI100_SMS_URL:https://apisms.kuaidi100.com/sms/send.do}
+  payment:
+    wechat:
+      enabled: ${WECHAT_PAY_ENABLED:false}
+      new-payments-enabled: ${WECHAT_NEW_PAYMENTS_ENABLED:false}
+      app-id: ${WECHAT_MINIAPP_APP_ID:}
+      merchant-id: ${WECHAT_PAY_MCH_ID:}
+      merchant-serial-number: ${WECHAT_PAY_MCH_SERIAL_NO:}
+      private-key-path: ${WECHAT_PAY_PRIVATE_KEY_PATH:}
+      api-v3-key: ${WECHAT_PAY_API_V3_KEY:}
+      verification-mode: ${WECHAT_PAY_VERIFICATION_MODE:AUTO_CERTIFICATE}
+      public-key-id: ${WECHAT_PAY_PUBLIC_KEY_ID:}
+      public-key-path: ${WECHAT_PAY_PUBLIC_KEY_PATH:}
+      notify-url: ${WECHAT_PAY_NOTIFY_URL:}
+      refund-enabled: ${WECHAT_REFUND_ENABLED:false}
+      refund-notify-url: ${WECHAT_REFUND_NOTIFY_URL:}
+      bill-enabled: ${WECHAT_BILL_ENABLED:false}
+      bill-cron: ${WECHAT_BILL_CRON:0 30 10 * * *}
 
 logging:
   level:

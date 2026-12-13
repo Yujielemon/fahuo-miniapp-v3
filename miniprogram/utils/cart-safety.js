@@ -1,0 +1,20 @@
+const sourceLabels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
+function requestKey(){
+ // Idempotency identifier, not an authentication credential.
+ return 'cart-'+Date.now().toString(36)+'-'+Array.from({length:4},()=>Math.random().toString(36).slice(2,12)).join('')
+}
+function decorateCart(cart,previous){
+ if(!cart||!Array.isArray(cart.items))throw Error('购物车数据格式异常')
+ const old=new Map((previous?.items||[]).map(x=>[String(x.itemId),x]))
+ const items=cart.items.map(x=>{
+  const p=old.get(String(x.itemId)),same=p&&String(p.skuId)===String(x.skuId)&&String(p.livestreamActivityId??'')===String(x.livestreamActivityId??'')
+  const changed=!!(same&&p.priceAvailable&&x.priceAvailable&&(Number(p.unitPrice)!==Number(x.unitPrice)||p.priceSource!==x.priceSource))
+  const invalid=x.sellable!==true?'商品已下架或规格停用':!x.priceAvailable?'当前价格不可用':x.availableQuantity===0?'当前规格缺货':x.quantity>x.availableQuantity?'购买数量超过可售库存':''
+  return {...x,sourceLabel:sourceLabels[x.priceSource]||'实时价格',invalid,
+   priceChanged:changed||!!(same&&p.priceChanged),oldPrice:changed?Number(p.unitPrice).toFixed(2):same?p.oldPrice:'',
+   unitText:x.priceAvailable?Number(x.unitPrice).toFixed(2):'',lineText:x.priceAvailable?Number(x.lineAmount).toFixed(2):'',imageFailed:false}
+ })
+ return {...cart,items,amountText:cart.selectedPriceAvailable?Number(cart.selectedAmount).toFixed(2):'',
+  canCheckout:cart.selectedItemCount>0&&cart.selectedPriceAvailable===true&&cart.selectedStockAvailable===true&&cart.pricingStatus==='READY'&&!items.some(x=>x.selected&&x.invalid)}
+}
+module.exports={requestKey,decorateCart}

@@ -26,6 +26,7 @@ public class RoleManagementService {
    (rs,n)->new PermissionView(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4),rs.getString(5),rs.getString(6)),roleId,merchantId);
  }
  @Transactional public long create(long merchantId,String code,String name){
+  lockMerchant(merchantId);
   if(BUILT_INS.contains(code))throw BusinessException.badRequest("ROLE_CODE_RESERVED","该角色编码为系统保留编码");
   Integer c=jdbc.queryForObject("SELECT COUNT(*) FROM sys_role WHERE merchant_id=? AND role_code=?",Integer.class,merchantId,code);
   if(c!=null&&c>0)throw BusinessException.conflict("ROLE_CODE_EXISTS","角色编码已经存在");
@@ -33,11 +34,13 @@ public class RoleManagementService {
   return jdbc.queryForObject("SELECT LAST_INSERT_ID()",Long.class);
  }
  @Transactional public void update(long merchantId,long id,String name,int status){
+  lockMerchant(merchantId);
   String code=roleCode(merchantId,id);
   if(BUILT_INS.contains(code))throw BusinessException.badRequest("BUILT_IN_ROLE_IMMUTABLE","系统预置角色不能修改");
-  jdbc.update("UPDATE sys_role SET role_name=?,status=?,updated_at=NOW(3) WHERE id=? AND merchant_id=?",name,status,id,merchantId);
+  jdbc.update("UPDATE sys_role SET role_name=?,status=?,updated_at=NOW(3) WHERE id=? AND merchant_id=?",name,status,id,merchantId);invalidateRole(merchantId,id);
  }
  @Transactional public void delete(long merchantId,long id){
+  lockMerchant(merchantId);
   String code=roleCode(merchantId,id);
   if(BUILT_INS.contains(code))throw BusinessException.badRequest("BUILT_IN_ROLE_IMMUTABLE","系统预置角色不能删除");
   Integer used=jdbc.queryForObject("SELECT COUNT(*) FROM sys_staff_role sr JOIN sys_staff s ON s.id=sr.staff_id WHERE sr.role_id=? AND s.merchant_id=? AND s.deleted=0",Integer.class,id,merchantId);
@@ -46,6 +49,7 @@ public class RoleManagementService {
   jdbc.update("DELETE FROM sys_role WHERE id=? AND merchant_id=?",id,merchantId);
  }
  @Transactional public void assignPermissions(long merchantId,long roleId,List<Long> requested){
+  lockMerchant(merchantId);
   String code=roleCode(merchantId,roleId);
   if("SUPER_ADMIN".equals(code))throw BusinessException.badRequest("SUPER_ADMIN_PERMISSION_IMMUTABLE","超级管理员权限不可通过普通角色配置接口修改");
   List<Long> ids=requested==null?List.of():requested.stream().distinct().toList();
@@ -56,7 +60,10 @@ public class RoleManagementService {
   }
   jdbc.update("DELETE FROM sys_role_permission WHERE role_id=?",roleId);
   for(Long id:ids)jdbc.update("INSERT INTO sys_role_permission(role_id,permission_id,created_at) VALUES(?,?,NOW(3))",roleId,id);
+  invalidateRole(merchantId,roleId);
  }
+ private void lockMerchant(long m){if(jdbc.query("SELECT id FROM sys_merchant WHERE id=? AND status=1 FOR UPDATE",rs->rs.next()?rs.getLong(1):null,m)==null)throw BusinessException.notFound("MERCHANT_NOT_FOUND","商家不存在");}
+ private void invalidateRole(long m,long role){jdbc.update("UPDATE sys_staff s JOIN sys_staff_role sr ON sr.staff_id=s.id SET s.auth_version=s.auth_version+1 WHERE s.merchant_id=? AND sr.role_id=?",m,role);jdbc.update("UPDATE sys_refresh_token t JOIN sys_staff_role sr ON sr.staff_id=t.staff_id SET t.revoked_at=NOW(3) WHERE t.merchant_id=? AND sr.role_id=? AND t.revoked_at IS NULL",m,role);}
  private String roleCode(long merchantId,long id){
   List<String> rows=jdbc.query("SELECT role_code FROM sys_role WHERE id=? AND merchant_id=?",(rs,n)->rs.getString(1),id,merchantId);
   if(rows.isEmpty())throw BusinessException.notFound("ROLE_NOT_FOUND","角色不存在");

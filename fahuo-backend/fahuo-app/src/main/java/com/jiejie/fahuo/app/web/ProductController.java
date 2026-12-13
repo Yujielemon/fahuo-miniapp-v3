@@ -26,6 +26,14 @@ public class ProductController {
         return ApiResponse.success(productCatalogService.search(keyword));
     }
 
+    @GetMapping("/products/catalog")
+    public ApiResponse<ProductCatalogService.CatalogPage> catalog(
+            @RequestParam(required=false) Integer afterSort,
+            @RequestParam(required=false) Long afterId,
+            @RequestParam(defaultValue="12") int size) {
+        return ApiResponse.success(productCatalogService.catalog(afterSort,afterId,size));
+    }
+
     @GetMapping("/products/{productId}")
     public ApiResponse<ProductCatalogService.ProductDetail> getProduct(
             @PathVariable long productId

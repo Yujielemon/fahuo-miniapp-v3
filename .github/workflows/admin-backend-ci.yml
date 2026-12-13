@@ -1,5 +1,13 @@
 name: Admin and Backend CI
 
+# PR #19 uses push runs for repeatable same-tree verification commits.
+# Event-scoped groups keep push and pull_request runs from cancelling each other.
+# Within one event/branch, a newer commit supersedes stale queued/in-progress builds.
+# Push trigger: fix/v40-2a-final-cross-warehouse-concurrency.
+concurrency:
+  group: admin-backend-ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 on:
   push:
     branches:
@@ -7,14 +15,51 @@ on:
       - feature/admin-product-management
       - feature/local-image-storage
       - feature/stage0-integration
-    paths:
-      - "fahuo-backend/**"
-      - "fahuo-admin/**"
-      - ".github/workflows/admin-backend-ci.yml"
+      - feature/stage1-price-center
+      - feature/fix-miniprogram-bottom-nav
+      - feature/kuaidi100-account-config
+      - feature/kuaidi100-electronic-waybill
+      - feature/multi-warehouse-fulfillment
+      - feature/consumer-profile-customer-no
+      - test/v40-1b-db-concurrency-faults
+      - fix/v40-1c-package-write-service
+      - fix/v40-2a-transaction-lock-order
+      - fix/v40-2a-final-waybill-state-races
+      - fix/v40-2a-parent-lock-scope
+      - fix/v40-2a-final-cross-warehouse-concurrency
+      - fix/v47-admin-assign-warehouse
+      - fix/v49-kuaidi100-extensions
+      - fix/v46-payment-review-auto-resolve
+      - fix/v48-wechat-address-import
+      - fix/v42-1-wechat-profile-consent
+      - fix/warehouse-empty-items-guard
+      - feat/v51-admin-sidebar
+      - fix/p0-3-fulfillment-task-repair
+      - fix/v50-p0-2-package-fulfillment
+      - fix/v51-return-p0
+      - fix/v51-return-p1
+      - fix/v45-3-return-closure
+      - feat/v51-admin-dashboard-todo
+      - fix/v45-4-concurrency
+      - fix/v45-5-cost
+      - fix/v45-6-fullchain
+      - fix/v52-payment-legacy
+      - fix/permission-seed-miniapp-p1
   pull_request:
     branches:
       - main
       - feature/stage0-integration
+      - feature/stage1-price-center
+      - feature/fix-miniprogram-bottom-nav
+      - feature/kuaidi100-account-config
+      - feature/kuaidi100-electronic-waybill
+      - fix/v40-1a-idempotent-package-backfill
+      - test/v40-1b-db-concurrency-faults
+      - fix/v40-1c-package-write-service
+      - fix/v40-2a-transaction-lock-order
+      - fix/v40-2a-final-waybill-state-races
+      - fix/v40-2a-parent-lock-scope
+      - fix/v40-2a-final-cross-warehouse-concurrency
     paths:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
@@ -26,14 +71,25 @@ permissions:
 jobs:
   backend-build:
     name: Backend Maven build
-    runs-on: [self-hosted, Linux, X64, fahuo-ci]
+    runs-on: [self-hosted, linux, x64]
     steps:
-      - name: Configure SHA-256 Git object format
-        run: git config --global init.defaultObjectFormat sha256
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          rm -rf "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
+          git checkout --detach FETCH_HEAD
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SHA"
+          test "$(git rev-parse --show-object-format)" = "sha256"
       - name: Set up Java 21
         uses: actions/setup-java@v4
         with:
@@ -41,20 +97,289 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: fahuo-backend/pom.xml
+      - name: Set up Maven 3.9.9
+        uses: stCarolas/setup-maven@v5
+        with:
+          maven-version: 3.9.9
+      - name: Verify Maven installation
+        run: |
+          command -v mvn
+          mvn -version
       - name: Build backend
         working-directory: fahuo-backend
         run: mvn -B -ntp verify
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          check-latest: false
+      - name: Verify Python installation
+        run: |
+          command -v python
+          python --version
+          python -c "import pathlib, xml.etree.ElementTree"
+      - name: Require MySQL integration tests to execute
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          reports = [
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.Stage0MysqlIntegrationTest.xml",
+                  26,
+                  "Existing MySQL integration suite including V45 package schema and partial-shipment regression",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V45PackageWaybillServiceIntegrationTest.xml",
+                  7,
+                  "V50-P0-2 package waybill MySQL service integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40DatabaseConcurrencyTest.xml",
+                  12,
+                  "V40-1B database concurrency/fault suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40MigrationRecoveryTest.xml",
+                  2,
+                  "V40-1A migration recovery suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40R4BusinessPressureTest.xml",
+                  9,
+                  "V40-2A-R4 + first-inbound + cross-SKU/cross-warehouse concurrency suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40FinalWaybillStateRaceTest.xml",
+                  5,
+                  "V40-2A-FINAL Kuaidi100 waybill state-race suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V40ParentRowLockScopeTest.xml",
+                  6,
+                  "V40-2A parent row lock scope concurrency suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V51ReturnP1IntegrationTest.xml",
+                  6,
+                  "V51 return P1 MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V453PartialReturnClosureTest.xml",
+                  9,
+                  "V45-3 partial return closure MySQL integration suite",
+          ),
+          (
+                  "TEST-com.jiejie.fahuo.app.integration.V453ConsumerPackageLogisticsTest.xml",
+                  4,
+                  "V45-3 consumer package logistics MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V453RefundConsistencyTest.xml",
+                  7,
+                  "V45-3 refund consistency MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V454ConcurrencyClosureTest.xml",
+                  10,
+                  "V45-4 concurrency closure MySQL integration suite",
+          ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V455CostClosureTest.xml",
+                  8,
+                  "V45-5 cost closure MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V456FullChainClosureTest.xml",
+                  6,
+                  "V45-6 full-chain closure MySQL integration suite",
+            ),
+            (
+              "TEST-com.jiejie.fahuo.app.integration.V46PaymentReviewAutoRepairTest.xml",
+              6,
+              "V46 payment review auto-repair MySQL integration suite",
+            ),
+            (
+              "TEST-com.jiejie.fahuo.app.integration.V52PaymentCloseRaceTest.xml",
+              7,
+              "V52 payment close race MySQL integration suite",
+          ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.PermissionSeedMigrationTest.xml",
+                  3,
+                  "V47 permission seed MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.ConsumerAddressP1Test.xml",
+                  3,
+                  "Consumer address P1 MySQL integration suite",
+              ),
+          ]
+          report_dir = Path("fahuo-app/target/surefire-reports")
+          for filename, expected_tests, label in reports:
+              report = report_dir / filename
+              if not report.is_file():
+                  raise SystemExit(f"Missing {label} report: {report}")
+              suite = ET.parse(report).getroot()
+              tests = int(suite.attrib.get("tests", "0"))
+              skipped = int(suite.attrib.get("skipped", "0"))
+              failures = int(suite.attrib.get("failures", "0"))
+              errors = int(suite.attrib.get("errors", "0"))
+              if tests == 0 or skipped > 0 or failures > 0 or errors > 0:
+                  raise SystemExit(
+                      f"{label} not accepted: tests={tests}, skipped={skipped}, "
+                      f"failures={failures}, errors={errors}"
+                  )
+              if expected_tests is not None and tests != expected_tests:
+                  raise SystemExit(
+                      f"{label} expected {expected_tests} tests but executed {tests}"
+                  )
+              print(f"{label} passed: {tests} executed, 0 skipped.")
+          PY
+      - name: Require MySQL lock diagnostics self-test evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("fahuo-app/target/mysql-lock-diagnostics/V40DatabaseConcurrencyTest")
+          graph = root / "mysqlDeadlockVictimRollsBackItsWholeTransaction-expected-deadlock.txt"
+          timeout = root / "lockWaitTimeoutDoesNotLeavePartialPackageWrites-expected-timeout.txt"
+          for path, required in [
+              (graph, ["new_deadlock=true", "WE ROLL BACK TRANSACTION", "WAITING FOR THIS LOCK TO BE GRANTED", "index="]),
+              (timeout, ["mysql_error_codes=[1205]"]),
+          ]:
+              if not path.is_file() or not all(v in path.read_text(encoding="utf-8") for v in required):
+                  raise SystemExit(f"Missing or invalid diagnostic evidence: {path}")
+              print(f"Diagnostic evidence accepted: {path.name}")
+          PY
+      - name: Require R4 zero unexpected deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("fahuo-app/target/mysql-lock-diagnostics")
+          suite = root / "V40R4BusinessPressureTest"
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 9:
+              raise SystemExit(f"Expected 9 R4 pressure acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected deadlock/timeout or unavailable counter: {file.name}")
+              print(f"R4 accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
+          unexpected = list(root.glob("**/*-unexpected-deadlock-counter.txt"))
+          if unexpected:
+              raise SystemExit("Unexpected MySQL deadlock evidence in test suites: " + ", ".join(p.name for p in unexpected))
+          PY
+      - name: Require final waybill race zero unexpected deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          suite = Path("fahuo-app/target/mysql-lock-diagnostics/V40FinalWaybillStateRaceTest")
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 5:
+              raise SystemExit(f"Expected 5 final waybill pressure acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected deadlock/timeout or unavailable counter: {file.name}")
+              print(f"Waybill race accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
+          PY
+      - name: Require parent-row lock scope zero deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("fahuo-app/target/mysql-lock-diagnostics")
+          suite = root / "V40ParentRowLockScopeTest"
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 6:
+              raise SystemExit(f"Expected 6 parent-lock acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected parent-lock deadlock/timeout or unavailable counter: {file.name}")
+              print(f"Parent-lock accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
+          PY
+      - name: Require V50-P0-2 package-waybill zero-deadlock evidence
+        working-directory: fahuo-backend
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          suite = Path("fahuo-app/target/mysql-lock-diagnostics/V45PackageWaybillServiceIntegrationTest")
+          files = sorted(suite.glob("*-pressure-accepted.txt"))
+          if len(files) != 7:
+              raise SystemExit(f"Expected 7 V50-P0-2 MySQL acceptance files, found {len(files)}")
+          for file in files:
+              values = dict(line.split("=", 1) for line in file.read_text(encoding="utf-8").splitlines() if "=" in line and not line.startswith(" "))
+              before = int(values["innodb_deadlocks_before"])
+              after = int(values["innodb_deadlocks_after"])
+              timeout_before = int(values["innodb_lock_timeouts_before"])
+              timeout_after = int(values["innodb_lock_timeouts_after"])
+              if before < 0 or before != after or timeout_before < 0 or timeout_before != timeout_after or values.get("new_deadlock") != "false":
+                  raise SystemExit(f"Unexpected V50-P0-2 deadlock/timeout or unavailable counter: {file.name}")
+              print(f"V50-P0-2 accepted {file.name}: deadlocks={after-before}, timeouts={timeout_after-timeout_before}")
+          PY
+      - name: Upload MySQL lock diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mysql-lock-diagnostics-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: fahuo-backend/fahuo-app/target/mysql-lock-diagnostics/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload backend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: fahuo-backend/**/target/surefire-reports/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Upload backend JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahuo-backend-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: fahuo-backend/fahuo-app/target/fahuo-app-1.0.0-SNAPSHOT.jar
+          if-no-files-found: error
+          retention-days: 7
 
   admin-build:
     name: Admin Vue production build
-    runs-on: [self-hosted, Linux, X64, fahuo-ci]
+    runs-on: [self-hosted, linux, x64, fahuo-ci]
     steps:
-      - name: Configure SHA-256 Git object format
-        run: git config --global init.defaultObjectFormat sha256
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.ref }}
+      - name: Checkout SHA-256 repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          rm -rf "$GITHUB_WORKSPACE"
+          mkdir -p "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          git init --object-format=sha256 .
+          git remote add origin "https://github.com/${REPOSITORY}.git"
+          auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$EXPECTED_SHA"
+          git checkout --detach FETCH_HEAD
+          actual_sha="$(git rev-parse HEAD)"
+          test "$actual_sha" = "$EXPECTED_SHA"
+          test "$(git rev-parse --show-object-format)" = "sha256"
       - name: Set up Node.js 24
         uses: actions/setup-node@v4
         with:
@@ -66,4 +391,15 @@ jobs:
         run: npm ci
       - name: Build admin
         working-directory: fahuo-admin
-        run: npm run build
+        env:
+          NODE_OPTIONS: --max-old-space-size=1024
+        run: |
+          node -e "const limit=require('node:v8').getHeapStatistics().heap_size_limit; console.log('Node V8 heap limit:', Math.round(limit/1024/1024), 'MiB'); if (limit < 900*1024*1024) process.exit(1)"
+          npm run build
+      - name: Upload admin distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: fahuo-admin-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: fahuo-admin/dist/
+          if-no-files-found: error
+          retention-days: 7
