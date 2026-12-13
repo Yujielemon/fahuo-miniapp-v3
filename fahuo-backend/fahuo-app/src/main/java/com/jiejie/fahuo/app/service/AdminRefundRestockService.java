@@ -192,7 +192,9 @@ public class AdminRefundRestockService {
         if(success.size()!=1||success.get(0).amount().compareTo(o.payable())!=0||payments.stream().anyMatch(p->!Set.of("SUCCESS","CLOSED","FAILED").contains(p.status())))bad("RESTOCK_PAYMENT","支付存在异常或未知结果");
         BigDecimal refunded=BigDecimal.ZERO;
         for(Payment p:payments){
-            var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
+            // Superseded rows are replaced refund attempts kept for audit;
+            // only the live (superseded=0) refund counts toward restock.
+            var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? AND superseded=0 FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
             for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
         }
         if(refunded.compareTo(expectedRefund)!=0)bad("RESTOCK_REFUND",partialRestock?"须已核实未发部分退款成功":"须已核实全额退款成功");

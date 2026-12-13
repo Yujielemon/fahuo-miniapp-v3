@@ -326,11 +326,17 @@ public class Kuaidi100InterceptService {
      */
     public boolean applyInterceptCallback(String rawParam, String sign) {
         if (!StringUtils.hasText(rawParam) || rawParam.length() > 65536) return false;
-        if (StringUtils.hasText(callbackSalt)) {
-            if (!StringUtils.hasText(sign) || !verify(rawParam, sign, callbackSalt)) {
-                log.warn("Rejected Kuaidi100 intercept callback due to invalid signature");
-                return false;
-            }
+        // Fail closed, same as the label/logistics callbacks: without a
+        // configured salt the signature cannot be verified, so the callback
+        // must be rejected instead of trusted. The endpoint is permitAll,
+        // so this check is the only authentication it has.
+        if (!StringUtils.hasText(callbackSalt)) {
+            log.warn("Rejected Kuaidi100 intercept callback: callback salt not configured");
+            return false;
+        }
+        if (!StringUtils.hasText(sign) || !verify(rawParam, sign, callbackSalt)) {
+            log.warn("Rejected Kuaidi100 intercept callback due to invalid signature");
+            return false;
         }
         JsonNode root;
         try {
