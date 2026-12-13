@@ -205,6 +205,7 @@ jobs:
               "TEST-com.jiejie.fahuo.app.integration.V52PaymentCloseRaceTest.xml",
               7,
               "V52 payment close race MySQL integration suite",
+          ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.PermissionSeedMigrationTest.xml",
                   3,
@@ -215,7 +216,6 @@ jobs:
                   3,
                   "Consumer address P1 MySQL integration suite",
               ),
-          ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
