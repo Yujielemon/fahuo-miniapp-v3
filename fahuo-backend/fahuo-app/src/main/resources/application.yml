@@ -66,13 +66,13 @@ fahuo:
     merchant-code: ${FAHUO_CONSUMER_MERCHANT_CODE:fahuo}
     # Experimental checkout: keep false until package fulfillment is fully verified.
     multi-warehouse-checkout-enabled: ${FAHUO_MULTI_WAREHOUSE_CHECKOUT_ENABLED:false}
+    wechat:
+      app-id: ${WECHAT_MINIAPP_APP_ID:}
+      app-secret: ${WECHAT_MINIAPP_APP_SECRET:}
   aftersale:
     # V51 return P0 defaults, pending user confirmation.
     return-window-days: ${FAHUO_AFTERSALE_RETURN_WINDOW_DAYS:7}
     partial-refund-shipping-fee: ${FAHUO_AFTERSALE_PARTIAL_REFUND_SHIPPING_FEE:false}
-    wechat:
-      app-id: ${WECHAT_MINIAPP_APP_ID:}
-      app-secret: ${WECHAT_MINIAPP_APP_SECRET:}
   jwt:
     secret-base64: ${FAHUO_JWT_SECRET_BASE64}
     issuer: ${FAHUO_JWT_ISSUER:fahuo-backend}
