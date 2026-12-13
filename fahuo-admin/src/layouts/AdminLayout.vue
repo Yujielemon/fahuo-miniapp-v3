@@ -3,8 +3,10 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type MenuInstance } from 'element-plus'
 
-import { Expand, Fold, Search, SwitchButton } from '@element-plus/icons-vue'
+import { Bell, Expand, Fold, Search, SwitchButton } from '@element-plus/icons-vue'
 
+import { http } from '../api/http'
+import type { ApiResponse } from '../api/types'
 import { useAuthStore } from '../stores/auth'
 import { menuGroups, type MenuGroupConfig, type MenuItemConfig } from './menu'
 import { useMenuBadges } from './useMenuBadges'
@@ -153,6 +155,61 @@ function submitOrderSearch(): void {
   void router.push({ path: '/orders', query: { orderNo } })
 }
 
+// ---------- 顶栏待处理提示：复用工作台 todos 接口，数字为待办总数 ----------
+interface DashboardTodos {
+  waitingShipment: number | null
+  aftersalePending: number | null
+  refundManual: number | null
+  paymentReview: number | null
+  lowStock: number | null
+  labelUnknown: number | null
+}
+
+const todoTotal = ref(0)
+let todoTimer: number | undefined
+let todoInFlight = false
+
+async function refreshTodoTotal(): Promise<void> {
+  if (todoInFlight) return
+  todoInFlight = true
+  try {
+    const { data } = await http.get<ApiResponse<DashboardTodos>>(
+      '/v1/system/dashboard/todos',
+    )
+    if (data.code !== 'SUCCESS' || !data.data) return
+    todoTotal.value = Object.values(data.data).reduce(
+      (sum, value) => sum + (value ?? 0),
+      0,
+    )
+  } catch {
+    // 静默失败：保留旧徽标值，不影响顶栏使用
+  } finally {
+    todoInFlight = false
+  }
+}
+
+onMounted(() => {
+  void refreshTodoTotal()
+  todoTimer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshTodoTotal()
+  }, 60_000)
+})
+
+onBeforeUnmount(() => {
+  if (todoTimer !== undefined) window.clearInterval(todoTimer)
+})
+
+watch(
+  () => route.path,
+  () => {
+    void refreshTodoTotal()
+  },
+)
+
+function openTodos(): void {
+  void router.push('/dashboard')
+}
+
 async function handleLogout(): Promise<void> {
   await auth.logout()
   ElMessage.success('已安全退出')
@@ -230,10 +287,6 @@ async function handleLogout(): Promise<void> {
           </el-button>
 
           <el-breadcrumb separator="/">
-            <el-breadcrumb-item>商家后台</el-breadcrumb-item>
-            <el-breadcrumb-item v-if="currentGroup">
-              {{ currentGroup.title }}
-            </el-breadcrumb-item>
             <el-breadcrumb-item>{{ pageTitle }}</el-breadcrumb-item>
           </el-breadcrumb>
 
@@ -252,6 +305,22 @@ async function handleLogout(): Promise<void> {
         </div>
 
         <div class="header-right">
+          <el-badge
+            :value="todoTotal"
+            :max="99"
+            :hidden="todoTotal <= 0"
+            class="todo-badge"
+          >
+            <el-button
+              text
+              circle
+              :title="todoTotal > 0 ? `待处理事项 ${todoTotal} 项` : '暂无待处理事项'"
+              @click="openTodos"
+            >
+              <el-icon size="20"><Bell /></el-icon>
+            </el-button>
+          </el-badge>
+
           <div class="user-info">
             <el-avatar :size="34">
               {{ displayName.slice(0, 1) }}
@@ -290,7 +359,7 @@ async function handleLogout(): Promise<void> {
   display: flex;
   flex-direction: column;
   overflow-x: hidden;
-  background: #172b4d;
+  background: var(--admin-sidebar);
   transition: width 0.2s;
 }
 
@@ -313,7 +382,7 @@ async function handleLogout(): Promise<void> {
   flex-shrink: 0;
   place-items: center;
   border-radius: 9px;
-  background: #3978d4;
+  background: var(--color-primary);
 }
 
 .admin-menu {
@@ -323,18 +392,24 @@ async function handleLogout(): Promise<void> {
 
   :deep(.el-sub-menu__title),
   :deep(.el-menu-item) {
-    color: #c4d0e2;
+    color: var(--text-muted);
+  }
+
+  // 展开的二级子菜单区域与一级栏形成深浅区分
+  :deep(.el-sub-menu .el-menu) {
+    background: var(--admin-sidebar-sub);
   }
 
   :deep(.el-sub-menu__title:hover),
   :deep(.el-menu-item:hover) {
     color: white;
-    background: #294267;
+    background: var(--admin-sidebar-sub);
   }
 
   :deep(.el-menu-item.is-active) {
     color: white;
-    background: #3166a9;
+    background: var(--color-primary);
+    box-shadow: inset 3px 0 0 #3b82f6;
   }
 
   :deep(.el-menu-item.is-disabled) {
@@ -370,19 +445,19 @@ async function handleLogout(): Promise<void> {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f56c6c;
+  background: var(--color-danger);
 }
 
 .aside-footer {
   padding: 20px;
-  color: #8da2bf;
+  color: var(--text-muted);
   font-size: 11px;
   letter-spacing: 2px;
 }
 
 .admin-main {
   min-width: 0;
-  background: #f4f6fa;
+  background: var(--bg-page);
 }
 
 .admin-header {
@@ -391,8 +466,8 @@ async function handleLogout(): Promise<void> {
   justify-content: space-between;
   height: 64px;
   padding: 0 24px;
-  background: white;
-  border-bottom: 1px solid #edf0f5;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-default);
 }
 
 .header-left,
@@ -413,6 +488,10 @@ async function handleLogout(): Promise<void> {
 
 .order-search {
   width: 240px;
+
+  :deep(.el-input__wrapper.is-focus) {
+    box-shadow: 0 0 0 1px var(--color-primary) inset;
+  }
 }
 
 .user-info {
@@ -425,12 +504,12 @@ async function handleLogout(): Promise<void> {
   gap: 3px;
 
   strong {
-    color: #303b4c;
+    color: var(--text-primary);
     font-size: 13px;
   }
 
   span {
-    color: #9aa4b3;
+    color: var(--text-muted);
     font-size: 11px;
   }
 }
@@ -441,7 +520,7 @@ async function handleLogout(): Promise<void> {
 
 .admin-footer {
   height: 44px;
-  color: #a0a9b7;
+  color: var(--text-muted);
   font-size: 12px;
   text-align: center;
 }

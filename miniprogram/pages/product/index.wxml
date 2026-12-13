@@ -3,7 +3,7 @@
  <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="retry" bindtap="retry">重新加载</button></view>
  <block wx:elif="{{product}}">
   <view class="gallery-wrap">
-   <swiper wx:if="{{gallery.length}}" class="gallery" current="{{galleryIndex}}" bindchange="changeGallery" circular="{{gallery.length>1}}" indicator-dots="{{gallery.length>1}}" indicator-active-color="#17634E">
+   <swiper wx:if="{{gallery.length}}" class="gallery" current="{{galleryIndex}}" bindchange="changeGallery" circular="{{gallery.length>1}}" indicator-dots="{{gallery.length>1}}" indicator-active-color="#2563EB">
     <swiper-item wx:for="{{gallery}}" wx:key="*this"><image wx:if="{{!failedImages[index]}}" class="photo" src="{{item}}" mode="aspectFit" data-url="{{item}}" data-index="{{index}}" binderror="imageError" bindtap="previewImage"/><view wx:else class="placeholder">图片暂不可用</view></swiper-item>
    </swiper>
    <view wx:else class="gallery placeholder">暂无商品图片</view>

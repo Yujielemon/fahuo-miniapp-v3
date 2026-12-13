@@ -21,7 +21,7 @@
    <view class="region-row"><input class="form-input region-input" data-field="province" maxlength="64" value="{{form.province}}" disabled="{{saving}}" placeholder="省份" bindinput="inputField"/><input class="form-input region-input" data-field="city" maxlength="64" value="{{form.city}}" disabled="{{saving}}" placeholder="城市" bindinput="inputField"/><input class="form-input region-input" data-field="district" maxlength="64" value="{{form.district}}" disabled="{{saving}}" placeholder="区县" bindinput="inputField"/></view>
    <view class="field-label">详细地址</view><textarea class="form-textarea" data-field="detailAddress" maxlength="255" value="{{form.detailAddress}}" disabled="{{saving}}" placeholder="街道、门牌号等" bindinput="inputField"/>
    <view class="field-label">邮政编码（选填）</view><input class="form-input" data-field="postalCode" maxlength="16" value="{{form.postalCode}}" disabled="{{saving}}" placeholder="邮编" bindinput="inputField"/>
-   <view class="default-row"><text>设为默认收货地址</text><switch checked="{{form.isDefault}}" disabled="{{saving}}" color="#17634E" bindchange="toggleDefault"/></view>
+   <view class="default-row"><text>设为默认收货地址</text><switch checked="{{form.isDefault}}" disabled="{{saving}}" color="#2563EB" bindchange="toggleDefault"/></view>
    <view class="form-actions"><button class="cancel-button" disabled="{{saving}}" bindtap="cancelForm">取消</button><button class="save-button" loading="{{saving}}" disabled="{{saving}}" bindtap="saveAddress">{{selectMode?'保存并使用':'保存地址'}}</button></view>
   </view>
  </block>

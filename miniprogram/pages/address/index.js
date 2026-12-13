@@ -93,6 +93,6 @@ Page({
   finally{this.setData({saving:false});if(!this._hidden&&token===getAccessToken())this.loadAddresses()}
  },
  makeDefault(e){const id=e.currentTarget.dataset.id;return this.mutate(()=>api.setDefaultAddress(id))},
- removeAddress(e){if(!this.ready())return;const id=e.currentTarget.dataset.id;wx.showModal({title:'删除收货地址',content:'已创建订单的历史地址不受影响，确定删除？',confirmText:'删除',confirmColor:'#A63830',success:r=>{if(r.confirm)this.mutate(()=>api.deleteAddress(id))}})},
+ removeAddress(e){if(!this.ready())return;const id=e.currentTarget.dataset.id;wx.showModal({title:'删除收货地址',content:'已创建订单的历史地址不受影响，确定删除？',confirmText:'删除',confirmColor:'#DC2626',success:r=>{if(r.confirm)this.mutate(()=>api.deleteAddress(id))}})},
  goLogin(){wx.navigateTo({url:'/pages/account/index'})}
 })
