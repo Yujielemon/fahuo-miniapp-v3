@@ -303,7 +303,7 @@ class V51ReturnP1IntegrationTest {
     }
 
     @Test
-    void abnormalRefundRebuildsThreeTimesThenManual() {
+    void abnormalRefundManualConfirmRebuildsThreeTimesThenManual() {
         var order = createOrder(2); // payable 110
         settle(order);
         String oldNo = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -320,9 +320,17 @@ class V51ReturnP1IntegrationTest {
                 """, merchantId, order.orderId(), customerId, oldNo);
         refundGateway.createStatus = "PROCESSING";
 
+        // V56: ABNORMAL does not auto-rebuild; flagged manual for todo.
+        refunds.rebuildAbnormalRefunds();
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT manual_required FROM payment_refund WHERE merchant_id=? AND out_refund_no=?",
+                Integer.class, merchantId, oldNo));
+        assertEquals(1, jdbc.queryForObject(
+                "SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND payment_id=?",
+                Integer.class, merchantId, paymentId));
         String current = oldNo;
         for (int retry = 1; retry <= 3; retry++) {
-            refunds.rebuildAbnormalRefunds();
+            refunds.confirmRebuild(merchantId, staff1, current);
             String fresh = jdbc.queryForObject(
                     "SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND order_id=?",
                     String.class, merchantId, order.orderId());
@@ -339,7 +347,8 @@ class V51ReturnP1IntegrationTest {
                     WHERE merchant_id=? AND out_refund_no=?
                     """, merchantId, current);
         }
-        refunds.rebuildAbnormalRefunds();
+        String exhausted = current;
+        assertThrows(BusinessException.class, () -> refunds.confirmRebuild(merchantId, staff1, exhausted));
         assertEquals(1, jdbc.queryForObject(
                 "SELECT manual_required FROM payment_refund WHERE merchant_id=? AND out_refund_no=?",
                 Integer.class, merchantId, current));

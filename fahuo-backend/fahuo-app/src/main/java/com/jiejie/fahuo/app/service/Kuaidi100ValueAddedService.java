@@ -41,6 +41,8 @@ public class Kuaidi100ValueAddedService {
     private static final ZoneOffset CHINA_OFFSET = ZoneOffset.ofHours(8);
     private static final DateTimeFormatter KUAIDI_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int MAP_TRACK_THROTTLE_MINUTES = 30;
+    private static final long DETECT_CACHE_MS = 60_000;
+    private final java.util.concurrent.ConcurrentHashMap<String,Object[]> detectCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final JdbcTemplate jdbc;
     private final Kuaidi100ValueAddedClient client;
@@ -62,7 +64,15 @@ public class Kuaidi100ValueAddedService {
             throw BusinessException.badRequest("KUAIDI100_TRACKING_INVALID", "快递单号无效");
         }
         requireClient();
-        return client.detectCarrier(trackingNo.trim());
+        String key = trackingNo.trim();
+        Object[] hit = detectCache.get(key);
+        if (hit != null && System.currentTimeMillis() - (Long) hit[0] < DETECT_CACHE_MS) {
+            @SuppressWarnings("unchecked") List<Kuaidi100ValueAddedClient.CarrierCandidate> cached = (List<Kuaidi100ValueAddedClient.CarrierCandidate>) hit[1];
+            return cached;
+        }
+        var result = client.detectCarrier(key);
+        detectCache.put(key, new Object[]{System.currentTimeMillis(), result});
+        return result;
     }
 
     // ---- 价格预估 + 快递可用性 ----
