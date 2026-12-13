@@ -8,12 +8,14 @@ import { ArrowDown, Bell, Expand, Fold, Search, SwitchButton } from '@element-pl
 import { http } from '../api/http'
 import type { ApiResponse } from '../api/types'
 import { useAuthStore } from '../stores/auth'
+import { useBrandingStore } from '../stores/branding'
 import { menuGroups, type MenuGroupConfig, type MenuItemConfig } from './menu'
 import { useMenuBadges } from './useMenuBadges'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const branding = useBrandingStore()
 const { badges } = useMenuBadges()
 
 // ---------- 折叠状态：localStorage 记忆 + 窄屏自动折叠 ----------
@@ -189,6 +191,7 @@ async function refreshTodoTotal(): Promise<void> {
 }
 
 onMounted(() => {
+  void branding.loadAuthed()
   void refreshTodoTotal()
   todoTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible') void refreshTodoTotal()
@@ -225,8 +228,8 @@ async function handleLogout(): Promise<void> {
   <el-container class="admin-shell">
     <el-aside :width="collapsed ? '72px' : '232px'" class="admin-aside">
       <div class="admin-brand">
-        <div class="admin-brand-icon">发</div>
-        <span v-if="!collapsed">发货管理系统</span>
+        <div class="admin-brand-icon"><img v-if="branding.logoUrl" :src="branding.logoUrl" alt="" class="admin-brand-logo" /><span v-else>{{ branding.systemName.slice(0, 1) }}</span></div>
+        <span v-if="!collapsed">{{ branding.systemName }}</span>
       </div>
 
       <el-menu
@@ -345,7 +348,7 @@ async function handleLogout(): Promise<void> {
                   <strong>{{ displayName }}</strong>
                   <span>账号：{{ auth.user?.username || '-' }}</span>
                   <span>角色：{{ roleLabel }}</span>
-                  <span>商户ID：{{ auth.user?.merchantId ?? '-' }}</span>
+                  <span>商户编码：{{ auth.user?.merchantCode ?? '-' }}</span>
                 </div>
                 <el-dropdown-item command="logout" divided>
                   <el-icon><SwitchButton /></el-icon>
@@ -370,13 +373,15 @@ async function handleLogout(): Promise<void> {
 
 <style scoped lang="scss">
 .admin-shell {
-  min-height: 100vh;
+  height: 100vh;
+  overflow: hidden;
 }
 
 .admin-aside {
   display: flex;
   flex-direction: column;
-  overflow-x: hidden;
+  height: 100vh;
+  overflow: hidden;
   background: var(--admin-sidebar);
   transition: width 0.2s;
 }
@@ -386,11 +391,19 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   gap: 12px;
   height: 64px;
+  flex-shrink: 0;
   padding: 0 20px;
   color: white;
   font-size: 17px;
   font-weight: 700;
   white-space: nowrap;
+}
+
+.admin-brand-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 9px;
 }
 
 .admin-brand-icon {
@@ -405,6 +418,9 @@ async function handleLogout(): Promise<void> {
 
 .admin-menu {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   border-right: none;
   background: transparent;
 
@@ -449,9 +465,15 @@ async function handleLogout(): Promise<void> {
 }
 
 .menu-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
   margin-left: 8px;
+  line-height: 1;
 
   :deep(.el-badge__content) {
+    position: static;
+    transform: none;
     border: none;
   }
 }
@@ -467,6 +489,7 @@ async function handleLogout(): Promise<void> {
 }
 
 .aside-footer {
+  flex-shrink: 0;
   padding: 20px;
   color: var(--text-muted);
   font-size: 11px;
@@ -475,6 +498,8 @@ async function handleLogout(): Promise<void> {
 
 .admin-main {
   min-width: 0;
+  height: 100vh;
+  overflow: hidden;
   background: var(--bg-page);
 }
 
@@ -483,6 +508,7 @@ async function handleLogout(): Promise<void> {
   align-items: center;
   justify-content: space-between;
   height: 64px;
+  flex-shrink: 0;
   padding: 0 24px;
   background: var(--bg-surface);
   border-bottom: 1px solid var(--border-default);
@@ -561,11 +587,15 @@ async function handleLogout(): Promise<void> {
 }
 
 .admin-content {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 24px;
 }
 
 .admin-footer {
   height: 44px;
+  flex-shrink: 0;
   color: var(--text-muted);
   font-size: 12px;
   text-align: center;

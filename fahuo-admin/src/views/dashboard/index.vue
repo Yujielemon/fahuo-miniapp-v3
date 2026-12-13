@@ -17,7 +17,8 @@ interface CostReport{orders:number;knownOrders:number;excludedOrders:number;know
 const dashboard=ref<Dashboard|null>(null),ranks=ref<Rankings|null>(null),cost=ref<CostReport|null>(null)
 const loading=ref(false),exporting=ref(false),error=ref(''),costError=ref(''),grain=ref('day'),rankTab=ref('products'),dailyPage=ref(1)
 const day=(d:Date)=>{const p=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(d);const v=(t:string)=>p.find(x=>x.type===t)?.value||'';return v('year')+'-'+v('month')+'-'+v('day')}
-const range=ref<[string,string]>([day(new Date(Date.now()-29*86400000)),day(new Date())])
+const range=ref<[string,string]>([day(new Date()),day(new Date())])
+const activePreset=ref<number|null>(1)
 const loadedRange=ref<[string,string]|null>(null)
 const money=(v:number)=>Number(v).toLocaleString('zh-CN',{style:'currency',currency:'CNY',maximumFractionDigits:2})
 const percentage=(a:number,b:number)=>b>0?(a/b*100).toFixed(2)+'%':'—'
@@ -61,7 +62,7 @@ async function load(){
   if(auth.hasPermission('COST_READ'))try{const c=await get<CostReport>('/v1/admin/finance/cost/report',params);if(n===seq)cost.value=c}catch(e){if(n===seq)costError.value=getErrorMessage(e)}
  }catch(e){if(n===seq)error.value=getErrorMessage(e)}finally{if(n===seq)loading.value=false}
 }
-function preset(days:number){range.value=[day(new Date(Date.now()-(days-1)*86400000)),day(new Date())];void load()}
+function preset(days:number){activePreset.value=days;range.value=[day(new Date(Date.now()-(days-1)*86400000)),day(new Date())];void load()}
 async function exportDaily(){if(exporting.value||!loadedRange.value)return;exporting.value=true;const [from,to]=loadedRange.value
  try{const r=await http.get<Blob>(base+'/export',{params:{from,to},responseType:'blob'});if(!String(r.headers['content-type']).includes('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'))throw new Error('导出响应无效');const url=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=url;a.download='analytics-'+from+'-'+to+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);ElMessage.success('经营日报已下载')}
  catch(e){ElMessage.error(getErrorMessage(e))}finally{exporting.value=false}}
@@ -72,7 +73,7 @@ onMounted(load)
   <el-card shadow="never"><div class="welcome"><div><h2>欢迎回来，{{auth.user?.displayName||'管理员'}}</h2><span>经营数据工作台 · 北京时间 {{day(new Date())}}</span></div><el-tag type="success">已登录</el-tag></div></el-card>
   <el-card v-if="!auth.hasPermission('ANALYTICS_READ')" shadow="never"><el-empty description="当前账号无经营分析权限，请从左侧菜单进入授权业务模块。"/></el-card>
   <template v-else>
-   <el-card shadow="never"><el-form inline><el-form-item label="统计日期"><el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="false"/></el-form-item><el-button type="primary" :loading="loading" @click="load">查询</el-button><el-button :disabled="loading" @click="preset(1)">今日</el-button><el-button :disabled="loading" @click="preset(7)">近7日</el-button><el-button :disabled="loading" @click="preset(30)">近30日</el-button><el-button v-if="auth.hasPermission('ANALYTICS_EXPORT')" :loading="exporting" :disabled="loading||!loadedRange" @click="exportDaily">导出经营日报 XLSX</el-button></el-form>
+   <el-card shadow="never"><el-form inline><el-form-item label="统计日期"><el-date-picker v-model="range" type="daterange" value-format="YYYY-MM-DD" :clearable="false" @change="activePreset=null"/></el-form-item><el-button type="primary" :loading="loading" @click="load">查询</el-button><el-button :type="activePreset===1?'primary':'default'" :disabled="loading" @click="preset(1)">今日</el-button><el-button :type="activePreset===7?'primary':'default'" :disabled="loading" @click="preset(7)">近7日</el-button><el-button :type="activePreset===30?'primary':'default'" :disabled="loading" @click="preset(30)">近30日</el-button><el-button v-if="auth.hasPermission('ANALYTICS_EXPORT')" :loading="exporting" :disabled="loading||!loadedRange" @click="exportDaily">导出经营日报 XLSX</el-button></el-form>
     <el-alert v-if="error" :title="error" type="error" :closable="false"/><div v-if="dashboard" class="hint">数据查询时间：{{dashboard.asOf}}；所选范围 {{dashboard.from}} 至 {{dashboard.to}}。经营指标并非会计利润或银行余额，群组退款为截至当前累计。</div>
    </el-card>
    <el-card v-if="loading&&!dashboard" v-loading="loading" shadow="never" style="min-height:100px">正在读取经营数据</el-card>

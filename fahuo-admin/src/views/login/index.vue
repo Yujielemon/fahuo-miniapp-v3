@@ -5,11 +5,15 @@ import { ElMessage } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 
 import { useAuthStore } from '../../stores/auth'
+import { useBrandingStore } from '../../stores/branding'
+import { onMounted } from 'vue'
 import { getErrorMessage } from '../../api/error'
 
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const branding = useBrandingStore()
+onMounted(() => { void branding.loadPublic(form.merchantCode || undefined) })
 
 const formRef = ref<FormInstance>()
 
@@ -101,8 +105,8 @@ async function handleLogin(): Promise<void> {
   <div class="login-page">
     <div class="login-decoration" aria-hidden="true">
       <div class="login-decoration-content">
-        <div class="brand-mark">发</div>
-        <h1>发货管理系统</h1>
+        <div class="brand-mark"><img v-if="branding.logoUrl" :src="branding.logoUrl" alt="" style="width:100%;height:100%;object-fit:contain;border-radius:inherit" /><span v-else>{{ branding.systemName.slice(0, 1) }}</span></div>
+        <h1>{{ branding.systemName }}</h1>
         <p>让订单、仓储、发货与经营管理更简单</p>
         <div class="login-decoration-line"></div>
         <span>FAHUO V3.0 MANAGEMENT PLATFORM</span>

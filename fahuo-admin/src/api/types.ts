@@ -8,6 +8,7 @@ export interface ApiResponse<T> {
 export interface UserProfile {
   staffId: number
   merchantId: number
+  merchantCode: string
   username: string
   displayName: string
   roles: string[]

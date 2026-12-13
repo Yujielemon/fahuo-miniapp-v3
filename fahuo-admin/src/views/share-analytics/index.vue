@@ -129,7 +129,8 @@ onMounted(() => { void load() })
 .heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
 .heading h2 { margin: 0 0 6px; color: #273449; font-size: 22px; }
 .heading p, .note { margin: 0; color: #8793a4; font-size: 12px; line-height: 1.7; }
-.metric { display: flex; flex-direction: column; gap: 10px; color: #8490a1; font-size: 13px; }
-.metric strong { color: #26364b; font-size: 28px; }
+.metric :deep(.el-card__body) { display: flex; flex-direction: column; gap: 14px; padding: 20px 22px; }
+.metric span { color: #64748b; font-size: 13px; line-height: 1.5; }
+.metric strong { color: #0f172a; font-size: 28px; line-height: 1.2; }
 .note { margin-top: 14px; }
 </style>

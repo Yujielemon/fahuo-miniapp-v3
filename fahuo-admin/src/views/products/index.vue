@@ -42,6 +42,8 @@ const productSaving = ref(false)
 const productFormRef = ref<FormInstance>()
 const editingProductId = ref<number | null>(null)
 const detailImageUrls = ref<string[]>([])
+const previewVisible = ref(false)
+const previewSkus = ref<ProductSku[]>([])
 
 const detailImageUrlsModel = computed<string | string[]>({
   get: () => detailImageUrls.value,
@@ -174,6 +176,7 @@ function resetProductForm(): void {
 
 function openCreateProduct(): void {
   editingProductId.value = null
+  previewSkus.value = []
   resetProductForm()
   productDialogVisible.value = true
 }
@@ -193,6 +196,7 @@ async function openEditProduct(row: ProductListItem): Promise<void> {
       basePrice: detail.basePrice == null ? '' : detail.basePrice.toFixed(2),
       sortOrder: detail.sortOrder,
     })
+    previewSkus.value = detail.skus || []
     detailImageUrls.value = detail.images
       .filter((image) => image.imageType === 'DETAIL')
       .map((image) => image.imageUrl)
@@ -614,9 +618,32 @@ onMounted(async () => {
         />
       </el-form>
       <template #footer>
+        <el-button @click="previewVisible = true">商品预览</el-button>
         <el-button @click="productDialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="productSaving" @click="saveProduct">保存商品</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog v-model="previewVisible" title="商品预览（小程序详情）" width="420px" top="4vh" append-to-body>
+      <div class="phone-preview">
+        <img v-if="productForm.coverImageUrl" :src="productForm.coverImageUrl" class="preview-cover" alt="" />
+        <div v-else class="preview-cover preview-empty">暂无封面图</div>
+        <div class="preview-body">
+          <div class="preview-price">{{ productForm.basePrice ? '¥' + productForm.basePrice : '价格待定' }}</div>
+          <h3>{{ productForm.productName || '未填写商品名称' }}</h3>
+          <p v-if="productForm.subtitle" class="preview-sub">{{ productForm.subtitle }}</p>
+          <p class="preview-meta">款号 {{ productForm.styleCode || '—' }}</p>
+          <div v-if="previewSkus.length" class="preview-section">
+            <strong>规格</strong>
+            <div class="preview-skus">
+              <span v-for="sku in previewSkus" :key="sku.id" class="preview-sku">{{ [sku.colorName, sku.sizeName].filter(Boolean).join(' / ') || sku.skuCode }}</span>
+            </div>
+          </div>
+          <div v-if="productForm.description" class="preview-section"><strong>简介</strong><p>{{ productForm.description }}</p></div>
+          <div v-if="productForm.detailContent" class="preview-section"><strong>详情</strong><p class="preview-detail">{{ productForm.detailContent }}</p></div>
+          <img v-for="url in detailImageUrls" :key="url" :src="url" class="preview-detail-img" alt="" />
+        </div>
+      </div>
     </el-dialog>
 
     <el-drawer
@@ -852,6 +879,21 @@ onMounted(async () => {
     font-size: 12px;
   }
 }
+
+.phone-preview { max-width: 375px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 20px; overflow: hidden; background: #f1f5f9; max-height: 72vh; overflow-y: auto; }
+.preview-cover { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: #e2e8f0; }
+.preview-empty { display: grid; place-items: center; color: #94a3b8; font-size: 13px; }
+.preview-body { padding: 16px; background: #fff; display: flex; flex-direction: column; gap: 8px; }
+.preview-price { color: #dc2626; font-size: 22px; font-weight: 700; }
+.preview-body h3 { margin: 0; font-size: 17px; color: #0f172a; line-height: 1.45; }
+.preview-sub { margin: 0; color: #64748b; font-size: 13px; }
+.preview-meta { margin: 0; color: #94a3b8; font-size: 12px; }
+.preview-section { border-top: 1px solid #eef2f7; padding-top: 12px; }
+.preview-section p { margin: 8px 0 0; color: #334155; font-size: 13px; line-height: 1.7; }
+.preview-detail { white-space: pre-wrap; }
+.preview-skus { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.preview-sku { padding: 6px 12px; border: 1px solid #e2e8f0; border-radius: 8px; font-size: 13px; color: #334155; }
+.preview-detail-img { width: 100%; display: block; border-radius: 8px; }
 
 @media (max-width: 768px) {
   .page-heading {

@@ -182,8 +182,19 @@ public class AuthService {
                 staff.displayName(), roles, permissions,staff.authVersion());
     }
 
+    public UserProfile profile(StaffPrincipal p) {
+        return toProfile(p);
+    }
+
     private UserProfile toProfile(StaffPrincipal p) {
-        return new UserProfile(p.staffId(), p.merchantId(), p.username(), p.displayName(), p.roles(), p.permissions());
+        return new UserProfile(p.staffId(), p.merchantId(), findMerchantCode(p.merchantId()),
+                p.username(), p.displayName(), p.roles(), p.permissions());
+    }
+
+    private String findMerchantCode(long merchantId) {
+        List<String> rows = jdbc.queryForList(
+                "SELECT merchant_code FROM sys_merchant WHERE id = ?", String.class, merchantId);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     private Long findMerchantId(String merchantCode) {
