@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, type MenuInstance } from 'element-plus'
 
-import { Bell, Expand, Fold, Search, SwitchButton } from '@element-plus/icons-vue'
+import { ArrowDown, Bell, Expand, Fold, Search, SwitchButton } from '@element-plus/icons-vue'
 
 import { http } from '../api/http'
 import type { ApiResponse } from '../api/types'
@@ -210,6 +210,10 @@ function openTodos(): void {
   void router.push('/dashboard')
 }
 
+function handleUserCommand(command: string): void {
+  if (command === 'logout') void handleLogout()
+}
+
 async function handleLogout(): Promise<void> {
   await auth.logout()
   ElMessage.success('已安全退出')
@@ -321,21 +325,35 @@ async function handleLogout(): Promise<void> {
             </el-button>
           </el-badge>
 
-          <div class="user-info">
-            <el-avatar :size="34">
-              {{ displayName.slice(0, 1) }}
-            </el-avatar>
+          <el-dropdown trigger="click" @command="handleUserCommand">
+            <div class="user-info user-trigger">
+              <el-avatar :size="34">
+                {{ displayName.slice(0, 1) }}
+              </el-avatar>
 
-            <div class="user-text">
-              <strong>{{ displayName }}</strong>
-              <span>{{ roleLabel }}</span>
+              <div class="user-text">
+                <strong>{{ displayName }}</strong>
+                <span>{{ roleLabel }}</span>
+              </div>
+
+              <el-icon class="user-arrow"><ArrowDown /></el-icon>
             </div>
-          </div>
 
-          <el-button text type="danger" @click="handleLogout">
-            <el-icon><SwitchButton /></el-icon>
-            退出登录
-          </el-button>
+            <template #dropdown>
+              <el-dropdown-menu class="user-menu">
+                <div class="user-menu-info">
+                  <strong>{{ displayName }}</strong>
+                  <span>账号：{{ auth.user?.username || '-' }}</span>
+                  <span>角色：{{ roleLabel }}</span>
+                  <span>商户ID：{{ auth.user?.merchantId ?? '-' }}</span>
+                </div>
+                <el-dropdown-item command="logout" divided>
+                  <el-icon><SwitchButton /></el-icon>
+                  退出登录
+                </el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
         </div>
       </el-header>
 
@@ -496,6 +514,34 @@ async function handleLogout(): Promise<void> {
 
 .user-info {
   gap: 10px;
+}
+
+.user-trigger {
+  cursor: pointer;
+  outline: none;
+}
+
+.user-arrow {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.user-menu-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  padding: 8px 16px 4px;
+
+  strong {
+    color: var(--text-primary);
+    font-size: 14px;
+  }
+
+  span {
+    color: var(--text-muted);
+    font-size: 12px;
+  }
 }
 
 .user-text {
