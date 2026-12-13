@@ -102,7 +102,7 @@ CI 覆盖后端 Maven verify、管理后台 Vue 生产构建、小程序 JS/JSON
 
 ## 代码目录
 
-```text
+\`\`\`text
 fahuo-miniapp-v3/
 ├── .github/workflows/     # GitHub Actions
 ├── docs/                  # 项目白皮书、需求、设计和验收文档
