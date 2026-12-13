@@ -317,7 +317,7 @@ public class AdminRefundService {
             if(orderNo==null||jdbc.query("SELECT id FROM payment_transaction WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE",
                     r->r.next()?r.getLong(1):null,merchantId,locator[1],locator[0])==null)return null;
             RefundRow r=find(merchantId,no,true);
-            if(r==null||r.superseded()||(r.manualRequired()&&!manualConfirmed))return null;
+            if(r==null||r.superseded()||r.manualRequired())return null;
             if(!Set.of("CREATING","UNKNOWN").contains(r.status())){
                 // WeChat acknowledged this refund before, now it is gone:
                 // resending could double-refund, a human must reconcile.
