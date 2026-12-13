@@ -1,4 +1,4 @@
-"""Static UI contract check; not a WeChat compiler."""
+"""Static UI contract check (V57 tech-blue palette); not a WeChat compiler."""
 import json
 import re
 from pathlib import Path
