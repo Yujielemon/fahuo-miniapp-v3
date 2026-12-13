@@ -44,6 +44,7 @@
     <view wx:if="{{!item.tracks.length}}" class="hint">{{item.trackingNo?'该包裹暂时没有物流轨迹，系统会独立同步。':'该包裹尚未申请面单或确认发货。'}}</view>
    </view>
   </view>
+  <view wx:if="{{shipment && shipment.refreshSupported && !eta && cooldown>0}}" class="summary-card"><view class="meta">预计送达与地图轨迹将在 {{cooldown}} 秒后可查询时更新。</view></view>
   <view wx:if="{{eta}}" class="summary-card">
    <view class="summary-title">预计送达</view>
    <view class="meta">预计 {{eta.arrivalTime}} 送达（约 {{eta.deliveryExpendTimeDays}} 天，{{eta.mode==='IN_TRANSIT'?'在途预估':'全程预估'}}）</view>

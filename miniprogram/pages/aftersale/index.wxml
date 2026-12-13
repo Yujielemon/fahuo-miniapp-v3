@@ -32,7 +32,8 @@
    </view>
    <view wx:else class="empty-case">
     <view class="empty-title">暂无售后申请</view>
-    <view class="hint">如需整单售后，请提交原因。是否受理及退款金额以商家和服务器核验为准。</view>
+    <view wx:if="{{order.orderStatus==='PAYMENT_REVIEW'}}" class="hint">订单已付款但待商家人工核实，暂不能在线申请售后，请联系商家客服处理退款。</view>
+    <view wx:else class="hint">如需整单售后，请提交原因。是否受理及退款金额以商家和服务器核验为准。</view>
    </view>
    <button wx:if="{{canApply}}" class="primary" loading="{{busy}}" disabled="{{busy}}" bindtap="submit">{{applyText}}</button>
    <view wx:if="{{caseData && (caseData.status==='REJECTED'||caseData.status==='CANCELLED') && canApply}}" class="hint">上一笔申请已结束，可以重新提交售后申请。</view>

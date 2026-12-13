@@ -185,7 +185,8 @@ Page({
    }else wx.showToast({title:'已加入购物车',icon:'success'})
   }catch(e){
    if(!buyNow&&e.statusCode>=400&&e.statusCode<500)this._pendingAdd=null
-   if(e.code==='BUY_NOW_CART_QUANTITY_CONFLICT')wx.showModal({title:'购物车已有该规格',content:'已有数量与本次不同，请在购物车确认数量后结算。',confirmText:'去购物车',success:r=>{if(r.confirm)this.goCart()}})
+   if(e.statusCode===401)wx.showModal({title:'登录已过期',content:'登录状态已过期，本次操作未执行。请重新登录后再加入购物车。',confirmText:'去登录',success:r=>{if(r.confirm)wx.navigateTo({url:'/pages/account/index'})}})
+   else if(e.code==='BUY_NOW_CART_QUANTITY_CONFLICT')wx.showModal({title:'购物车已有该规格',content:'已有数量与本次不同，请在购物车确认数量后结算。',confirmText:'去购物车',success:r=>{if(r.confirm)this.goCart()}})
    else wx.showModal({title:'未能确认操作结果',content:(e.message||'操作失败')+'。可检查购物车；本页同规格同数量重试会复用请求编号。',showCancel:false})
   }finally{this.setData({cartSubmitting:false});if(!this._hidden&&!buyNow)this.refreshQuote()}
  },

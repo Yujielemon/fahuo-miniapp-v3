@@ -45,9 +45,23 @@ Page({
    this._token=token
    this.setData({order,shipment,packageShipments,tracks,providerText:shipment?providerLabel(shipment.provider):'',syncText:shipment?syncLabel(shipment.syncStatus):'',loading:false})
    this.startCountdown(shipment&&shipment.refreshRemainingSeconds)
+   this.autoRefreshOnce()
   }catch(e){if(seq===this._seq)this.setData({loading:false,error:e.message||'物流信息读取失败'})}
  },
- async refresh(){
+ // P1-6: ETA/map nodes only ride on the refresh response, so trigger one
+ // silent refresh on first entry instead of making the user tap refresh.
+ // Respects the server cooldown (refresh()/refreshPackage() no-op while
+ // cooling down) and runs at most once per page instance.
+ autoRefreshOnce(){
+  if(this._autoRefreshed||this._hidden)return
+  this._autoRefreshed=true
+  if(this.data.shipment&&this.data.shipment.refreshSupported&&this.data.cooldown<=0)this.refresh(true)
+  for(const parcel of this.data.packageShipments){
+   if(parcel.refreshSupported&&parcel.cooldown<=0)this.refreshPackage({currentTarget:{dataset:{packageId:parcel.packageId}}},true)
+  }
+ },
+ async refresh(silent){
+  silent=silent===true
   if(this.data.refreshing||this.data.loading||this.data.cooldown>0||this._hidden)return
   if(!this.data.shipment||!this.data.shipment.refreshSupported)return
   if(!this._token||this._token!==getAccessToken()){await this.load(false);return}
@@ -68,7 +82,7 @@ Page({
    }
    await this.load(true)
    if(this._hidden||refreshSeq!==this._refreshSeq)return
-   wx.showToast({title:'物流信息已更新',icon:'success'})
+   if(!silent)wx.showToast({title:'物流信息已更新',icon:'success'})
   }catch(e){
    if(!this._hidden&&refreshSeq===this._refreshSeq&&token===getAccessToken()){
     if(e.code==='LOGISTICS_SYNC_LIMIT')await this.load(true)
@@ -76,7 +90,8 @@ Page({
    }
   }finally{if(!this._hidden&&refreshSeq===this._refreshSeq)this.setData({refreshing:false})}
  },
- async refreshPackage(e){
+ async refreshPackage(e,silent){
+  silent=silent===true
   const packageId=Number(e&&e.currentTarget&&e.currentTarget.dataset.packageId)
   const parcel=this.data.packageShipments.find((p)=>p.packageId===packageId)
   if(!parcel||parcel.refreshing||this.data.loading||parcel.cooldown>0||this._hidden)return
@@ -100,7 +115,7 @@ Page({
    }
    await this.load(true)
    if(!current())return
-   wx.showToast({title:'包裹物流已更新',icon:'success'})
+   if(!silent)wx.showToast({title:'包裹物流已更新',icon:'success'})
   }catch(err){
    if(current()){
     if(err.code==='PACKAGE_TRACK_QUERY_LIMIT'||err.code==='LOGISTICS_SYNC_LIMIT')await this.load(true)
