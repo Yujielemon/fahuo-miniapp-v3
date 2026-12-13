@@ -442,7 +442,11 @@ public class ConsumerPaymentService {
                             candidate.orderNo(), remote.getTradeState());
                 }
             } catch (ServiceException exception) {
-                if (!isOrderNotExist(exception)) {
+                if (isOrderNotExist(exception)) {
+                    // Remote order never existed: terminal, close locally and release reservation.
+                    markAttemptClosed(candidate.outTradeNo());
+                    if (closeExpiredOrderInTransaction(candidate)) closed++;
+                } else {
                     log.warn("微信支付查单失败，暂不释放库存，订单号={}，错误码={}",
                             candidate.orderNo(), exception.getErrorCode());
                 }
@@ -661,7 +665,7 @@ public class ConsumerPaymentService {
                 }
             }
         } catch (ServiceException exception) {
-            if (isOrderNotExist(exception)) return ReconcileResult.WAIT;
+            if (isOrderNotExist(exception)) { markAttemptClosed(attempt.outTradeNo()); return ReconcileResult.RETRY; }
             log.warn("微信支付状态核实失败，支付单号={}，错误码={}",
                     attempt.outTradeNo(), exception.getErrorCode());
             return ReconcileResult.WAIT;

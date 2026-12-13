@@ -442,4 +442,24 @@ class V52PaymentCloseRaceTest {
         assertArrayEquals(new long[]{8L, 0L}, stock(f, f.warehouseId()));
         assertEquals(1, txnCount(f, "DEDUCT"));
     }
+
+    @Test
+    void orderNotExistOnExpiryClosesOrderAndReleasesReservation() {
+        Fixture f = fixture();
+        expire(f);
+        f.remoteQuery().set(() -> {
+            throw new ServiceException(null, 404,
+                    "{\"code\":\"ORDER_NOT_EXIST\",\"message\":\"order not exist\"}");
+        });
+        assertEquals(1, f.payments().closeExpiredOrders());
+        assertEquals("CLOSED", orderStatus(f));
+        assertEquals("CLOSED", f.jdbc().queryForObject(
+                "SELECT status FROM payment_transaction WHERE merchant_id=? AND out_trade_no=?",
+                String.class, f.merchantId(), f.outTradeNo()));
+        assertEquals("RELEASED", f.jdbc().queryForObject(
+                "SELECT status FROM sales_order_item_reservation WHERE merchant_id=? AND order_id=?",
+                String.class, f.merchantId(), f.order().orderId()));
+        assertArrayEquals(new long[]{10L, 0L}, stock(f, f.warehouseId()));
+        assertEquals(1, txnCount(f, "RELEASE"));
+    }
 }

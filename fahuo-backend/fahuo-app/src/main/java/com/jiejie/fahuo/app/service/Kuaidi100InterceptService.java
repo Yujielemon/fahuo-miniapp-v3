@@ -326,11 +326,13 @@ public class Kuaidi100InterceptService {
      */
     public boolean applyInterceptCallback(String rawParam, String sign) {
         if (!StringUtils.hasText(rawParam) || rawParam.length() > 65536) return false;
-        if (StringUtils.hasText(callbackSalt)) {
-            if (!StringUtils.hasText(sign) || !verify(rawParam, sign, callbackSalt)) {
-                log.warn("Rejected Kuaidi100 intercept callback due to invalid signature");
-                return false;
-            }
+        if (!StringUtils.hasText(callbackSalt)) {
+            log.warn("Rejected Kuaidi100 intercept callback: callback salt not configured (fail-closed)");
+            return false;
+        }
+        if (!StringUtils.hasText(sign) || !verify(rawParam, sign, callbackSalt)) {
+            log.warn("Rejected Kuaidi100 intercept callback due to invalid signature");
+            return false;
         }
         JsonNode root;
         try {

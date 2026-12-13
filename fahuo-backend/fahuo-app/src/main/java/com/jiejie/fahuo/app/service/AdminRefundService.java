@@ -229,7 +229,7 @@ public class AdminRefundService {
                 apply(row.merchantId(),row.no(), gateway.createRefund(row.transactionId(),row.no(),fen(row.amount()),fen(row.total()),row.reason()));
             } catch (RuntimeException ex) {
                 markUnknown(row.no());
-                log.warn("退款申请待核实，退款单号={}",row.no());
+                log.warn("退款申请待核实，退款单号={}，异常={}",row.no(),ex.toString());
             }
         }
         return get(row.merchantId(),row.no());
