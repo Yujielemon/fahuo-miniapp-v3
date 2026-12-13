@@ -377,7 +377,14 @@ public class ConsumerPaymentService {
                     markAttemptClosed(candidate.outTradeNo());
                 }
             } catch (ServiceException exception) {
-                if (!isOrderNotExist(exception)) {
+                if (isOrderNotExist(exception)) {
+                    // Prepay never landed at WeChat; close the attempt so the
+                    // customer can start a fresh payment instead of waiting
+                    // on a non-existent remote order until expiry.
+                    log.info("定时核实微信查单无此支付单，关闭支付尝试，订单号={}，支付单号={}",
+                            candidate.orderNo(), candidate.outTradeNo());
+                    markAttemptClosed(candidate.outTradeNo());
+                } else {
                     log.warn("定时核实微信支付状态失败，订单号={}，错误码={}",
                             candidate.orderNo(), exception.getErrorCode());
                 }
@@ -442,7 +449,15 @@ public class ConsumerPaymentService {
                             candidate.orderNo(), remote.getTradeState());
                 }
             } catch (ServiceException exception) {
-                if (!isOrderNotExist(exception)) {
+                if (isOrderNotExist(exception)) {
+                    // No remote order exists, so nothing can be paid against
+                    // this attempt; close it and let the local expiry close
+                    // release the reservation instead of hanging forever.
+                    log.info("微信查单无此支付单，关闭支付尝试并释放预占，订单号={}，支付单号={}",
+                            candidate.orderNo(), candidate.outTradeNo());
+                    markAttemptClosed(candidate.outTradeNo());
+                    if (closeExpiredOrderInTransaction(candidate)) closed++;
+                } else {
                     log.warn("微信支付查单失败，暂不释放库存，订单号={}，错误码={}",
                             candidate.orderNo(), exception.getErrorCode());
                 }
@@ -661,7 +676,16 @@ public class ConsumerPaymentService {
                 }
             }
         } catch (ServiceException exception) {
-            if (isOrderNotExist(exception)) return ReconcileResult.WAIT;
+            if (isOrderNotExist(exception)) {
+                // WeChat has no such order: the prepay never landed, so this
+                // attempt can never be paid. Close it (same as the cancel
+                // path) so preparePayment may create a fresh attempt instead
+                // of waiting forever on an attempt that does not exist.
+                log.info("微信查单无此支付单，关闭本地支付尝试以便重新发起，支付单号={}",
+                        attempt.outTradeNo());
+                markAttemptClosed(attempt.outTradeNo());
+                return ReconcileResult.RETRY;
+            }
             log.warn("微信支付状态核实失败，支付单号={}，错误码={}",
                     attempt.outTradeNo(), exception.getErrorCode());
             return ReconcileResult.WAIT;
