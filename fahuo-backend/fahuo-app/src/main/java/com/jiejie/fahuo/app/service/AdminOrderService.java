@@ -205,7 +205,7 @@ public class AdminOrderService {
                         WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND reserved_qty>=?
                         """,reservation.quantity(),m,reservation.warehouseId(),reservation.skuId(),reservation.quantity());
                 if(released!=1)throw new IllegalStateException("指定仓库释放旧预占失败，订单ID="+order.id()+"，SKU="+reservation.skuId());
-                insertInventoryTxn(m,reservation.warehouseId(),reservation.skuId(),"RELEASE",0,-reservation.quantity(),order.id(),"后台指定仓库释放旧预占");
+                insertInventoryTxn(m,reservation.warehouseId(),reservation.skuId(),"RELEASE",0,-reservation.quantity(),order.id(),"后台指定仓库释放旧预占",actor);
             }
             jdbc.update("""
                     UPDATE sales_order_item_reservation SET warehouse_id=?, updated_at=NOW(3)
@@ -217,7 +217,7 @@ public class AdminOrderService {
                         WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND on_hand_qty-reserved_qty>=?
                         """,allocation.quantity(),m,allocation.warehouseId(),allocation.skuId(),allocation.quantity());
                 if(reserved!=1)throw new IllegalStateException("指定仓库重做预占失败，订单ID="+order.id()+"，SKU="+allocation.skuId());
-                insertInventoryTxn(m,allocation.warehouseId(),allocation.skuId(),"RESERVE",0,allocation.quantity(),order.id(),"后台指定仓库重新预占");
+                insertInventoryTxn(m,allocation.warehouseId(),allocation.skuId(),"RESERVE",0,allocation.quantity(),order.id(),"后台指定仓库重新预占",actor);
             }
             jdbc.update("UPDATE sales_order SET warehouse_id=?, fulfillment_mode='SINGLE' WHERE merchant_id=? AND id=?",
                     targetWarehouseId,m,order.id());
@@ -229,15 +229,9 @@ public class AdminOrderService {
         });
     }
     private void insertInventoryTxn(long m,long warehouseId,long skuId,String txnType,
-            long onHandDelta,long reservedDelta,long orderId,String remark){
-        jdbc.update("""
-                INSERT INTO inventory_txn (merchant_id, warehouse_id, sku_id, txn_type,
-                     on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                VALUES (?, ?, ?, ?, ?, ?, 'SALES_ORDER', ?, ?) AS new_txn
-                ON DUPLICATE KEY UPDATE
-                    inventory_txn.on_hand_delta=inventory_txn.on_hand_delta+new_txn.on_hand_delta,
-                    inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta
-                """,m,warehouseId,skuId,txnType,onHandDelta,reservedDelta,orderId,remark);
+            long onHandDelta,long reservedDelta,long orderId,String remark,long actor){
+        InventoryTxnAudit.record(jdbc,m,warehouseId,skuId,txnType,onHandDelta,reservedDelta,
+                "SALES_ORDER",orderId,remark,"STAFF",actor,true);
     }
     private record AssignOrder(long id,long warehouseId,String orderStatus,String paymentStatus,String fulfillmentStatus){}
     /**

@@ -233,14 +233,14 @@ public class AdminWarehouseService {
             if(approve){
                 lockPair(m,o.warehouseId(),o.targetWarehouseId());requireSku(m,o.skuId());
                 switch(o.type()){
-                    case "INBOUND" -> change(m,o.warehouseId(),o.skuId(),o.quantity(),"INBOUND",o.id());
-                    case "OUTBOUND" -> change(m,o.warehouseId(),o.skuId(),-o.quantity(),"OUTBOUND",o.id());
+                    case "INBOUND" -> change(m,o.warehouseId(),o.skuId(),o.quantity(),"INBOUND",o.id(),actor);
+                    case "OUTBOUND" -> change(m,o.warehouseId(),o.skuId(),-o.quantity(),"OUTBOUND",o.id(),actor);
                     case "TRANSFER" -> {
                         WarehouseStockLocks.stockRows(jdbc,m,List.of(
                                 new WarehouseStockLocks.StockKey(o.warehouseId(),o.skuId()),
                                 new WarehouseStockLocks.StockKey(o.targetWarehouseId(),o.skuId())));
-                        change(m,o.warehouseId(),o.skuId(),-o.quantity(),"TRANSFER_OUT",o.id());
-                        change(m,o.targetWarehouseId(),o.skuId(),o.quantity(),"TRANSFER_IN",o.id());
+                        change(m,o.warehouseId(),o.skuId(),-o.quantity(),"TRANSFER_OUT",o.id(),actor);
+                        change(m,o.targetWarehouseId(),o.skuId(),o.quantity(),"TRANSFER_IN",o.id(),actor);
                     }
                     case "STOCKTAKE" -> {
                         Balance now=balance(m,o.warehouseId(),o.skuId());
@@ -248,7 +248,7 @@ public class AdminWarehouseService {
                             ||!Objects.equals(o.expectedUpdatedAt(),now.updatedAt())
                             ||!Objects.equals(o.expectedFlowId(),lastFlowId(m,o.warehouseId(),o.skuId())))
                             throw BusinessException.conflict("INVENTORY_STOCKTAKE_STALE","盘点期间库存已变化，请重新盘点提交");
-                        change(m,o.warehouseId(),o.skuId(),o.quantity()-now.onHand(),"ADJUST",o.id());
+                        change(m,o.warehouseId(),o.skuId(),o.quantity()-now.onHand(),"ADJUST",o.id(),actor);
                     }
                     default -> throw new IllegalStateException("库存操作类型异常");
                 }
@@ -282,32 +282,32 @@ public class AdminWarehouseService {
                 """,r->r.next()?r.getLong(1):null,m,warehouse,sku);
         return id==null?0L:id;
     }
-    private void change(long m,long warehouse,long sku,long delta,String type,long operation){
-        change(m,warehouse,sku,delta,type,"INVENTORY_OPERATION",operation,"经审批的库存操作");
+    private void change(long m,long warehouse,long sku,long delta,String type,long operation,long actor){
+        change(m,warehouse,sku,delta,type,"INVENTORY_OPERATION",operation,"经审批的库存操作",actor);
     }
     // Purchase calls this only in the same transaction as the locked movement approval.
-    public void applyPurchaseMovement(long m,long warehouse,long sku,long delta,long movement){
+    public void applyPurchaseMovement(long m,long warehouse,long sku,long delta,long movement,long actor){
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()||delta==0)
             throw new IllegalStateException("采购库存变动必须在审批事务内执行");
         lockWarehouse(m,warehouse,true);requireSku(m,sku);
-        change(m,warehouse,sku,delta,delta>0?"PURCHASE_IN":"PURCHASE_RETURN","PURCHASE_MOVEMENT",movement,"经复核的采购收退货");
+        change(m,warehouse,sku,delta,delta>0?"PURCHASE_IN":"PURCHASE_RETURN","PURCHASE_MOVEMENT",movement,"经复核的采购收退货",actor);
     }
-    void applyRefundRestock(long m,long warehouse,long sku,long qty,long restock){
+    void applyRefundRestock(long m,long warehouse,long sku,long qty,long restock,long actor){
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()||qty<=0)
             throw new IllegalStateException("退款库存恢复必须在审批事务内执行");
         lockWarehouse(m,warehouse,true);requireSku(m,sku);
-        change(m,warehouse,sku,qty,"REFUND_RESTOCK","REFUND_RESTOCK",restock,"全额退款未发货商品经实物复核恢复库存");
+        change(m,warehouse,sku,qty,"REFUND_RESTOCK","REFUND_RESTOCK",restock,"全额退款未发货商品经实物复核恢复库存",actor);
     }
     // V45-3 partial-return restock: same stock/cost path as refund restock,
     // but the inventory_txn reference is the aftersale case so repeat
     // approvals and later partial returns can net against it.
-    void applyAftersaleRestock(long m,long warehouse,long sku,long qty,long caseId){
+    void applyAftersaleRestock(long m,long warehouse,long sku,long qty,long caseId,long actor){
         if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()||qty<=0)
             throw new IllegalStateException("部分退货回库必须在资金审批事务内执行");
         lockWarehouse(m,warehouse,true);requireSku(m,sku);
-        change(m,warehouse,sku,qty,"REFUND_RESTOCK","AFTERSALE_CASE",caseId,"部分退货验收可售商品回原仓");
+        change(m,warehouse,sku,qty,"REFUND_RESTOCK","AFTERSALE_CASE",caseId,"部分退货验收可售商品回原仓",actor);
     }
-    private void change(long m,long warehouse,long sku,long delta,String type,String reference,long operation,String remark){
+    private void change(long m,long warehouse,long sku,long delta,String type,String reference,long operation,String remark,long actor){
         // Positive movements may be the first stock row for this warehouse/SKU.
         // Upsert first so concurrent first-inbound transactions serialize on the unique
         // inventory key instead of both taking a missing-row read and racing to INSERT.
@@ -332,10 +332,7 @@ public class AdminWarehouseService {
         // override the first conclusion.
         if(delta==0&&!"ADJUST".equals(type))return;
         jdbc.update("UPDATE inventory SET on_hand_qty=?,updated_at=NOW(3) WHERE merchant_id=? AND warehouse_id=? AND sku_id=?",next,m,warehouse,sku);
-        jdbc.update("""
-            INSERT INTO inventory_txn(merchant_id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark)
-            VALUES(?,?,?,?,?,0,?,?,?)
-            """,m,warehouse,sku,type,delta,reference,operation,remark);
+        InventoryTxnAudit.record(jdbc,m,warehouse,sku,type,delta,0,reference,operation,remark,"STAFF",actor,false);
         InventoryCostAccounting.record(jdbc,m,warehouse,sku,reference,operation,type,delta);
     }
     private static final String OP_SELECT="""
@@ -360,8 +357,8 @@ public class AdminWarehouseService {
     }
     // V45-6: reference filter so one order/case/operation's stock movements
     // are traceable without scanning the whole ledger (log-first principle).
-    // Operator/before-after balances still need a schema change; see the
-    // V45-6 checklist document for that deferred design.
+    // V55: rows also carry operator and before/after balances (NULL on
+    // historical rows written before V48).
     public Page<Flow> flows(long m,Long warehouse,Long sku,String referenceType,Long referenceId,int page,int size){
         validatePage(page,size);List<Object> args=new ArrayList<>();args.add(m);String where=" WHERE merchant_id=?";
         if(warehouse!=null){where+=" AND warehouse_id=?";args.add(warehouse);}
@@ -377,8 +374,9 @@ public class AdminWarehouseService {
         }
         long total=count("SELECT COUNT(*) FROM inventory_txn"+where,args);args.add(size);args.add((long)(page-1)*size);
         return new Page<>(jdbc.query("""
-            SELECT id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark,created_at FROM inventory_txn
-            """+where+" ORDER BY id DESC LIMIT ? OFFSET ?",(r,n)->new Flow(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getLong(5),r.getLong(6),r.getString(7),r.getLong(8),r.getString(9),r.getObject(10,LocalDateTime.class)),args.toArray()),total);
+            SELECT id,warehouse_id,sku_id,txn_type,on_hand_delta,reserved_delta,reference_type,reference_id,remark,created_at,
+                   operator_type,operator_id,on_hand_before,on_hand_after,reserved_before,reserved_after FROM inventory_txn
+            """+where+" ORDER BY id DESC LIMIT ? OFFSET ?",(r,n)->new Flow(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getLong(5),r.getLong(6),r.getString(7),r.getLong(8),r.getString(9),r.getObject(10,LocalDateTime.class),r.getString(11),r.getObject(12,Long.class),r.getObject(13,Long.class),r.getObject(14,Long.class),r.getObject(15,Long.class),r.getObject(16,Long.class)),args.toArray()),total);
     }
     private long count(String sql,List<Object> args){return Objects.requireNonNull(jdbc.queryForObject(sql,Long.class,args.toArray()));}
     private void validatePage(int page,int size){if(page<1||page>100000||size<1||size>100)throw BusinessException.badRequest("INVENTORY_PAGE_INVALID","分页参数无效");}
@@ -392,6 +390,6 @@ public class AdminWarehouseService {
     private record Balance(long onHand,long reserved,LocalDateTime updatedAt){}
     public record OperationCommand(String requestKey,String type,Long warehouseId,Long targetWarehouseId,Long skuId,Long quantity,String reason){}
     public record Operation(long id,String type,long warehouseId,Long targetWarehouseId,long skuId,long quantity,String reason,String status,long submitterId,Long reviewerId,String reviewNote,Long expectedOnHand,Long expectedReserved,LocalDateTime expectedUpdatedAt,LocalDateTime createdAt,LocalDateTime reviewedAt,Long expectedFlowId){}
-    public record Flow(long id,long warehouseId,long skuId,String type,long onHandDelta,long reservedDelta,String referenceType,long referenceId,String remark,LocalDateTime createdAt){}
+    public record Flow(long id,long warehouseId,long skuId,String type,long onHandDelta,long reservedDelta,String referenceType,long referenceId,String remark,LocalDateTime createdAt,String operatorType,Long operatorId,Long onHandBefore,Long onHandAfter,Long reservedBefore,Long reservedAfter){}
     public record Page<T>(List<T> items,long total){}
 }

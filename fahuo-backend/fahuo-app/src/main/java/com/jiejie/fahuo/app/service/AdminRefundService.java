@@ -536,14 +536,8 @@ public class AdminRefundService {
      */
     private void insertInventoryTxn(long merchantId, long warehouseId, long skuId,
                                     long reservedDelta, long orderId, String remark) {
-        jdbc.update("""
-                INSERT INTO inventory_txn (merchant_id, warehouse_id, sku_id, txn_type,
-                     on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                VALUES (?, ?, ?, 'RELEASE', 0, ?, 'SALES_ORDER', ?, ?) AS new_txn
-                ON DUPLICATE KEY UPDATE
-                    inventory_txn.on_hand_delta=inventory_txn.on_hand_delta+new_txn.on_hand_delta,
-                    inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta
-                """, merchantId, warehouseId, skuId, reservedDelta, orderId, remark);
+        InventoryTxnAudit.record(jdbc, merchantId, warehouseId, skuId, "RELEASE", 0, reservedDelta,
+                "SALES_ORDER", orderId, remark, "SYSTEM", null, true);
     }
     private static final String SELECT="""
             SELECT r.merchant_id,r.payment_id,r.out_refund_no,r.refund_id,r.amount,r.reason,r.status,

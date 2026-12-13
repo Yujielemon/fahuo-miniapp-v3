@@ -455,8 +455,16 @@ public class ConsumerPaymentService {
         return closed;
     }
 
+    /**
+     * Remote query/close above stays outside any transaction; only the local
+     * close (order row lock + reservation release) runs in a business
+     * transaction, as in cancelOrder. SalesOrderLock requires an active
+     * transaction, so this must not rely on the @Transactional proxy of
+     * ConsumerOrderService.closeExpiredOrder alone.
+     */
     private boolean closeExpiredOrderInTransaction(ExpiredCandidate candidate) {
-        return Boolean.TRUE.equals(inTransaction(() -> orders.closeExpiredOrder(candidate.orderId())));
+        return Boolean.TRUE.equals(
+                inTransaction(() -> orders.closeExpiredOrder(candidate.orderId())));
     }
 
     private PaymentLaunchView createPrepay(PreparedPayment prepared) {
@@ -1278,14 +1286,8 @@ public class ConsumerPaymentService {
      */
     private void insertInventoryTxn(long merchantId, long warehouseId, long skuId, String txnType,
                                     long onHandDelta, long reservedDelta, long orderId, String remark) {
-        jdbc.update("""
-                INSERT INTO inventory_txn (merchant_id, warehouse_id, sku_id, txn_type,
-                     on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                VALUES (?, ?, ?, ?, ?, ?, 'SALES_ORDER', ?, ?) AS new_txn
-                ON DUPLICATE KEY UPDATE
-                    inventory_txn.on_hand_delta=inventory_txn.on_hand_delta+new_txn.on_hand_delta,
-                    inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta
-                """, merchantId, warehouseId, skuId, txnType, onHandDelta, reservedDelta, orderId, remark);
+        InventoryTxnAudit.record(jdbc, merchantId, warehouseId, skuId, txnType, onHandDelta, reservedDelta,
+                "SALES_ORDER", orderId, remark, "SYSTEM", null, true);
     }
 
     private List<ReservationAggregate> findReservations(long merchantId, long orderId) {
@@ -1320,13 +1322,10 @@ public class ConsumerPaymentService {
                     merchantId, reservation.warehouseId(), reservation.skuId(),
                     reservation.quantity(), reservation.quantity());
             if (changed != 1) throw new IllegalStateException("库存扣减并发冲突，事务回滚");
-            jdbc.update("""
-                    INSERT INTO inventory_txn
-                        (merchant_id, warehouse_id, sku_id, txn_type,
-                         on_hand_delta, reserved_delta, reference_type, reference_id, remark)
-                    VALUES (?, ?, ?, 'DEDUCT', ?, ?, 'SALES_ORDER', ?, '微信支付成功，订单库存实物扣减')
-                    """, merchantId, reservation.warehouseId(), reservation.skuId(),
-                    -reservation.quantity(), -reservation.quantity(), orderId);
+            InventoryTxnAudit.record(jdbc, merchantId, reservation.warehouseId(), reservation.skuId(),
+                    "DEDUCT", -reservation.quantity(), -reservation.quantity(),
+                    "SALES_ORDER", orderId, "微信支付成功，订单库存实物扣减",
+                    "SYSTEM", null, false);
             InventoryCostAccounting.record(jdbc,merchantId,reservation.warehouseId(),reservation.skuId(),"SALES_ORDER",orderId,"DEDUCT",-reservation.quantity());
         }
         jdbc.update("""

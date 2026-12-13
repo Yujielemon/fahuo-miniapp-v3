@@ -524,7 +524,7 @@ class P03FulfillmentTaskRepairTest {
                 """, order.orderId()));
     }
 
-    // ---- Item 7: migration count tracks Stage0 (47 after V47 permission seeds) ----
+    // ---- Item 7: migration count tracks Stage0 (48 after V48 inventory_txn audit) ----
 
     @Test
     void flywayMigrationCountTracksStage0() {
@@ -533,6 +533,6 @@ class P03FulfillmentTaskRepairTest {
                 SELECT COUNT(*) FROM flyway_schema_history
                 WHERE success=1 AND version IS NOT NULL
                 """, Long.class);
-        assertEquals(47L, applied);
+        assertEquals(48L, applied);
     }
 }

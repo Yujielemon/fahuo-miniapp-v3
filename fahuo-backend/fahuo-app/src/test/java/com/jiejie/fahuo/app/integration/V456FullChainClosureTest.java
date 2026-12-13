@@ -752,6 +752,21 @@ class V456FullChainClosureTest {
                 "SALES_ORDER".equals(f.referenceType()) && f.referenceId() == order.orderId()));
         assertTrue(flows.items().stream().anyMatch(f ->
                 "DEDUCT".equals(f.type()) && f.onHandDelta() == -3 && f.warehouseId() == warehouseA));
+        // V55: new rows carry operator + before/after balances.
+        var deduct = flows.items().stream().filter(f -> "DEDUCT".equals(f.type()))
+                .findFirst().orElseThrow();
+        assertEquals("SYSTEM", deduct.operatorType());
+        assertNull(deduct.operatorId());
+        assertEquals(5L, deduct.onHandBefore());
+        assertEquals(2L, deduct.onHandAfter());
+        assertEquals(3L, deduct.reservedBefore());
+        assertEquals(0L, deduct.reservedAfter());
+        var reserve = flows.items().stream().filter(f -> "RESERVE".equals(f.type()))
+                .findFirst().orElseThrow();
+        assertEquals("CUSTOMER", reserve.operatorType());
+        assertNotNull(reserve.operatorId());
+        assertEquals(0L, reserve.reservedBefore());
+        assertEquals(3L, reserve.reservedAfter());
 
         BusinessException invalid = assertThrows(BusinessException.class,
                 () -> warehouses.flows(merchantId, null, null, "sales_order", order.orderId(), 1, 20));
