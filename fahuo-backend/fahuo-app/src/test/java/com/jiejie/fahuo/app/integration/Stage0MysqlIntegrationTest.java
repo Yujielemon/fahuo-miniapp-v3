@@ -2784,6 +2784,7 @@ class Stage0MysqlIntegrationTest {
         var principal=jwt.parseAccessToken(root.accessToken());
         assertEquals("system-test",root.user().merchantCode());
         assertEquals("system-test",auth.profile(principal).merchantCode());
+        long m=principal.merchantId(),actor=principal.staffId();
         var brandingService=new com.jiejie.fahuo.app.service.AdminSystemService(jdbc,tm,new com.jiejie.fahuo.system.service.OperationLogService(jdbc),encoder,new org.springframework.mock.env.MockEnvironment(),org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class),(mid,usage,file)->new com.jiejie.fahuo.app.storage.ImageStorageService.StoredImage("/uploads/logo-test.png","image/png",3));
         assertEquals("发货管理系统",brandingService.branding(m).systemName());
         var savedBranding=brandingService.setBranding(m,actor,"测试系统",new org.springframework.mock.web.MockMultipartFile("logo","logo.png","image/png",new byte[]{1,2,3}),false);
@@ -2791,7 +2792,6 @@ class Stage0MysqlIntegrationTest {
         assertEquals("/uploads/logo-test.png",savedBranding.logoUrl());
         assertEquals("测试系统",brandingService.brandingByCode("system-test").systemName());
         assertNull(brandingService.setBranding(m,actor,"测试系统",null,true).logoUrl());
-        long m=principal.merchantId(),actor=principal.staffId();
         assertTrue(filter.isCurrentStaff(principal));
         var employees=new com.jiejie.fahuo.system.service.StaffManagementService(jdbc,encoder);
         var roles=new com.jiejie.fahuo.system.service.RoleManagementService(jdbc);
