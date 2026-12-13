@@ -6,6 +6,8 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
+import org.springframework.http.MediaType;
+import org.springframework.web.multipart.MultipartFile;
 @RestController @RequestMapping("/api/v1/system")
 public class AdminSystemController{
  private final AdminSystemService s;
@@ -14,6 +16,12 @@ public class AdminSystemController{
  public ApiResponse<AdminSystemService.Settings> settings(@AuthenticationPrincipal StaffPrincipal p){return ApiResponse.success(s.settings(p.merchantId()));}
  @PutMapping("/settings/shipping") @PreAuthorize("hasAuthority('SYS_CONFIG_UPDATE') and hasRole('SUPER_ADMIN')")
  public ApiResponse<AdminSystemService.Shipping> shipping(@AuthenticationPrincipal StaffPrincipal p,@RequestBody AdminSystemService.ShippingCommand c){return ApiResponse.success(s.setShipping(p.merchantId(),p.staffId(),c));}
+ @GetMapping("/settings/branding")
+ public ApiResponse<AdminSystemService.Branding> branding(@AuthenticationPrincipal StaffPrincipal p){return ApiResponse.success(s.branding(p.merchantId()));}
+ @GetMapping("/branding/public")
+ public ApiResponse<AdminSystemService.Branding> publicBranding(@RequestParam(required=false) String merchantCode){return ApiResponse.success(s.brandingByCode(merchantCode));}
+ @PutMapping(value="/settings/branding",consumes=MediaType.MULTIPART_FORM_DATA_VALUE) @PreAuthorize("hasAuthority('SYS_CONFIG_UPDATE') and hasRole('SUPER_ADMIN')")
+ public ApiResponse<AdminSystemService.Branding> setBranding(@AuthenticationPrincipal StaffPrincipal p,@RequestParam String systemName,@RequestParam(required=false) MultipartFile logo,@RequestParam(defaultValue="false") boolean removeLogo){return ApiResponse.success(s.setBranding(p.merchantId(),p.staffId(),systemName,logo,removeLogo));}
  @GetMapping("/settings/health") @PreAuthorize("hasAuthority('SYS_CONFIG_READ')")
  public ApiResponse<AdminSystemService.Health> health(){return ApiResponse.success(s.health());}
  @GetMapping("/staff/{id}/roles") @PreAuthorize("hasAuthority('SYS_STAFF_READ')")

@@ -2,6 +2,8 @@ package com.jiejie.fahuo.app.service;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import com.jiejie.fahuo.app.storage.ImageStorageService;
+import org.springframework.web.multipart.MultipartFile;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -15,13 +17,24 @@ import java.util.*;
 
 @Service
 public class AdminSystemService {
- private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final OperationLogService logs;private final PasswordEncoder encoder;private final Environment env;private final StringRedisTemplate redis;
- public AdminSystemService(JdbcTemplate jdbc,PlatformTransactionManager manager,OperationLogService logs,PasswordEncoder encoder,Environment env,StringRedisTemplate redis){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;this.encoder=encoder;this.env=env;this.redis=redis;}
+ private final JdbcTemplate jdbc;private final TransactionTemplate tx;private final OperationLogService logs;private final PasswordEncoder encoder;private final Environment env;private final StringRedisTemplate redis;private final ImageStorageService images;
+ public AdminSystemService(JdbcTemplate jdbc,PlatformTransactionManager manager,OperationLogService logs,PasswordEncoder encoder,Environment env,StringRedisTemplate redis,ImageStorageService images){this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;this.encoder=encoder;this.env=env;this.redis=redis;this.images=images;}
  public Shipping shipping(long m){Shipping v=jdbc.query("SELECT flat_shipping_fee,status,updated_at FROM merchant_shipping_config WHERE merchant_id=?",r->r.next()?new Shipping(r.getBigDecimal(1),r.getInt(2)==1,r.getObject(3,LocalDateTime.class)):null,m);return v==null?new Shipping(null,false,null):v;}
  public Shipping setShipping(long m,long actor,ShippingCommand c){
   if(c==null||c.enabled()==null||(c.enabled()&&c.fee()==null)||c.fee()!=null&&(c.fee().signum()<0||c.fee().scale()>2||c.fee().compareTo(new BigDecimal("9999999999.99"))>0))bad("SHIPPING_CONFIG_INVALID","运费必须为非负金额，最多两位小数");
   return tx.execute(s->{jdbc.update("INSERT INTO merchant_shipping_config(merchant_id,flat_shipping_fee,status) VALUES(?,?,?) ON DUPLICATE KEY UPDATE flat_shipping_fee=VALUES(flat_shipping_fee),status=VALUES(status)",m,c.fee(),c.enabled()?1:0);
     logs.record(m,actor,"SYSTEM","SHIPPING_CONFIG","MERCHANT",m,"更新统一运费配置",null,null);return shipping(m);});
+ }
+ public Branding branding(long m){Branding v=jdbc.query("SELECT system_name,logo_url,updated_at FROM merchant_branding_config WHERE merchant_id=?",r->r.next()?new Branding(r.getString(1),r.getString(2),r.getObject(3,LocalDateTime.class)):null,m);return v==null?new Branding("发货管理系统",null,null):v;}
+ public Branding brandingByCode(String code){if(code==null||code.isBlank())return new Branding("发货管理系统",null,null);List<Long> ids=jdbc.queryForList("SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1",Long.class,code.trim());return ids.isEmpty()?new Branding("发货管理系统",null,null):branding(ids.get(0));}
+ public Branding setBranding(long m,long actor,String name,MultipartFile logo,boolean removeLogo){
+  String clean=name==null?"":name.trim();
+  if(clean.isEmpty()||clean.length()>64)bad("BRANDING_NAME_INVALID","系统名称须为1至64字符");
+  String logoUrl=removeLogo?null:branding(m).logoUrl();
+  if(logo!=null&&!logo.isEmpty())logoUrl=images.store(m,"logo",logo).url();
+  String finalLogo=logoUrl;
+  return tx.execute(s->{jdbc.update("INSERT INTO merchant_branding_config(merchant_id,system_name,logo_url,updated_by) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE system_name=VALUES(system_name),logo_url=VALUES(logo_url),updated_by=VALUES(updated_by)",m,clean,finalLogo,actor);
+    logs.record(m,actor,"SYSTEM","BRANDING_CONFIG","MERCHANT",m,"更新系统名称与图标",null,null);return branding(m);});
  }
  public Settings settings(long m){return new Settings(shipping(m),enabled("fahuo.payment.wechat.enabled"),enabled("fahuo.payment.wechat.new-payments-enabled"),enabled("fahuo.payment.wechat.refund-enabled"),enabled("fahuo.payment.wechat.bill-enabled"),enabled("fahuo.logistics.wechat-enabled"),present("fahuo.consumer.wechat.app-id")&&present("fahuo.consumer.wechat.app-secret"));}
  private boolean enabled(String k){return env.getProperty(k,Boolean.class,false);}
@@ -86,6 +99,7 @@ public class AdminSystemService {
  private void bad(String c,String msg){throw BusinessException.badRequest(c,msg);}
  public record Shipping(BigDecimal fee,boolean enabled,LocalDateTime updatedAt){}
  public record ShippingCommand(BigDecimal fee,Boolean enabled){}
+ public record Branding(String systemName,String logoUrl,LocalDateTime updatedAt){}
  public record Settings(Shipping shipping,boolean paymentEnabled,boolean newPaymentsEnabled,boolean refundsEnabled,boolean billsEnabled,boolean logisticsEnabled,boolean miniappConfigured){}
  public record Health(boolean application,boolean mysql,boolean redis){}
  public record PasswordCommand(String oldPassword,String newPassword){}

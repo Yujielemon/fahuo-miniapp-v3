@@ -21,7 +21,7 @@ import java.util.UUID;
 @ConditionalOnProperty(prefix = "fahuo.storage", name = "provider", havingValue = "local", matchIfMissing = true)
 public class LocalImageStorageService implements ImageStorageService {
     private static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
-    private static final Set<String> ALLOWED_USAGES = Set.of("cover", "detail", "sku", "avatar");
+    private static final Set<String> ALLOWED_USAGES = Set.of("cover", "detail", "sku", "avatar", "logo");
 
     private final Path root;
     private final String publicBaseUrl;

@@ -113,7 +113,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(48, jdbc.queryForObject(
+        assertEquals(49, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables
@@ -2784,6 +2784,13 @@ class Stage0MysqlIntegrationTest {
         var principal=jwt.parseAccessToken(root.accessToken());
         assertEquals("system-test",root.user().merchantCode());
         assertEquals("system-test",auth.profile(principal).merchantCode());
+        var brandingService=new com.jiejie.fahuo.app.service.AdminSystemService(jdbc,tm,new com.jiejie.fahuo.system.service.OperationLogService(jdbc),encoder,new org.springframework.mock.env.MockEnvironment(),org.mockito.Mockito.mock(org.springframework.data.redis.core.StringRedisTemplate.class),(mid,usage,file)->new com.jiejie.fahuo.app.storage.ImageStorageService.StoredImage("/uploads/logo-test.png","image/png",3));
+        assertEquals("发货管理系统",brandingService.branding(m).systemName());
+        var savedBranding=brandingService.setBranding(m,actor,"测试系统",new org.springframework.mock.web.MockMultipartFile("logo","logo.png","image/png",new byte[]{1,2,3}),false);
+        assertEquals("测试系统",savedBranding.systemName());
+        assertEquals("/uploads/logo-test.png",savedBranding.logoUrl());
+        assertEquals("测试系统",brandingService.brandingByCode("system-test").systemName());
+        assertNull(brandingService.setBranding(m,actor,"测试系统",null,true).logoUrl());
         long m=principal.merchantId(),actor=principal.staffId();
         assertTrue(filter.isCurrentStaff(principal));
         var employees=new com.jiejie.fahuo.system.service.StaffManagementService(jdbc,encoder);
@@ -2801,7 +2808,7 @@ class Stage0MysqlIntegrationTest {
         assertFalse(filter.isCurrentStaff(jwt.parseAccessToken(login2.accessToken())));
         assertThrows(BusinessException.class,()->tx.execute(s->auth.refresh(login2.refreshToken(),null,null)));
         assertThrows(BusinessException.class,()->tx.executeWithoutResult(s->employees.changeStatus(m,actor,staff,0)));
-        var service=new com.jiejie.fahuo.app.service.AdminSystemService(jdbc,tm,new com.jiejie.fahuo.system.service.OperationLogService(jdbc),encoder,new org.springframework.mock.env.MockEnvironment(),null);
+        var service=new com.jiejie.fahuo.app.service.AdminSystemService(jdbc,tm,new com.jiejie.fahuo.system.service.OperationLogService(jdbc),encoder,new org.springframework.mock.env.MockEnvironment(),null,null);
         assertFalse(service.shipping(m).enabled());
         service.setShipping(m,actor,new com.jiejie.fahuo.app.service.AdminSystemService.ShippingCommand(new BigDecimal("8.50"),true));
         assertEquals(new BigDecimal("8.50"),service.shipping(m).fee());

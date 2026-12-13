@@ -6,6 +6,8 @@ import {http} from '../../api/http'
 import type {ApiResponse} from '../../api/types'
 import {getErrorMessage} from '../../api/error'
 import {useAuthStore} from '../../stores/auth'
+import {useBrandingStore} from '../../stores/branding'
+const branding=useBrandingStore()
 const auth=useAuthStore(),router=useRouter(),base='/v1/system'
 const superAdmin=computed(()=>auth.user?.roles.includes('SUPER_ADMIN')??false)
 const can=(p:string)=>auth.hasPermission(p)
@@ -24,6 +26,7 @@ interface Audit{id:number;operatorId:number;module:string;action:string;targetTy
 interface Page<T>{items:T[];total:number}
 const tab=ref('account'),loading=ref(false),busy=ref(false),page=ref(1),total=ref(0)
 const merchant=ref<Merchant|null>(null),settings=ref<Settings|null>(null),health=ref<Health|null>(null),staff=ref<Staff[]>([]),roles=ref<Role[]>([]),permissions=ref<Permission[]>([]),notices=ref<Notice[]>([]),loginLogs=ref<Login[]>([]),sessions=ref<Session[]>([]),audit=ref<Audit[]>([])
+const systemName=ref(''),logoFile=ref<File|null>(null),removeLogo=ref(false)
 const merchantName=ref(''),fee=ref(''),shippingEnabled=ref(false),staffFilter=ref<number>(),moduleFilter=ref(''),loginResult=ref<string>('')
 const password=reactive({oldPassword:'',newPassword:''})
 const staffDialog=ref(false),roleDialog=ref(false),assignmentDialog=ref(false),permissionDialog=ref(false)
@@ -40,7 +43,7 @@ async function load(){
  try{const p={page:page.value,pageSize:20}
   if(tab.value==='settings'){
    if(can('SYS_MERCHANT_READ')){const r=await get<Merchant>('/merchant');if(n===seq){merchant.value=r;merchantName.value=r.merchantName}}
-   if(can('SYS_CONFIG_READ')){const r=await get<Settings>('/settings');if(n===seq){settings.value=r;fee.value=r.shipping.fee===null?'':String(r.shipping.fee);shippingEnabled.value=r.shipping.enabled}const h=await get<Health>('/settings/health');if(n===seq)health.value=h}
+   if(can('SYS_CONFIG_READ')){await branding.loadAuthed();systemName.value=branding.systemName;const r=await get<Settings>('/settings');if(n===seq){settings.value=r;fee.value=r.shipping.fee===null?'':String(r.shipping.fee);shippingEnabled.value=r.shipping.enabled}const h=await get<Health>('/settings/health');if(n===seq)health.value=h}
   }else if(tab.value==='staff'){const r=await get<Staff[]>('/staff');if(n===seq)staff.value=r;if(can('SYS_ROLE_READ')){const a=await get<Role[]>('/roles');if(n===seq)roles.value=a}}
   else if(tab.value==='roles'){const r=await get<Role[]>('/roles');if(n===seq)roles.value=r;if(can('SYS_PERMISSION_READ')){const a=await get<Permission[]>('/permissions');if(n===seq)permissions.value=a}}
   else if(tab.value==='notices'){const r=await get<Notice[]>('/notifications');if(n===seq)notices.value=r}
@@ -53,6 +56,8 @@ function search(){page.value=1;total.value=0;void load()}
 async function run(fn:()=>Promise<void>,reload=true){if(busy.value)return;busy.value=true;try{await fn();if(reload)await load()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
 async function signOut(){await auth.logout();await router.replace('/login')}
 function changePassword(){void run(async()=>{try{await mutate('/security/password','post',password);ElMessage.success('密码已修改，请重新登录');await signOut()}finally{password.oldPassword='';password.newPassword=''}},false)}
+function pickLogo(e:Event){const f=(e.target as HTMLInputElement).files?.[0];logoFile.value=f||null;if(f)removeLogo.value=false}
+function saveBranding(){void run(async()=>{await branding.save(systemName.value,logoFile.value,removeLogo.value);systemName.value=branding.systemName;logoFile.value=null;removeLogo.value=false;ElMessage.success('系统名称与图标已更新')})}
 function saveMerchant(){void run(async()=>{await mutate('/merchant','put',{merchantName:merchantName.value});ElMessage.success('商家名称已更新')})}
 function saveShipping(){void run(async()=>{if(fee.value!==''&&!/^\d+(\.\d{1,2})?$/.test(fee.value))throw new Error('请输入非负运费，最多两位小数');await ElMessageBox.confirm('新订单将使用此统一运费；关闭会阻止新订单结算。','确认运费设置');await mutate('/settings/shipping','put',{fee:fee.value===''?null:fee.value,enabled:shippingEnabled.value});ElMessage.success('运费已保存')})}
 function beginStaff(row?:Staff){Object.assign(staffForm,{id:row?.id||0,username:row?.username||'',displayName:row?.displayName||'',phone:row?.phone||'',password:'',roleIds:[]});staffDialog.value=true}
@@ -87,6 +92,7 @@ onMounted(load)
    <template v-if="tab==='account'"><el-descriptions :column="1" border><el-descriptions-item label="当前账号">{{auth.user?.username}}</el-descriptions-item><el-descriptions-item label="显示名称">{{auth.user?.displayName}}</el-descriptions-item><el-descriptions-item label="角色">{{auth.user?.roles.join('、')}}</el-descriptions-item></el-descriptions><h3>修改本人密码</h3><el-form label-width="105px" style="max-width:520px"><el-form-item label="当前密码"><el-input v-model="password.oldPassword" type="password" autocomplete="current-password" show-password/></el-form-item><el-form-item label="新密码"><el-input v-model="password.newPassword" type="password" autocomplete="new-password" show-password maxlength="64"/></el-form-item><el-button type="primary" :loading="busy" @click="changePassword">修改并重新登录</el-button></el-form></template>
    <template v-if="tab==='settings'">
     <template v-if="merchant"><h3>商家资料</h3><el-form label-width="105px"><el-form-item label="商家编码">{{merchant.merchantCode}}</el-form-item><el-form-item label="商家名称"><el-input v-model="merchantName" maxlength="128" :disabled="!can('SYS_MERCHANT_UPDATE')"/></el-form-item><el-button v-if="can('SYS_MERCHANT_UPDATE')" :loading="busy" @click="saveMerchant">保存名称</el-button></el-form></template>
+    <h3>系统名称与图标</h3><el-form label-width="105px"><el-form-item label="系统名称"><el-input v-model="systemName" maxlength="64" :disabled="!write('SYS_CONFIG_UPDATE')"/></el-form-item><el-form-item label="系统图标"><img v-if="branding.logoUrl&&!removeLogo" :src="branding.logoUrl" alt="" style="width:40px;height:40px;object-fit:contain;margin-right:12px"/><input type="file" accept="image/png,image/jpeg,image/webp" :disabled="!write('SYS_CONFIG_UPDATE')" @change="pickLogo"/><el-checkbox v-if="branding.logoUrl" v-model="removeLogo" :disabled="!write('SYS_CONFIG_UPDATE')">移除图标</el-checkbox></el-form-item><el-button v-if="write('SYS_CONFIG_UPDATE')" :loading="busy" @click="saveBranding">保存名称与图标</el-button></el-form>
     <template v-if="settings"><h3>统一运费规则</h3><el-alert title="关闭运费配置会阻止新订单结算；已生成订单的运费快照不变。当前仅支持统一运费，不支持按地区或重量计费。" type="info" :closable="false"/><el-form label-width="105px"><el-form-item label="启用配置"><el-switch v-model="shippingEnabled" :disabled="!write('SYS_CONFIG_UPDATE')"/></el-form-item><el-form-item label="统一运费（元）"><el-input v-model="fee" :disabled="!write('SYS_CONFIG_UPDATE')" maxlength="13"/></el-form-item><el-button v-if="write('SYS_CONFIG_UPDATE')" :loading="busy" @click="saveShipping">保存运费</el-button></el-form><h3>服务端配置状态（只读）</h3><el-descriptions :column="2" border><el-descriptions-item label="小程序参数">{{settings.miniappConfigured?'已填写':'未填写'}}</el-descriptions-item><el-descriptions-item label="微信支付">{{settings.paymentEnabled?'开启':'关闭'}}</el-descriptions-item><el-descriptions-item label="新支付">{{settings.newPaymentsEnabled?'开启':'关闭'}}</el-descriptions-item><el-descriptions-item label="微信退款">{{settings.refundsEnabled?'开启':'关闭'}}</el-descriptions-item><el-descriptions-item label="账单">{{settings.billsEnabled?'开启':'关闭'}}</el-descriptions-item><el-descriptions-item label="物流查询">{{settings.logisticsEnabled?'开启':'关闭'}}</el-descriptions-item></el-descriptions><p>配置开关不等于真实接口联通；密钥和打印设备仍在部署环境中管理。</p></template>
     <el-descriptions v-if="health" title="即时健康检查" :column="3" border><el-descriptions-item label="应用">{{health.application?'正常':'异常'}}</el-descriptions-item><el-descriptions-item label="MySQL">{{health.mysql?'正常':'异常'}}</el-descriptions-item><el-descriptions-item label="Redis">{{health.redis?'正常':'异常'}}</el-descriptions-item></el-descriptions><el-button @click="load">刷新检查</el-button>
    </template>

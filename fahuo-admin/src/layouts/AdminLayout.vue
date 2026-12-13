@@ -8,12 +8,14 @@ import { ArrowDown, Bell, Expand, Fold, Search, SwitchButton } from '@element-pl
 import { http } from '../api/http'
 import type { ApiResponse } from '../api/types'
 import { useAuthStore } from '../stores/auth'
+import { useBrandingStore } from '../stores/branding'
 import { menuGroups, type MenuGroupConfig, type MenuItemConfig } from './menu'
 import { useMenuBadges } from './useMenuBadges'
 
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const branding = useBrandingStore()
 const { badges } = useMenuBadges()
 
 // ---------- 折叠状态：localStorage 记忆 + 窄屏自动折叠 ----------
@@ -189,6 +191,7 @@ async function refreshTodoTotal(): Promise<void> {
 }
 
 onMounted(() => {
+  void branding.loadAuthed()
   void refreshTodoTotal()
   todoTimer = window.setInterval(() => {
     if (document.visibilityState === 'visible') void refreshTodoTotal()
@@ -225,8 +228,8 @@ async function handleLogout(): Promise<void> {
   <el-container class="admin-shell">
     <el-aside :width="collapsed ? '72px' : '232px'" class="admin-aside">
       <div class="admin-brand">
-        <div class="admin-brand-icon">发</div>
-        <span v-if="!collapsed">发货管理系统</span>
+        <div class="admin-brand-icon"><img v-if="branding.logoUrl" :src="branding.logoUrl" alt="" class="admin-brand-logo" /><span v-else>{{ branding.systemName.slice(0, 1) }}</span></div>
+        <span v-if="!collapsed">{{ branding.systemName }}</span>
       </div>
 
       <el-menu
@@ -394,6 +397,13 @@ async function handleLogout(): Promise<void> {
   font-size: 17px;
   font-weight: 700;
   white-space: nowrap;
+}
+
+.admin-brand-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 9px;
 }
 
 .admin-brand-icon {
