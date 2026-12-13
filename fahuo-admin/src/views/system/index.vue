@@ -112,3 +112,5 @@ onMounted(load)
   <el-dialog v-model="permissionDialog" title="角色权限字典" width="min(850px,96vw)"><el-checkbox-group v-model="assignPermission.ids" :disabled="!write('SYS_ROLE_ASSIGN_PERMISSION')||roles.find(r=>r.id===assignPermission.id)?.roleCode==='SUPER_ADMIN'"><div v-for="p in permissions" :key="p.id"><el-checkbox :value="p.id">{{p.permissionName}}（{{p.permissionCode}}）</el-checkbox></div></el-checkbox-group><template #footer><el-button v-if="write('SYS_ROLE_ASSIGN_PERMISSION')&&roles.find(r=>r.id===assignPermission.id)?.roleCode!=='SUPER_ADMIN'" :loading="busy" type="primary" @click="savePermission">保存权限</el-button></template></el-dialog>
  </el-card>
 </template>
+
+<!-- ci retrigger -->
