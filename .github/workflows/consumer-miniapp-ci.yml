@@ -20,6 +20,7 @@ on:
       - fix/v45-4-concurrency
       - fix/v45-5-cost
       - fix/v45-6-fullchain
+      - fix/v52-payment-legacy
   pull_request:
     branches:
       - main

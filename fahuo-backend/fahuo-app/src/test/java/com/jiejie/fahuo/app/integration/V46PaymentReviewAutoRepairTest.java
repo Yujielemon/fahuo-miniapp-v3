@@ -15,12 +15,14 @@ import com.wechat.pay.java.service.payments.model.Transaction;
 import com.wechat.pay.java.service.payments.model.TransactionAmount;
 import com.wechat.pay.java.service.payments.model.TransactionPayer;
 import org.flywaydb.core.Flyway;
-import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.testcontainers.containers.MySQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
@@ -32,19 +34,24 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * V46: PAYMENT_REVIEW auto-verify + reservation repair.
  *
- * Runs against a scratch MySQL given by -Dv46.test.jdbc.url (user/password
- * default "test"/"test", overridable with -Dv46.test.jdbc.user/password).
- * Skipped when the property is absent, so CI without that database is
- * unaffected. Never point it at the live fahuo_v3_test database.
+ * V52 H03: runs on Testcontainers MySQL like the V45-3/V45-4 gated classes
+ * (Docker is mandatory, no disabledWithoutDocker), so the CI gate can assert
+ * tests=6/skipped=0 instead of the old -Dv46.test.jdbc.url property silently
+ * skipping every test in CI.
  */
+@Testcontainers
 class V46PaymentReviewAutoRepairTest {
 
+    @Container
+    static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
+            .withDatabaseName("fahuo_v46_it")
+            .withUsername("test")
+            .withPassword("test")
+            .withEnv("MYSQL_ROOT_HOST", "%");
+
     private JdbcTemplate freshDatabase() {
-        String url = System.getProperty("v46.test.jdbc.url");
-        Assumptions.assumeTrue(url != null && !url.isBlank(), "V46 scratch MySQL not configured");
-        JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(url,
-                System.getProperty("v46.test.jdbc.user", "test"),
-                System.getProperty("v46.test.jdbc.password", "test")));
+        JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(
+                MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
                 .cleanDisabled(false).load().clean();
         Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")

@@ -58,10 +58,13 @@ public class WechatPaymentPreflight {
             if(path.isBlank())return false;
             Path p=Path.of(path);
             if(!p.isAbsolute()||!Files.isRegularFile(p)||Files.size(p)>65536)return false;
-            // Refuse overly broad private-key permissions on POSIX systems.
+            // Refuse overly broad private-key permissions on POSIX systems:
+            // any group or other access (read included) fails the check, as
+            // hardened on fix/v43-payment-center-hardening (c367fb0) and
+            // synced to the development line in V52 H01.
             if(privateKey && Files.getFileStore(p).supportsFileAttributeView("posix")){
                 var permissions=Files.getPosixFilePermissions(p);
-                if(permissions.stream().anyMatch(x->x.name().startsWith("OTHERS_")||x.name().equals("GROUP_WRITE")||x.name().equals("GROUP_EXECUTE")))return false;
+                if(permissions.stream().anyMatch(x->x.name().startsWith("OTHERS_")||x.name().startsWith("GROUP_")))return false;
             }
             String label=privateKey?"PRIVATE KEY":"PUBLIC KEY";
             String pem=Files.readString(p,StandardCharsets.US_ASCII).trim();
