@@ -7,7 +7,7 @@
   display: flex;
   box-sizing: border-box;
   background: #FFFFFF;
-  border-top: 1rpx solid #DCE5DF;
+  border-top: 1rpx solid #E2E8F0;
   padding: 12rpx 0 calc(14rpx + env(safe-area-inset-bottom));
 }
 
@@ -18,7 +18,7 @@
   align-items: center;
   justify-content: center;
   min-height: 88rpx;
-  color: #45544E;
+  color: #475569;
   font-size: 24rpx;
 }
 
@@ -37,7 +37,7 @@
 }
 
 .active {
-  color: #17634E;
+  color: #2563EB;
   font-weight: 700;
 }
 
@@ -48,7 +48,7 @@
   min-width: 22rpx;
   border-radius: 24rpx;
   padding: 2rpx 8rpx;
-  background: #B83E2D;
+  background: #DC2626;
   color: #FFFFFF;
   font-size: 20rpx;
   text-align: center;

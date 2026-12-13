@@ -5,8 +5,8 @@ from pathlib import Path
 
 root = Path("miniprogram")
 config = json.loads((root / "app.json").read_text(encoding="utf-8"))
-palette = {"#17634E", "#124638", "#EAF4EF", "#202B28", "#45544E", "#5F6E67", "#DCE5DF", "#F5F7F5", "#FFFFFF", "#EFF3F0", "#B83E2D", "#20734E", "#92510D", "#A63830", "#FFF1EE", "#E0F0E9", "#087C48", "#F0F7F3", "#B9D8C8", "#4C6258", "#174F3D"}
-assert config["window"]["backgroundColor"].upper() == "#F5F7F5"
+palette = {"#0F172A", "#16A34A", "#1D4ED8", "#1E40AF", "#2563EB", "#475569", "#94A3B8", "#BFDBFE", "#D97706", "#DBEAFE", "#DC2626", "#E2E8F0", "#EFF6FF", "#F1F5F9", "#FEF2F2", "#FFFFFF", "#DCFCE7", "#FFFBEB"}
+assert config["window"]["backgroundColor"].upper() == "#F1F5F9"
 assert '@import "styles/foundation.wxss";' in (root / "app.wxss").read_text(encoding="utf-8")
 assert (root / "styles/foundation.wxss").is_file()
 for page in config["pages"]:
@@ -25,11 +25,11 @@ def luminance(hex_color):
     return sum(c * w for c, w in zip(linear, (0.2126, 0.7152, 0.0722)))
 
 for foreground, background in [
-    ("#202B28", "#FFFFFF"), ("#5F6E67", "#FFFFFF"),
-    ("#5F6E67", "#F5F7F5"), ("#5F6E67", "#EAF4EF"),
-    ("#FFFFFF", "#17634E"), ("#FFFFFF", "#087C48"),
-    ("#174F3D", "#F0F7F3"), ("#4C6258", "#F0F7F3"),
-    ("#B83E2D", "#FFFFFF"), ("#A63830", "#FFF1EE"),
+    ("#0F172A", "#FFFFFF"), ("#475569", "#FFFFFF"),
+    ("#475569", "#F1F5F9"), ("#475569", "#EFF6FF"),
+    ("#FFFFFF", "#2563EB"),
+    ("#1E40AF", "#EFF6FF"),
+    ("#DC2626", "#FFFFFF"),
 ]:
     high, low = sorted((luminance(foreground), luminance(background)), reverse=True)
     assert (high + 0.05) / (low + 0.05) >= 4.5, (foreground, background)

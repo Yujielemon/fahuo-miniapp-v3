@@ -48,8 +48,8 @@ Page({
  toggleAll(){if(this.data.cart?.itemCount)return this.run(()=>api.updateCartSelection(!this.data.allSelected))},
  confirmRemove(e){const x=this.find(e.currentTarget.dataset.id);if(x)this.confirmDelete([x.itemId],'删除此商品？')},
  removeSelected(){const ids=(this.data.cart?.items||[]).filter(x=>x.selected).map(x=>x.itemId);if(ids.length)this.confirmDelete(ids,'删除已选 '+ids.length+' 种商品？')},
- confirmDelete(ids,msg){if(this.data.mutating||this.data.loading)return;wx.showModal({title:'删除购物车商品',content:msg,confirmText:'删除',confirmColor:'#A63830',success:r=>{if(r.confirm)this.run(()=>api.removeCartItems(ids))}})},
- clear(){if(this.data.cart?.itemCount)wx.showModal({title:'清空购物车',content:'确定删除当前购物车中的全部商品？',confirmText:'清空',confirmColor:'#A63830',success:r=>{if(r.confirm)this.run(()=>api.clearCart())}})},
+ confirmDelete(ids,msg){if(this.data.mutating||this.data.loading)return;wx.showModal({title:'删除购物车商品',content:msg,confirmText:'删除',confirmColor:'#DC2626',success:r=>{if(r.confirm)this.run(()=>api.removeCartItems(ids))}})},
+ clear(){if(this.data.cart?.itemCount)wx.showModal({title:'清空购物车',content:'确定删除当前购物车中的全部商品？',confirmText:'清空',confirmColor:'#DC2626',success:r=>{if(r.confirm)this.run(()=>api.clearCart())}})},
  imageError(e){const id=e.currentTarget.dataset.id;const cart=this.data.cart;if(cart)this.setData({cart:{...cart,items:cart.items.map(x=>String(x.itemId)===String(id)?{...x,imageFailed:true}:x)}})},
  openProduct(e){const x=this.find(e.currentTarget.dataset.id);if(x&&!this.data.mutating)wx.navigateTo({url:productUrl(x.productId,x.skuId)+(x.livestreamActivityId?'&livestreamActivityId='+encodeURIComponent(x.livestreamActivityId):'')})},
  async beginEdit(e){

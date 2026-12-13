@@ -5,17 +5,48 @@
     "Microsoft YaHei",
     sans-serif;
 
-  color: #303b4c;
-  background: #f4f6fa;
+  color: var(--text-primary);
+  background: var(--bg-page);
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  --admin-primary: #3166a9;
-  --admin-sidebar: #172b4d;
-  --admin-background: #f4f6fa;
+  /* V57 design tokens: tech blue + cool gray (shared with miniprogram). */
+  --color-primary: #2563eb;
+  --color-primary-hover: #1d4ed8;
+  --color-primary-deep: #1e40af;
+  --color-primary-light: #eff6ff;
+  --color-primary-subtle: #dbeafe;
+  --color-primary-border: #bfdbfe;
+  --bg-page: #f1f5f9;
+  --bg-surface: #ffffff;
+  --bg-muted: #e2e8f0;
+  --border-default: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-regular: #475569;
+  --text-muted: #94a3b8;
+  --color-success: #16a34a;
+  --color-success-bg: #dcfce7;
+  --color-warning: #d97706;
+  --color-warning-bg: #fffbeb;
+  --color-danger: #dc2626;
+  --color-danger-bg: #fef2f2;
+  --admin-primary: var(--color-primary);
+  --admin-sidebar: #0f172a;
+  --admin-sidebar-sub: #1e293b;
+  --admin-background: var(--bg-page);
+  --el-color-primary: #2563eb;
+  --el-color-primary-dark-2: #1d4ed8;
+  --el-color-success: #16a34a;
+  --el-color-warning: #d97706;
+  --el-color-danger: #dc2626;
+  --el-border-color: #e2e8f0;
+  --el-border-color-light: #e2e8f0;
+  --el-text-color-primary: #0f172a;
+  --el-text-color-regular: #475569;
+  --el-text-color-secondary: #94a3b8;
 }
 
 * {
@@ -45,5 +76,6 @@ a {
 }
 
 .el-card {
-  border-radius: 10px;
+  border: 1px solid var(--border-default);
+  border-radius: 12px;
 }

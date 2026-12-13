@@ -45,16 +45,16 @@ interface TodoCard {
   hint: string
   path: string
   permission: string
-  urgent?: boolean
+  tone: 'info' | 'warning' | 'danger'
 }
 
 const cardDefs: TodoCard[] = [
-  { key: 'waitingShipment', label: '待发货订单', hint: '已付款未发货（含已打包）', path: '/shipping', permission: 'SHIPPING_READ' },
-  { key: 'aftersalePending', label: '待审核售后', hint: '消费者已申请、待商家审核', path: '/aftersale-cases', permission: 'AFTERSALE_CASE_READ' },
-  { key: 'refundManual', label: '退款异常 / 转人工', hint: '退款异常或重试耗尽需人工处理', path: '/aftersale-cases', permission: 'AFTERSALE_CASE_READ', urgent: true },
-  { key: 'paymentReview', label: '付款异常订单', hint: 'PAYMENT_REVIEW 待核实处理', path: '/payment-exceptions', permission: 'PAYMENT_EXCEPTION_READ', urgent: true },
-  { key: 'lowStock', label: '库存预警', hint: '可用库存低于预警值的仓库 SKU', path: '/warehouse', permission: 'WAREHOUSE_READ' },
-  { key: 'labelUnknown', label: '面单结果未知', hint: '电子面单申请结果 UNKNOWN 待核对', path: '/logistics', permission: 'LOGISTICS_READ', urgent: true },
+  { key: 'waitingShipment', label: '待发货订单', hint: '已付款未发货（含已打包）', path: '/shipping', permission: 'SHIPPING_READ', tone: 'info' },
+  { key: 'aftersalePending', label: '待审核售后', hint: '消费者已申请、待商家审核', path: '/aftersale-cases', permission: 'AFTERSALE_CASE_READ', tone: 'info' },
+  { key: 'refundManual', label: '退款异常 / 转人工', hint: '退款异常或重试耗尽需人工处理', path: '/aftersale-cases', permission: 'AFTERSALE_CASE_READ', tone: 'danger' },
+  { key: 'paymentReview', label: '付款异常订单', hint: 'PAYMENT_REVIEW 待核实处理', path: '/payment-exceptions', permission: 'PAYMENT_EXCEPTION_READ', tone: 'danger' },
+  { key: 'lowStock', label: '库存预警', hint: '可用库存低于预警值的仓库 SKU', path: '/warehouse', permission: 'WAREHOUSE_READ', tone: 'warning' },
+  { key: 'labelUnknown', label: '面单结果未知', hint: '电子面单申请结果 UNKNOWN 待核对', path: '/logistics', permission: 'LOGISTICS_READ', tone: 'warning' },
 ]
 
 const cards = computed(() =>
@@ -92,8 +92,8 @@ onMounted(load)
           <span>待办概览 · 北京时间 {{ day(new Date()) }}<template v-if="todos"> · 共 {{ total }} 项待处理</template></span>
         </div>
         <div class="actions">
-          <el-button :loading="loading" @click="load">刷新</el-button>
-          <el-tag type="success">已登录</el-tag>
+          <el-button class="refresh-button" :loading="loading" @click="load">刷新</el-button>
+          <el-tag class="login-tag" effect="light">已登录</el-tag>
         </div>
       </div>
     </el-card>
@@ -106,11 +106,11 @@ onMounted(load)
         <el-card
           shadow="never"
           class="todo-card"
-          :class="{ urgent: c.urgent && (c.value ?? 0) > 0 }"
+          :class="{ active: (c.value ?? 0) > 0 }"
           @click="router.push(c.path)"
         >
           <div class="hint">{{ c.label }}</div>
-          <strong class="value">{{ c.value === null ? '—' : c.value }}</strong>
+          <strong class="value" :class="(c.value ?? 0) > 0 ? `tone-${c.tone}` : 'tone-zero'">{{ c.value === null ? '—' : c.value }}</strong>
           <div class="hint">{{ c.hint }}</div>
         </el-card>
       </el-col>
@@ -127,10 +127,15 @@ onMounted(load)
 .welcome h2 { margin: 0 0 8px; font-size: 22px; }
 .actions { display: flex; align-items: center; gap: 12px; }
 .metric { margin-bottom: 12px; }
-.todo-card { cursor: pointer; transition: border-color 0.15s; }
-.todo-card:hover { border-color: #409eff; }
-.todo-card.urgent { border-color: #f56c6c; }
-.todo-card.urgent .value { color: #f56c6c; }
+.todo-card { cursor: pointer; border: 1px solid var(--border-default); border-radius: 12px; transition: border-color 0.15s, box-shadow 0.15s; }
+.todo-card:hover { border-color: #93c5fd; box-shadow: 0 4px 16px rgba(37, 99, 235, 0.08); }
 .value { display: block; font-size: 28px; margin: 10px 0; }
-.hint { color: #707b8c; font-size: 12px; line-height: 1.6; }
+.value.tone-zero { color: #64748b; }
+.value.tone-info { color: var(--color-primary); }
+.value.tone-warning { color: var(--color-warning); }
+.value.tone-danger { color: var(--color-danger); }
+.hint { color: var(--text-muted); font-size: 12px; line-height: 1.6; }
+.refresh-button { background: var(--bg-surface); border: 1px solid #cbd5e1; color: #334155; }
+.refresh-button:hover { background: #f8fafc; border-color: #cbd5e1; color: #334155; }
+.login-tag { background: var(--color-success-bg); border: none; color: #15803d; }
 </style>

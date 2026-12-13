@@ -1,31 +1,31 @@
 .page { min-height: 100vh; padding: 22rpx 24rpx 50rpx; }
 .state-card, .address-card, .form-card { margin-bottom: 18rpx; padding: 26rpx; border-radius: 20rpx; background: #FFFFFF; }
-.state-card { color: #5F6E67; text-align: center; }
+.state-card { color: #94A3B8; text-align: center; }
 .empty { margin-top: 70rpx; padding: 54rpx 24rpx; }
-.empty-title, .form-title { color: #202B28; font-size: 29rpx; font-weight: 700; }
-.empty-desc { margin-top: 12rpx; color: #5F6E67; font-size: 24rpx; }
+.empty-title, .form-title { color: #0F172A; font-size: 29rpx; font-weight: 700; }
+.empty-desc { margin-top: 12rpx; color: #94A3B8; font-size: 24rpx; }
 .address-top { display: flex; align-items: center; gap: 18rpx; }
-.recipient { color: #202B28; font-size: 27rpx; font-weight: 700; }
-.phone { color: #45544E; font-size: 24rpx; }
-.default-tag { margin-left: auto; padding: 5rpx 12rpx; border-radius: 8rpx; color: #17634E; background: #EAF4EF; font-size: 24rpx; }
-.address-detail { margin-top: 16rpx; color: #45544E; font-size: 24rpx; line-height: 1.7; }
-.address-actions { display: flex; justify-content: flex-end; gap: 28rpx; margin-top: 22rpx; padding-top: 18rpx; border-top: 1rpx solid #DCE5DF; }
-.action { color: #45544E; font-size: 24rpx; }
-.action.danger { color: #A63830; }
+.recipient { color: #0F172A; font-size: 27rpx; font-weight: 700; }
+.phone { color: #475569; font-size: 24rpx; }
+.default-tag { margin-left: auto; padding: 5rpx 12rpx; border-radius: 8rpx; color: #2563EB; background: #EFF6FF; font-size: 24rpx; }
+.address-detail { margin-top: 16rpx; color: #475569; font-size: 24rpx; line-height: 1.7; }
+.address-actions { display: flex; justify-content: flex-end; gap: 28rpx; margin-top: 22rpx; padding-top: 18rpx; border-top: 1rpx solid #E2E8F0; }
+.action { color: #475569; font-size: 24rpx; }
+.action.danger { color: #DC2626; }
 .add-button-wrap { padding: 12rpx 0 40rpx; }
-.add-button, .save-button { color: #FFFFFF; background: #17634E; font-size: 26rpx; }
+.add-button, .save-button { color: #FFFFFF; background: #2563EB; font-size: 26rpx; }
 .form-card { margin-top: 26rpx; }
 .form-title { margin-bottom: 22rpx; }
-.form-input, .form-textarea { box-sizing: border-box; width: 100%; margin-bottom: 16rpx; padding: 18rpx 16rpx; border: 1rpx solid #DCE5DF; border-radius: 10rpx; color: #202B28; background: #FFFFFF; font-size: 24rpx; }
+.form-input, .form-textarea { box-sizing: border-box; width: 100%; margin-bottom: 16rpx; padding: 18rpx 16rpx; border: 1rpx solid #E2E8F0; border-radius: 10rpx; color: #0F172A; background: #FFFFFF; font-size: 24rpx; }
 .form-input { height: 78rpx; }
 .form-textarea { min-height: 130rpx; }
 .region-row { display: flex; gap: 10rpx; }
 .region-input { flex: 1; min-width: 0; }
-.default-row { display: flex; align-items: center; justify-content: space-between; padding: 14rpx 0 24rpx; color: #45544E; font-size: 24rpx; }
+.default-row { display: flex; align-items: center; justify-content: space-between; padding: 14rpx 0 24rpx; color: #475569; font-size: 24rpx; }
 .form-actions { display: flex; gap: 16rpx; }
 .form-actions button { flex: 1; margin: 0; font-size: 25rpx; }
-.cancel-button { color: #45544E; background: #EFF3F0; }
-.error-text { margin-bottom: 18rpx; color: #A63830; font-size: 24rpx; }
+.cancel-button { color: #475569; background: #E2E8F0; }
+.error-text { margin-bottom: 18rpx; color: #DC2626; font-size: 24rpx; }
 
 /* Stage 7.1 layout refinements */
 .form-input { height: 88rpx; }
@@ -33,4 +33,4 @@
 .address-detail { overflow-wrap: break-word; word-break: break-word; }
 .address-actions .action { min-height: 64rpx; display: flex; align-items: center; }
 
-.field-label{font-size:26rpx;font-weight:600;margin-bottom:10rpx}.region-picker,.import-button,.choose-address,.parse-button{background:#EAF4EF;color:#17634E;border-radius:12rpx;padding:18rpx;font-size:26rpx;margin-bottom:16rpx}.import-button{margin-top:16rpx;line-height:1.5}.parse-button{line-height:1.5}.parse-textarea{min-height:110rpx}.address-actions{flex-wrap:wrap;gap:12rpx}.address-actions button{margin:0;background:#EFF3F0;color:#45544E;line-height:1.5;padding:12rpx 16rpx}.address-actions .choose-address{color:#17634E;background:#EAF4EF}.address-actions .danger{color:#A63830}.form-actions button{min-height:88rpx;line-height:88rpx}.add-button{min-height:88rpx;line-height:88rpx}
+.field-label{font-size:26rpx;font-weight:600;margin-bottom:10rpx}.region-picker,.import-button,.choose-address,.parse-button{background:#EFF6FF;color:#2563EB;border-radius:12rpx;padding:18rpx;font-size:26rpx;margin-bottom:16rpx}.import-button{margin-top:16rpx;line-height:1.5}.parse-button{line-height:1.5}.parse-textarea{min-height:110rpx}.address-actions{flex-wrap:wrap;gap:12rpx}.address-actions button{margin:0;background:#E2E8F0;color:#475569;line-height:1.5;padding:12rpx 16rpx}.address-actions .choose-address{color:#2563EB;background:#EFF6FF}.address-actions .danger{color:#DC2626}.form-actions button{min-height:88rpx;line-height:88rpx}.add-button{min-height:88rpx;line-height:88rpx}
