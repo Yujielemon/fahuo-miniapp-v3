@@ -2832,7 +2832,7 @@ class Stage0MysqlIntegrationTest {
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('catalog-test','目录测试'),('catalog-other','其他商家')");
         long m=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='catalog-test'",Long.class);
         long other=jdbc.queryForObject("SELECT id FROM sys_merchant WHERE merchant_code='catalog-other'",Long.class);
-        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted,sort_order) VALUES(?, 'A','A',1,0,10),(?, 'B','B',1,0,10),(?, 'C','C',1,0,5),(?, 'HIDDEN','隐藏',0,0,20),(?, 'DELETED','删除',1,1,30),(?, 'OTHER','其他商家',1,0,99)",m,m,m,m,m,other);
+        jdbc.update("INSERT INTO product(merchant_id,style_code,product_name,status,deleted,sort_order) VALUES(?, 'A','A',1,0,10),(?, 'B','保温杯 316不锈钢',1,0,10),(?, 'C','C',1,0,5),(?, 'HIDDEN','隐藏',0,0,20),(?, 'DELETED','删除',1,1,30),(?, 'OTHER','其他商家',1,0,99)",m,m,m,m,m,other);
         long a=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='A'",Long.class,m);
         long b=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='B'",Long.class,m);
         long c=jdbc.queryForObject("SELECT id FROM product WHERE merchant_id=? AND style_code='C'",Long.class,m);
