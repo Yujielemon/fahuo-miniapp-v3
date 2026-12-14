@@ -79,7 +79,7 @@ Page({
   const detail=e?.detail||{}
   if(!detail.code){
    const message=String(detail.errMsg||'').toLowerCase()
-   wx.showToast({title:message.includes('deny')||message.includes('cancel')?'你可以稍后再绑定手机号':'未取得手机号授权，请稍后重试',icon:'none'})
+   wx.showToast({title:message.includes('deny')||message.includes('cancel')?'你可以稍后再绑定手机号':'手机号授权暂未开通，可稍后再试，不影响下单',icon:'none',duration:2500})
    return
   }
   const token=getAccessToken()
@@ -92,7 +92,7 @@ Page({
    wx.showToast({title:'手机号已绑定',icon:'success'})
    if(profile.avatarUrl&&profile.displayName!=='微信用户')this.dismissProfileSetup()
   }catch(err){
-   if(token===getAccessToken())this.setData({error:err.message||'手机号绑定失败，请稍后重试'})
+   if(token===getAccessToken())wx.showToast({title:'手机号授权暂未开通，可稍后再试，不影响下单',icon:'none',duration:2500})
   }finally{this.setData({phoneBinding:false})}
  },
  async saveProfile(){

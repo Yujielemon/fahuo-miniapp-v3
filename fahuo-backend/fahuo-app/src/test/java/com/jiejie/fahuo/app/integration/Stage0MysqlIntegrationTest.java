@@ -2853,6 +2853,10 @@ class Stage0MysqlIntegrationTest {
         assertTrue(catalog.search("A-DISABLED").isEmpty());
         assertTrue(catalog.search("HIDDEN").isEmpty());
         assertTrue(catalog.search("OTHER").isEmpty());
+        assertEquals("保温杯 316不锈钢",catalog.search("保温杯").get(0).productName());
+        assertEquals("PRODUCT_NAME",catalog.search("保温").get(0).matchedBy());
+        assertEquals("A-SECOND",catalog.search("SECOND").get(0).matchedSku().skuCode());
+        assertTrue(catalog.search("%").isEmpty());
         assertThrows(BusinessException.class,()->catalog.catalog(null,1L,12));
         assertThrows(BusinessException.class,()->catalog.catalog(null,null,21));
     }
