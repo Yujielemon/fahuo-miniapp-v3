@@ -1,8 +1,8 @@
 // Update this file for each test build or release so the running mini program can be identified on the "My" page.
 module.exports = {
-  version: 'V3.0.0-DEV.20261208-CUSTOMER-PROFILE',
+  version: 'V3.0.0-DEV.20261214-MINIAPP-UX',
   stage: '开发测试版（未正式发布）',
-  commit: '108c88f711957162eb75c67e8300b350ba9964aed2c888d3483ae14da940f88b',
-  pullRequest: '#4',
-  change: '新增客户编号、昵称和头像资料维护、注册时间展示及商家客户编号查询；手机号绑定另行开发。'
+  commit: 'PR #62',
+  pullRequest: '#62',
+  change: '商品模糊搜索、资料授权引导、头像与按钮对齐、提示文案精简。'
 }
