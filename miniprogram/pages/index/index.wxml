@@ -31,7 +31,6 @@
     <view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view>
     <button wx:elif="{{hasMore}}" class="more" bindtap="loadMore">加载更多商品</button>
     <view wx:else>已展示全部当前商品</view>
-    <view class="price-note">报价对应参考规格，实际价格与库存以选购及结算时服务端校验为准。</view>
   </view>
   <bottom-nav current="home" />
 </view>
