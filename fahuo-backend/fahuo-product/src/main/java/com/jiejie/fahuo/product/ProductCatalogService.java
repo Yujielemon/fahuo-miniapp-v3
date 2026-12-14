@@ -40,7 +40,7 @@ public class ProductCatalogService {
                     p.product_name,
                     p.style_code,
                     p.cover_image_url,
-                    CASE WHEN p.style_code = ? THEN 'STYLE_CODE' WHEN matched_sku.sku_code = ? THEN 'SKU_CODE' WHEN p.product_name LIKE ? ESCAPE '\\' THEN 'PRODUCT_NAME' WHEN p.style_code LIKE ? ESCAPE '\\' THEN 'STYLE_CODE' ELSE 'SKU_CODE' END AS matched_by,
+                    CASE WHEN p.style_code = ? THEN 'STYLE_CODE' WHEN matched_sku.sku_code = ? THEN 'SKU_CODE' WHEN p.product_name LIKE ? ESCAPE '\\\\' THEN 'PRODUCT_NAME' WHEN p.style_code LIKE ? ESCAPE '\\\\' THEN 'STYLE_CODE' ELSE 'SKU_CODE' END AS matched_by,
                     matched_sku.id AS matched_sku_id,
                     matched_sku.sku_code AS matched_sku_code,
                     matched_sku.color_name AS matched_color_name,
@@ -60,7 +60,7 @@ public class ProductCatalogService {
                         SELECT candidate.id FROM product_sku candidate
                         WHERE candidate.merchant_id = p.merchant_id
                           AND candidate.product_id = p.id
-                          AND candidate.sku_code LIKE ? ESCAPE '\\'
+                          AND candidate.sku_code LIKE ? ESCAPE '\\\\'
                           AND candidate.status = 1
                         ORDER BY CASE WHEN candidate.sku_code = ? THEN 0 ELSE 1 END, candidate.sort_order ASC, candidate.id ASC
                         LIMIT 1
@@ -68,7 +68,7 @@ public class ProductCatalogService {
                 WHERE m.merchant_code = ?
                   AND p.status = 1
                   AND p.deleted = 0
-                  AND (p.product_name LIKE ? ESCAPE '\\' OR p.style_code LIKE ? ESCAPE '\\' OR matched_sku.id IS NOT NULL)
+                  AND (p.product_name LIKE ? ESCAPE '\\\\' OR p.style_code LIKE ? ESCAPE '\\\\' OR matched_sku.id IS NOT NULL)
                 ORDER BY CASE WHEN p.style_code = ? OR matched_sku.sku_code = ? THEN 0 ELSE 1 END, p.sort_order DESC, p.id DESC
                 LIMIT 30
                 """;
