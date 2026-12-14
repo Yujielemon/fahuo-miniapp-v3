@@ -20,8 +20,12 @@
 
  <view wx:if="{{loggedIn&&profile&&profileSetupVisible}}" class="profile-setup-card">
   <view class="setup-title">完善个人资料</view>
-  <view class="setup-copy">点击头像选择头像，确认昵称；手机号授权为选填，不授权也可以继续浏览和购物。</view>
-  <button class="setup-skip" disabled="{{phoneBinding}}" bindtap="dismissProfileSetup">稍后完善</button>
+  <view class="setup-copy">点上方头像换头像，在下方确认昵称；手机号与收货地址按微信规定必须由你点击按钮授权，无法静默获取，均为选填，不授权也可以购物。</view>
+  <button wx:if="{{!profile.phoneBound}}" class="phone-consent" open-type="getPhoneNumber" bindgetphonenumber="onGetPhoneNumber" loading="{{phoneBinding}}" disabled="{{phoneBinding}}">授权微信手机号</button>
+  <button class="setup-address" loading="{{addressImporting}}" disabled="{{addressImporting}}" bindtap="importAddress">导入微信收货地址并保存</button>
+  <view wx:if="{{privacyNeedAuth}}" class="setup-copy">使用手机号/地址前需先同意隐私协议。</view>
+  <button class="setup-skip" bindtap="openPrivacy">查看隐私协议</button>
+  <button class="setup-skip" disabled="{{phoneBinding||addressImporting}}" bindtap="dismissProfileSetup">稍后完善</button>
  </view>
 
  <view wx:if="{{loggedIn&&profile}}" class="card">

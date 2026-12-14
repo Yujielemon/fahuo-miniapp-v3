@@ -7,6 +7,7 @@ const {
   bindConsumerWechatPhone
 }=require('../../api/auth')
 const {getOrderSummary}=require('../../api/order')
+const {createAddress}=require('../../api/address')
 const {storeAuthSession,clearAuthSession,getAccessToken,getRefreshToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {summary,filter}=require('../../utils/order-list')
@@ -27,7 +28,7 @@ function profileView(value){return {
 Page({
  data:{
   loading:false,busy:false,loggedIn:false,profile:null,error:'',summaryError:'',
-  profileSaving:false,avatarUploading:false,phoneBinding:false,profileSetupVisible:false,nicknameDraft:'',
+  profileSaving:false,avatarUploading:false,phoneBinding:false,addressImporting:false,privacyNeedAuth:false,profileSetupVisible:false,nicknameDraft:'',
   counts:summary(null),versionInfo
  },
  onShow(){this._hidden=false;return this.loadProfile()},
@@ -39,6 +40,7 @@ Page({
   const dismissed=!!wx.getStorageSync('consumerProfileSetupDismissed:'+view.customerNo)
   const incomplete=!view.avatarUrl||view.displayName==='微信用户'||!view.phoneBound
   this.setData({loggedIn:true,profile:view,nicknameDraft:view.displayName,profileSetupVisible:incomplete&&!dismissed})
+  if(typeof wx.getPrivacySetting==='function')wx.getPrivacySetting({success:r=>this.setData({privacyNeedAuth:!!r.needAuthorization})})
  },
  async loadProfile(){
   if(this.data.busy)return
@@ -121,6 +123,21 @@ Page({
    wx.showToast({title:'头像已更新',icon:'success'})
   }catch(err){this.setData({error:err.message||'头像上传失败'})}
   finally{this.setData({avatarUploading:false})}
+ },
+ openPrivacy(){if(typeof wx.openPrivacyContract==='function')wx.openPrivacyContract({fail:()=>wx.showToast({title:'隐私协议暂无法打开',icon:'none'})})},
+ importAddress(){
+  if(!this.data.loggedIn||this.data.addressImporting)return
+  if(typeof wx.chooseAddress!=='function'){wx.showToast({title:'当前微信版本不支持导入，可手动添加地址',icon:'none'});return}
+  const token=getAccessToken();this.setData({addressImporting:true})
+  const done=()=>this.setData({addressImporting:false})
+  const choose=()=>wx.chooseAddress({success:async r=>{
+   if(token!==getAccessToken()){done();return}
+   try{await createAddress({recipientName:r.userName||'',phone:r.telNumber||'',province:r.provinceName||'',city:r.cityName||'',district:r.countyName||'',detailAddress:r.detailInfo||'',postalCode:r.postalCode||'',isDefault:false});wx.showToast({title:'地址已导入并保存',icon:'success'})}
+   catch(e){wx.showToast({title:e.statusCode===409?'该地址已存在':'地址保存失败，可到收货地址手动添加',icon:'none',duration:2500})}
+   finally{done()}
+  },fail:()=>{done();wx.showToast({title:'未导入地址，可手动添加',icon:'none'})}})
+  if(typeof wx.requirePrivacyAuthorize==='function')wx.requirePrivacyAuthorize({success:()=>{this.setData({privacyNeedAuth:false});choose()},fail:()=>{done();wx.showToast({title:'未同意隐私协议，可手动添加地址',icon:'none'})}})
+  else choose()
  },
  logout(){
   if(this.data.busy||this.data.loading)return
