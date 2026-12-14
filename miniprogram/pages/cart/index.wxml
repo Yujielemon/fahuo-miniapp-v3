@@ -10,12 +10,11 @@
    <image wx:if="{{item.imageUrl&&!item.imageFailed}}" class="item-image" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.itemId}}" binderror="imageError" bindtap="openProduct"/>
    <view wx:else class="item-image image-placeholder">暂无图片</view>
    <view class="item-main"><view class="item-name" data-id="{{item.itemId}}" bindtap="openProduct">{{item.productName}}</view><view class="item-code">{{item.styleCode}} · {{item.skuCode}}</view>
-    <view class="spec-row"><text>{{item.colorName}} {{item.sizeName}}</text><button size="mini" data-id="{{item.itemId}}" disabled="{{mutating}}" bindtap="beginEdit">改规格 ›</button></view>
+    <view class="spec-row"><text>{{item.specText}}</text><button size="mini" data-id="{{item.itemId}}" disabled="{{mutating}}" bindtap="beginEdit">改规格 ›</button></view>
     <view wx:if="{{item.priceAvailable}}" class="item-price-row"><text class="item-price">¥{{item.unitText}}</text><text class="source">{{item.sourceLabel}}</text></view>
     <view wx:if="{{item.priceChanged}}" class="change">价格已更新，请核对（原 ¥{{item.oldPrice}}）</view>
     <view wx:if="{{item.activityUnavailable}}" class="change">原直播活动已失效或不适用，当前报价可能已恢复普通/专属价。可改规格时取消活动。</view>
     <view wx:if="{{item.invalid}}" class="item-unavailable">{{item.invalid}}</view>
-    <view wx:else class="item-spec">单仓可售参考 {{item.availableQuantity}} 件</view>
     <view class="item-bottom"><view class="quantity-control"><button data-id="{{item.itemId}}" data-delta="-1" disabled="{{mutating||item.quantity<=1}}" bindtap="changeQuantity">−</button><text>{{item.quantity}}</text><button data-id="{{item.itemId}}" data-delta="1" disabled="{{mutating||!item.sellable||item.quantity>=item.availableQuantity||item.quantity>=999}}" bindtap="changeQuantity">+</button></view><button class="remove-action" size="mini" data-id="{{item.itemId}}" disabled="{{mutating}}" bindtap="confirmRemove">删除</button></view>
     <view wx:if="{{item.priceAvailable}}" class="item-subtotal">小计 ¥{{item.lineText}}</view>
    </view>

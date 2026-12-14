@@ -9,7 +9,7 @@ const {createTrackingId,isTrackingId,buildShareQuery}=require('../../utils/share
 const {norm,stock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
 const labels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
 Page({
- data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',activityNotice:'',priceIdentityNotice:'',stockError:'',availableQuantity:null,canBuy:false,cartSubmitting:false},
+ data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',activityNotice:'',stockError:'',availableQuantity:null,canBuy:false,cartSubmitting:false},
  onLoad(o){
   if(!o.id){this.setData({loading:false,error:'缺少商品编号'});return}
   const a=Number(o.livestreamActivityId)
@@ -84,7 +84,7 @@ Page({
   const token=getAccessToken(),productId=this.data.product.id,activity=this.data.livestreamActivityId
   const item={skuId:Number(skuId),quantity}
   if(activity)item.livestreamActivityId=Number(activity)
-  this.setData({priceIdentityNotice:token?'当前报价已按登录客户身份计算':'当前显示公开价格，登录后可获取客户专属价格',activityNotice:''})
+  this.setData({activityNotice:''})
   try{
    let [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
    let quoteActivity=activity

@@ -23,7 +23,7 @@ Page({
   }catch(e){if(seq===this._seq)this.setData({loading:false,cart:null,loginRequired:e.statusCode===401,error:e.message||'购物车读取失败'})}
  },
  apply(r,token){
-  const cart=decorateCart(payload(r),this._cartToken===token?this.data.cart:null)
+  const cart=decorateCart(payload(r),this._cartToken===token?this.data.cart:null);cart.items=cart.items.map(x=>({...x,specText:[x.colorName,x.sizeName].filter(v=>v&&v!=='null').join(' ')}))
   this._cartToken=token
   this.setData({cart,allSelected:cart.itemCount>0&&cart.selectedItemCount===cart.itemCount,loading:false,loginRequired:false,error:''})
  },
