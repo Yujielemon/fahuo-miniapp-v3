@@ -26,22 +26,21 @@ public class ProductCatalogService {
         this.merchantCode = merchantCode;
     }
 
-    /**
-     * 款式编号或规格编号精确搜索。暂不启用模糊搜索，避免未确认的匹配规则。
-     */
+    /** 商品名、款式编号、规格编号模糊搜索；精确编号优先排序。 */
     public List<ProductSearchItem> search(String rawKeyword) {
         String keyword = rawKeyword == null ? "" : rawKeyword.trim();
         if (keyword.isEmpty() || keyword.length() > 64) {
-            throw BusinessException.badRequest("PRODUCT_SEARCH_KEYWORD_INVALID", "请输入有效的商品编号");
+            throw BusinessException.badRequest("PRODUCT_SEARCH_KEYWORD_INVALID", "请输入搜索关键词");
         }
 
+        String like = "%" + keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
         String sql = """
                 SELECT
                     p.id,
                     p.product_name,
                     p.style_code,
                     p.cover_image_url,
-                    CASE WHEN p.style_code = ? THEN 'STYLE_CODE' ELSE 'SKU_CODE' END AS matched_by,
+                    CASE WHEN p.style_code = ? THEN 'STYLE_CODE' WHEN matched_sku.sku_code = ? THEN 'SKU_CODE' WHEN p.product_name LIKE ? ESCAPE '\\\\' THEN 'PRODUCT_NAME' WHEN p.style_code LIKE ? ESCAPE '\\\\' THEN 'STYLE_CODE' ELSE 'SKU_CODE' END AS matched_by,
                     matched_sku.id AS matched_sku_id,
                     matched_sku.sku_code AS matched_sku_code,
                     matched_sku.color_name AS matched_color_name,
@@ -57,15 +56,20 @@ public class ProductCatalogService {
                 INNER JOIN sys_merchant m
                     ON m.id = p.merchant_id AND m.status = 1
                 LEFT JOIN product_sku matched_sku
-                    ON matched_sku.merchant_id = p.merchant_id
-                   AND matched_sku.product_id = p.id
-                   AND matched_sku.sku_code = ?
-                   AND matched_sku.status = 1
+                    ON matched_sku.id = (
+                        SELECT candidate.id FROM product_sku candidate
+                        WHERE candidate.merchant_id = p.merchant_id
+                          AND candidate.product_id = p.id
+                          AND candidate.sku_code LIKE ? ESCAPE '\\\\'
+                          AND candidate.status = 1
+                        ORDER BY CASE WHEN candidate.sku_code = ? THEN 0 ELSE 1 END, candidate.sort_order ASC, candidate.id ASC
+                        LIMIT 1
+                    )
                 WHERE m.merchant_code = ?
                   AND p.status = 1
                   AND p.deleted = 0
-                  AND (p.style_code = ? OR matched_sku.id IS NOT NULL)
-                ORDER BY p.sort_order DESC, p.id DESC
+                  AND (p.product_name LIKE ? ESCAPE '\\\\' OR p.style_code LIKE ? ESCAPE '\\\\' OR matched_sku.id IS NOT NULL)
+                ORDER BY CASE WHEN p.style_code = ? OR matched_sku.sku_code = ? THEN 0 ELSE 1 END, p.sort_order DESC, p.id DESC
                 LIMIT 30
                 """;
 
@@ -86,7 +90,7 @@ public class ProductCatalogService {
                     matchedSku,
                     rs.getBoolean("has_available_sku")
             );
-        }, keyword, keyword, merchantCode, keyword);
+        }, keyword, keyword, like, like, like, keyword, merchantCode, like, like, keyword, keyword);
     }
 
     /** Keyset pagination over the merchant's public assortment, not a sales ranking. */
