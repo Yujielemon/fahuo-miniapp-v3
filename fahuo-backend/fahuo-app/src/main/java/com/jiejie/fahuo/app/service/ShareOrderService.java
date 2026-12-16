@@ -1,0 +1,891 @@
+package com.jiejie.fahuo.app.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
+import com.jiejie.fahuo.common.exception.BusinessException;
+import com.jiejie.fahuo.system.service.OperationLogService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.math.BigDecimal;
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * V50 share-card ordering.
+ *
+ * A share link binds one product (often SHARE_ONLY / unpriced) to a
+ * 12-character unguessable code. The consumer landing page sees only the
+ * product name and image - never specifications, style code, stock or a
+ * reference price - enters an amount (no upper/lower bound, format only),
+ * a remark and an address, and submits a share_order for review.
+ * Review fixes SKU + amount + freight; a raised total needs the consumer
+ * to confirm (PRICE_CONFIRMING), a lowered/equal total converts directly.
+ * Conversion reuses ConsumerOrderService.createShareOrder, after which the
+ * normal 15-minute payment, settlement and fulfilment chain takes over;
+ * ShareOrderHooks completes the share order / formalises or voids the
+ * temporary customer number from the payment and close paths.
+ *
+ * Every transition writes share_order_log; staff actions also write
+ * sys_operation_log. Amount changes always log before/after values.
+ */
+@Service
+public class ShareOrderService {
+    private static final Logger log = LoggerFactory.getLogger(ShareOrderService.class);
+    // Unambiguous alphabet (no 0/O/1/l/I) for codes read aloud / typed.
+    private static final char[] CODE_ALPHABET =
+            "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789".toCharArray();
+    private static final int CODE_LENGTH = 12;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate tx;
+    private final ConsumerOrderService orders;
+    private final OperationLogService logs;
+    private final ObjectMapper json = new ObjectMapper();
+
+    public ShareOrderService(JdbcTemplate jdbc, PlatformTransactionManager manager,
+                             ConsumerOrderService orders, OperationLogService logs) {
+        this.jdbc = jdbc;
+        this.tx = new TransactionTemplate(manager);
+        this.orders = orders;
+        this.logs = logs;
+    }
+
+    // ------------------------------------------------------------------
+    // Share links (admin)
+    // ------------------------------------------------------------------
+
+    public LinkView createLink(long merchantId, long actorId, LinkCommand command) {
+        if (command == null || command.productId() == null || command.productId() <= 0
+                || length(command.title()) > 128 || length(command.imageUrl()) > 512)
+            throw BusinessException.badRequest("SHARE_LINK_INVALID", "分享链接参数无效");
+        return tx.execute(s -> {
+            var product = jdbc.query("""
+                    SELECT product_name, cover_image_url, visibility FROM product
+                    WHERE merchant_id=? AND id=? AND deleted=0 FOR UPDATE
+                    """, r -> r.next() ? new String[]{r.getString(1), r.getString(2), r.getString(3)}
+                            : null, merchantId, command.productId());
+            if (product == null)
+                throw BusinessException.notFound("PRODUCT_NOT_FOUND", "商品不存在");
+            if (Boolean.TRUE.equals(command.markShareOnly())
+                    && !"SHARE_ONLY".equals(product[2])) {
+                jdbc.update("UPDATE product SET visibility='SHARE_ONLY' WHERE merchant_id=? AND id=?",
+                        merchantId, command.productId());
+                logs.record(merchantId, actorId, "SHARE", "PRODUCT_VISIBILITY", "PRODUCT",
+                        command.productId(), "商品设为仅分享卡片可见", null, null);
+            }
+            String code = null;
+            for (int attempt = 0; attempt < 10 && code == null; attempt++) {
+                String candidate = randomCode();
+                Integer exists = jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM share_link WHERE share_code=?",
+                        Integer.class, candidate);
+                if (exists == null || exists == 0) code = candidate;
+            }
+            if (code == null) throw new IllegalStateException("分享短码生成失败");
+            jdbc.update("""
+                    INSERT INTO share_link
+                        (merchant_id, product_id, share_code, title, image_url, status,
+                         expire_at, created_by)
+                    VALUES (?,?,?,?,?,'ENABLED',?,?)
+                    """, merchantId, command.productId(), code,
+                    blankToNull(command.title()) == null ? product[0] : command.title().trim(),
+                    blankToNull(command.imageUrl()) == null ? product[1] : command.imageUrl().trim(),
+                    command.expireAt(), actorId);
+            Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            ShareOrderHooks.log(jdbc, merchantId, null, id, null, "STAFF", actorId,
+                    "LINK_CREATED", "生成分享卡片 code=" + code + " 商品ID=" + command.productId());
+            logs.record(merchantId, actorId, "SHARE", "LINK_CREATED", "SHARE_LINK", id,
+                    "生成分享卡片 " + code, null, null);
+            return linkView(merchantId, id);
+        });
+    }
+
+    public Page<LinkView> listLinks(long merchantId, Long productId, String status,
+                                    int page, int size) {
+        paging(page, size);
+        StringBuilder where = new StringBuilder(" WHERE l.merchant_id=?");
+        List<Object> args = new ArrayList<>();
+        args.add(merchantId);
+        if (productId != null) { where.append(" AND l.product_id=?"); args.add(productId); }
+        if (status != null && !status.isBlank()) {
+            if (!List.of("ENABLED", "DISABLED").contains(status))
+                throw BusinessException.badRequest("SHARE_LINK_STATUS_INVALID", "链接状态无效");
+            where.append(" AND l.status=?"); args.add(status);
+        }
+        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM share_link l" + where,
+                Long.class, args.toArray());
+        args.add(size); args.add((long) (page - 1) * size);
+        List<LinkView> items = jdbc.query(LINK_SELECT + where
+                + " ORDER BY l.id DESC LIMIT ? OFFSET ?", (r, n) -> mapLink(r), args.toArray());
+        return new Page<>(items, total == null ? 0 : total);
+    }
+
+    public LinkView updateLink(long merchantId, long actorId, long linkId, LinkCommand command) {
+        if (command == null || length(command.title()) > 128 || length(command.imageUrl()) > 512
+                || (command.status() != null
+                    && !List.of("ENABLED", "DISABLED").contains(command.status())))
+            throw BusinessException.badRequest("SHARE_LINK_INVALID", "分享链接参数无效");
+        return tx.execute(s -> {
+            LinkView before = linkViewForUpdate(merchantId, linkId);
+            jdbc.update("""
+                    UPDATE share_link
+                    SET title=COALESCE(?,title), image_url=COALESCE(?,image_url),
+                        status=COALESCE(?,status), expire_at=?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=?
+                    """, blankToNull(command.title()), blankToNull(command.imageUrl()),
+                    command.status(), command.expireAt(), merchantId, linkId);
+            ShareOrderHooks.log(jdbc, merchantId, null, linkId, null, "STAFF", actorId,
+                    "LINK_UPDATED", "分享链接 " + before.shareCode() + " 状态 "
+                            + before.status() + "->" + (command.status() == null
+                                    ? before.status() : command.status()));
+            logs.record(merchantId, actorId, "SHARE", "LINK_UPDATED", "SHARE_LINK", linkId,
+                    "更新分享链接 " + before.shareCode(), null, null);
+            return linkView(merchantId, linkId);
+        });
+    }
+
+    /** Toggles product visibility without going through product editing. */
+    public void setProductVisibility(long merchantId, long actorId, long productId,
+                                     String visibility) {
+        if (productId <= 0 || !List.of("PUBLIC", "SHARE_ONLY").contains(visibility))
+            throw BusinessException.badRequest("PRODUCT_VISIBILITY_INVALID", "商品可见性无效");
+        tx.executeWithoutResult(s -> {
+            String before = jdbc.query("""
+                    SELECT visibility FROM product
+                    WHERE merchant_id=? AND id=? AND deleted=0 FOR UPDATE
+                    """, r -> r.next() ? r.getString(1) : null, merchantId, productId);
+            if (before == null)
+                throw BusinessException.notFound("PRODUCT_NOT_FOUND", "商品不存在");
+            jdbc.update("UPDATE product SET visibility=? WHERE merchant_id=? AND id=?",
+                    visibility, merchantId, productId);
+            ShareOrderHooks.log(jdbc, merchantId, null, null, null, "STAFF", actorId,
+                    "PRODUCT_VISIBILITY", "商品ID=" + productId + " 可见性 "
+                            + before + "->" + visibility);
+            logs.record(merchantId, actorId, "SHARE", "PRODUCT_VISIBILITY", "PRODUCT",
+                    productId, "商品可见性 " + before + "->" + visibility, null, null);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Consumer landing + submission
+    // ------------------------------------------------------------------
+
+    /** Landing page data: name/image/status only, no specification or price. */
+    public LandingView landing(ConsumerPrincipal principal, String code) {
+        requireConsumer(principal);
+        var row = jdbc.query("""
+                SELECT l.status, l.expire_at, l.title, l.image_url,
+                       p.product_name, p.cover_image_url
+                FROM share_link l
+                JOIN product p ON p.merchant_id=l.merchant_id AND p.id=l.product_id
+                WHERE l.merchant_id=? AND l.share_code=? AND p.deleted=0
+                """, r -> r.next() ? new Object[]{r.getString(1),
+                        r.getObject(2, LocalDateTime.class), r.getString(3), r.getString(4),
+                        r.getString(5), r.getString(6)} : null,
+                principal.merchantId(), code == null ? "" : code.trim());
+        if (row == null)
+            throw BusinessException.notFound("SHARE_LINK_NOT_FOUND", "链接已失效，请联系客服");
+        boolean enabled = "ENABLED".equals(row[0])
+                && (row[1] == null || ((LocalDateTime) row[1]).isAfter(LocalDateTime.now()));
+        if (!enabled)
+            return new LandingView(code, "DISABLED", null, null);
+        return new LandingView(code, "ENABLED",
+                row[2] != null ? (String) row[2] : (String) row[4],
+                row[3] != null ? (String) row[3] : (String) row[5]);
+    }
+
+    /**
+     * Submits a share order. Idempotent on idempotencyKey; a second live
+     * PENDING_REVIEW/PRICE_CONFIRMING order for the same link returns the
+     * original with duplicate=true instead of creating another (Q6).
+     * Address: an existing addressId, or inline fields saved to the address
+     * book with source WECHAT_IMPORT (chooseAddress) / MANUAL (typed).
+     */
+    public SubmitResult submit(ConsumerPrincipal principal, SubmitCommand command) {
+        requireConsumer(principal);
+        if (command == null || command.shareCode() == null || command.shareCode().isBlank()
+                || command.idempotencyKey() == null
+                || !command.idempotencyKey().matches("[A-Za-z0-9._:-]{8,64}")
+                || length(command.remark()) > 500)
+            throw BusinessException.badRequest("SHARE_ORDER_INVALID", "分享单提交参数无效");
+        BigDecimal amount = validateAmount(command.amount());
+        long merchantId = principal.merchantId();
+        long customerId = principal.customerId();
+        return tx.execute(s -> {
+            requireActiveCustomer(merchantId, customerId);
+            // Idempotent replay first: same key returns the original order.
+            Long replay = jdbc.query("""
+                    SELECT id FROM share_order
+                    WHERE merchant_id=? AND customer_id=? AND idempotency_key=?
+                    """, r -> r.next() ? r.getLong(1) : null,
+                    merchantId, customerId, command.idempotencyKey());
+            if (replay != null) return new SubmitResult(consumerView(merchantId, replay), true);
+
+            var link = jdbc.query("""
+                    SELECT l.id, l.product_id, l.status, l.expire_at
+                    FROM share_link l
+                    JOIN product p ON p.merchant_id=l.merchant_id AND p.id=l.product_id
+                    WHERE l.merchant_id=? AND l.share_code=? AND p.deleted=0
+                    FOR UPDATE
+                    """, r -> r.next() ? new Object[]{r.getLong(1), r.getLong(2), r.getString(3),
+                            r.getObject(4, LocalDateTime.class)} : null,
+                    merchantId, command.shareCode().trim());
+            if (link == null || !"ENABLED".equals(link[2])
+                    || (link[3] != null && !((LocalDateTime) link[3]).isAfter(LocalDateTime.now())))
+                throw BusinessException.notFound("SHARE_LINK_NOT_FOUND", "链接已失效，请联系客服");
+            long linkId = (Long) link[0];
+            long productId = (Long) link[1];
+
+            // Q6: one live order per customer per link; show the original.
+            Long live = jdbc.query("""
+                    SELECT id FROM share_order
+                    WHERE merchant_id=? AND customer_id=? AND share_link_id=?
+                      AND status IN ('PENDING_REVIEW','PRICE_CONFIRMING','APPROVED')
+                    ORDER BY id DESC LIMIT 1 FOR UPDATE
+                    """, r -> r.next() ? r.getLong(1) : null, merchantId, customerId, linkId);
+            if (live != null) return new SubmitResult(consumerView(merchantId, live), true);
+
+            // Temporary number: allocated at login; reallocated here when a
+            // previous one was voided. WeChat-import and manual addresses
+            // follow the same pay-to-formalise rule (Q8).
+            String customerNo = ShareOrderHooks.ensureLiveCustomerCode(
+                    jdbc, merchantId, customerId);
+
+            AddressSnapshot address = resolveAddress(merchantId, customerId, command);
+            String snapshotJson;
+            try {
+                snapshotJson = json.writeValueAsString(address.toMap());
+            } catch (Exception e) {
+                throw new IllegalStateException("地址快照序列化失败", e);
+            }
+            jdbc.update("""
+                    INSERT INTO share_order
+                        (merchant_id, share_link_id, customer_id, product_id, quantity,
+                         amount_input, remark, address_id, address_source,
+                         address_snapshot, status, idempotency_key)
+                    VALUES (?,?,?,?,1,?,?,?,?,?,'PENDING_REVIEW',?)
+                    """, merchantId, linkId, customerId, productId, amount,
+                    blankToNull(command.remark()), address.addressId(), address.source(),
+                    snapshotJson, command.idempotencyKey());
+            Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            ShareOrderHooks.log(jdbc, merchantId, id, linkId, customerId, "CUSTOMER",
+                    customerId, "SUBMITTED", "提交分享单 金额" + amount
+                            + " 地址来源" + address.source() + " 客户编号" + customerNo);
+            log.info("share order {} submitted merchant {} customer {} amount {}",
+                    id, merchantId, customerId, amount);
+            return new SubmitResult(consumerView(merchantId, id), false);
+        });
+    }
+
+    public List<ConsumerShareOrderView> mine(ConsumerPrincipal principal) {
+        requireConsumer(principal);
+        return jdbc.query(CONSUMER_SELECT + """
+                 WHERE so.merchant_id=? AND so.customer_id=?
+                 ORDER BY so.id DESC LIMIT 50
+                """, (r, n) -> mapConsumer(r), principal.merchantId(), principal.customerId());
+    }
+
+    /** Consumer confirms a raised reviewed total; converts to a sales order. */
+    public ConsumerShareOrderView confirmPrice(ConsumerPrincipal principal, long shareOrderId) {
+        requireConsumer(principal);
+        long merchantId = principal.merchantId();
+        return tx.execute(s -> {
+            ShareRow row = lockShareOrder(merchantId, shareOrderId);
+            requireOwned(row, principal);
+            if (!"PRICE_CONFIRMING".equals(row.status()))
+                throw BusinessException.conflict("SHARE_ORDER_STATE", "当前状态无需确认改价");
+            ShareOrderHooks.log(jdbc, merchantId, shareOrderId, row.shareLinkId(),
+                    row.customerId(), "CUSTOMER", principal.customerId(), "PRICE_CONFIRMED",
+                    "消费者确认改价后金额" + row.amountApproved() + " 运费" + row.freight());
+            convert(merchantId, row, "CUSTOMER", principal.customerId());
+            return consumerView(merchantId, shareOrderId);
+        });
+    }
+
+    /** Consumer rejects a raised price, or withdraws before review. */
+    public ConsumerShareOrderView cancel(ConsumerPrincipal principal, long shareOrderId) {
+        requireConsumer(principal);
+        long merchantId = principal.merchantId();
+        return tx.execute(s -> {
+            ShareRow row = lockShareOrder(merchantId, shareOrderId);
+            requireOwned(row, principal);
+            if (!List.of("PENDING_REVIEW", "PRICE_CONFIRMING").contains(row.status()))
+                throw BusinessException.conflict("SHARE_ORDER_STATE", "当前状态不可撤回");
+            jdbc.update("""
+                    UPDATE share_order SET status='CANCELLED', updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=?
+                    """, merchantId, shareOrderId);
+            ShareOrderHooks.log(jdbc, merchantId, shareOrderId, row.shareLinkId(),
+                    row.customerId(), "CUSTOMER", principal.customerId(), "CANCELLED",
+                    "PRICE_CONFIRMING".equals(row.status())
+                            ? "消费者拒绝改价，分享单取消" : "消费者撤回分享单");
+            ShareOrderHooks.voidCustomerCodeIfOrphaned(jdbc, merchantId, row.customerId());
+            return consumerView(merchantId, shareOrderId);
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Admin review
+    // ------------------------------------------------------------------
+
+    public Page<AdminShareOrderView> listForReview(long merchantId, String status,
+                                                   int page, int size) {
+        paging(page, size);
+        StringBuilder where = new StringBuilder(" WHERE so.merchant_id=?");
+        List<Object> args = new ArrayList<>();
+        args.add(merchantId);
+        if (status != null && !status.isBlank()) {
+            if (!STATUSES.contains(status))
+                throw BusinessException.badRequest("SHARE_ORDER_STATUS_INVALID", "分享单状态无效");
+            where.append(" AND so.status=?"); args.add(status);
+        }
+        Long total = jdbc.queryForObject("SELECT COUNT(*) FROM share_order so" + where,
+                Long.class, args.toArray());
+        args.add(size); args.add((long) (page - 1) * size);
+        List<AdminShareOrderView> items = jdbc.query(ADMIN_SELECT + where
+                + " ORDER BY so.id DESC LIMIT ? OFFSET ?",
+                (r, n) -> mapAdmin(r), args.toArray());
+        return new Page<>(items, total == null ? 0 : total);
+    }
+
+    public AdminShareOrderView detail(long merchantId, long shareOrderId) {
+        var rows = jdbc.query(ADMIN_SELECT + " WHERE so.merchant_id=? AND so.id=?",
+                (r, n) -> mapAdmin(r), merchantId, shareOrderId);
+        if (rows.isEmpty())
+            throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
+        return rows.get(0);
+    }
+
+    /** SKUs the reviewer can pick for this share order's product. */
+    public List<SkuOption> skuOptions(long merchantId, long shareOrderId) {
+        Long productId = jdbc.query(
+                "SELECT product_id FROM share_order WHERE merchant_id=? AND id=?",
+                r -> r.next() ? r.getLong(1) : null, merchantId, shareOrderId);
+        if (productId == null)
+            throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
+        return jdbc.query("""
+                SELECT s.id, s.sku_code, s.color_name, s.size_name,
+                       COALESCE((SELECT MAX(i.on_hand_qty-i.reserved_qty)
+                         FROM inventory i
+                         JOIN warehouse w ON w.merchant_id=i.merchant_id
+                           AND w.id=i.warehouse_id AND w.status=1
+                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0)
+                FROM product_sku s
+                WHERE s.merchant_id=? AND s.product_id=? AND s.status=1
+                ORDER BY s.sort_order ASC, s.id ASC
+                """, (r, n) -> new SkuOption(r.getLong(1), r.getString(2), r.getString(3),
+                        r.getString(4), r.getLong(5)), merchantId, productId);
+    }
+
+    /**
+     * Review decision. Approve requires a SKU (Q11: no SKU mapping, no
+     * conversion), the reviewed amount and freight. A total above the
+     * consumer-entered amount parks in PRICE_CONFIRMING; equal/lower
+     * converts immediately (Q5). Stock shortage rolls back to
+     * PENDING_REVIEW with a logged todo instead of rejecting the consumer.
+     */
+    public AdminShareOrderView review(long merchantId, long actorId, long shareOrderId,
+                                      ReviewCommand command) {
+        if (command == null || command.action() == null)
+            throw BusinessException.badRequest("SHARE_ORDER_REVIEW_INVALID", "审核动作不能为空");
+        try {
+            return tx.execute(s -> {
+                ShareRow row = lockShareOrder(merchantId, shareOrderId);
+                if (!"PENDING_REVIEW".equals(row.status()))
+                    throw BusinessException.conflict("SHARE_ORDER_STATE",
+                            "仅待审核分享单可审核，当前状态" + row.status());
+                switch (command.action()) {
+                    case "REJECT" -> {
+                        if (command.reviewRemark() == null || command.reviewRemark().isBlank()
+                                || command.reviewRemark().length() > 500)
+                            throw BusinessException.badRequest("SHARE_ORDER_REJECT_REASON",
+                                    "驳回必须填写原因");
+                        jdbc.update("""
+                                UPDATE share_order
+                                SET status='REJECTED', review_remark=?, reviewer_id=?,
+                                    reviewed_at=NOW(3), updated_at=NOW(3)
+                                WHERE merchant_id=? AND id=?
+                                """, command.reviewRemark().trim(), actorId,
+                                merchantId, shareOrderId);
+                        ShareOrderHooks.log(jdbc, merchantId, shareOrderId, row.shareLinkId(),
+                                row.customerId(), "STAFF", actorId, "REJECTED",
+                                "审核驳回 原因：" + command.reviewRemark().trim());
+                        logs.record(merchantId, actorId, "SHARE", "REJECTED", "SHARE_ORDER",
+                                shareOrderId, "驳回分享单", null, null);
+                        ShareOrderHooks.voidCustomerCodeIfOrphaned(
+                                jdbc, merchantId, row.customerId());
+                    }
+                    case "APPROVE" -> {
+                        if (command.skuId() == null || command.skuId() <= 0)
+                            throw BusinessException.badRequest("SHARE_ORDER_SKU_REQUIRED",
+                                    "审核通过前必须选定发货规格（无规格请先补齐商品规格）");
+                        BigDecimal approved = validateAmount(command.amountApproved());
+                        BigDecimal freight = command.freight() == null
+                                ? BigDecimal.ZERO : validateFreight(command.freight());
+                        if (length(command.reviewRemark()) > 500)
+                            throw BusinessException.badRequest("SHARE_ORDER_REVIEW_INVALID",
+                                    "审核备注过长");
+                        BigDecimal total = approved.add(freight);
+                        boolean raised = total.compareTo(row.amountInput()) > 0;
+                        jdbc.update("""
+                                UPDATE share_order
+                                SET sku_id=?, amount_approved=?, freight=?, review_remark=?,
+                                    reviewer_id=?, reviewed_at=NOW(3),
+                                    status=?, updated_at=NOW(3)
+                                WHERE merchant_id=? AND id=?
+                                """, command.skuId(), approved, freight,
+                                blankToNull(command.reviewRemark()), actorId,
+                                raised ? "PRICE_CONFIRMING" : "APPROVED",
+                                merchantId, shareOrderId);
+                        ShareOrderHooks.log(jdbc, merchantId, shareOrderId, row.shareLinkId(),
+                                row.customerId(), "STAFF", actorId,
+                                raised ? "PRICE_RAISED" : "APPROVED",
+                                "审核定价 消费者金额" + row.amountInput()
+                                        + " -> 商品金额" + approved + " 运费" + freight
+                                        + " 应付" + total + " SKU=" + command.skuId()
+                                        + (raised ? " 上调待消费者确认" : " 未上调直接转单"));
+                        logs.record(merchantId, actorId, "SHARE",
+                                raised ? "PRICE_RAISED" : "APPROVED", "SHARE_ORDER",
+                                shareOrderId, "审核分享单 应付" + total, null, null);
+                        if (!raised) {
+                            ShareRow updated = lockShareOrder(merchantId, shareOrderId);
+                            convert(merchantId, updated, "STAFF", actorId);
+                        }
+                    }
+                    default -> throw BusinessException.badRequest(
+                            "SHARE_ORDER_REVIEW_INVALID", "审核动作无效");
+                }
+                return detail(merchantId, shareOrderId);
+            });
+        } catch (BusinessException e) {
+            if ("ORDER_STOCK_NOT_ENOUGH".equals(e.getCode())) {
+                // The review transaction rolled back; the share order is
+                // PENDING_REVIEW again. Record the todo in its own
+                // transaction so the shortage is visible, not silent.
+                tx.executeWithoutResult(s -> {
+                    ShareRow row = lockShareOrder(merchantId, shareOrderId);
+                    ShareOrderHooks.log(jdbc, merchantId, shareOrderId, row.shareLinkId(),
+                            row.customerId(), "STAFF", actorId, "STOCK_SHORTAGE",
+                            "审核转单库存不足，分享单回退待审核，补货后重新审核");
+                    logs.record(merchantId, actorId, "SHARE", "STOCK_SHORTAGE",
+                            "SHARE_ORDER", shareOrderId, "分享单转单库存不足待处理", null, null);
+                });
+                log.warn("share order {} review conversion blocked by stock", shareOrderId);
+            }
+            throw e;
+        }
+    }
+
+    /** Converts an APPROVED share order; caller holds its row lock. */
+    private void convert(long merchantId, ShareRow row, String actorType, Long actorId) {
+        if (row.salesOrderId() != null) return; // already converted, unique fence
+        JsonNode address;
+        try {
+            address = json.readTree(row.addressSnapshot());
+        } catch (Exception e) {
+            throw new IllegalStateException("分享单地址快照损坏", e);
+        }
+        var created = orders.createShareOrder(new ConsumerOrderService.ShareOrderCommand(
+                merchantId, row.customerId(), row.id(), row.productId(), row.skuId(),
+                row.quantity(), row.amountInput(), row.amountApproved(), row.freight(),
+                row.addressId(),
+                text(address, "recipientName"), text(address, "phone"),
+                text(address, "province"), text(address, "city"),
+                text(address, "district"), text(address, "detailAddress"),
+                text(address, "postalCode"), row.remark(),
+                "share-order-" + row.id()));
+        jdbc.update("""
+                UPDATE share_order
+                SET status='APPROVED', sales_order_id=?, sales_order_no=?,
+                    payment_deadline_at=?, updated_at=NOW(3)
+                WHERE merchant_id=? AND id=? AND sales_order_id IS NULL
+                """, created.orderId(), created.orderNo(), created.paymentDeadlineAt(),
+                merchantId, row.id());
+        ShareOrderHooks.log(jdbc, merchantId, row.id(), row.shareLinkId(), row.customerId(),
+                actorType, actorId, "CONVERTED",
+                "转正式订单 " + created.orderNo() + " 应付"
+                        + row.amountApproved().add(row.freight())
+                        + " 付款截止" + created.paymentDeadlineAt());
+        log.info("share order {} converted to {} by {} {}", row.id(), created.orderNo(),
+                actorType, actorId);
+    }
+
+    // ------------------------------------------------------------------
+    // Daily cleanup of orphaned temporary customers
+    // ------------------------------------------------------------------
+
+    /**
+     * Marks temporary customers whose share orders all ended without payment
+     * as VOIDED (never physically deleted). Runs daily; also safe to invoke
+     * manually. Returns how many numbers were voided.
+     */
+    @Scheduled(cron = "${fahuo.share.temporary-customer-cleanup-cron:0 30 3 * * *}", zone = "Asia/Shanghai")
+    public int cleanupTemporaryCustomers() {
+        List<Object[]> candidates = jdbc.query("""
+                SELECT DISTINCT merchant_id, customer_id FROM share_order
+                WHERE status IN ('REJECTED','EXPIRED','CANCELLED')
+                """, (r, n) -> new Object[]{r.getLong(1), r.getLong(2)});
+        int voided = 0;
+        for (Object[] candidate : candidates) {
+            Boolean done = tx.execute(s -> ShareOrderHooks.voidCustomerCodeIfOrphaned(
+                    jdbc, (Long) candidate[0], (Long) candidate[1]));
+            if (Boolean.TRUE.equals(done)) voided++;
+        }
+        if (voided > 0) log.info("temporary customer cleanup voided {} numbers", voided);
+        return voided;
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+
+    private static final List<String> STATUSES = List.of("PENDING_REVIEW", "PRICE_CONFIRMING",
+            "APPROVED", "PAID", "REJECTED", "EXPIRED", "CANCELLED");
+
+    /** Amount format only: > 0, at most two decimals, no bound (Q4/design). */
+    static BigDecimal validateAmount(BigDecimal amount) {
+        if (amount == null || amount.signum() <= 0 || amount.scale() > 2
+                || amount.compareTo(new BigDecimal("9999999999.99")) > 0)
+            throw BusinessException.badRequest("SHARE_ORDER_AMOUNT_INVALID",
+                    "金额须大于0且最多两位小数");
+        return amount.setScale(2);
+    }
+
+    private static BigDecimal validateFreight(BigDecimal freight) {
+        if (freight.signum() < 0 || freight.scale() > 2
+                || freight.compareTo(new BigDecimal("9999999999.99")) > 0)
+            throw BusinessException.badRequest("SHARE_ORDER_FREIGHT_INVALID",
+                    "运费须不小于0且最多两位小数");
+        return freight.setScale(2);
+    }
+
+    private AddressSnapshot resolveAddress(long merchantId, long customerId,
+                                           SubmitCommand command) {
+        if (command.addressId() != null) {
+            var row = jdbc.query("""
+                    SELECT id, recipient_name, phone, province, city, district,
+                           detail_address, postal_code, source
+                    FROM customer_address
+                    WHERE merchant_id=? AND customer_id=? AND id=? FOR UPDATE
+                    """, r -> r.next() ? new AddressSnapshot(r.getLong(1), "EXISTING",
+                            r.getString(2), r.getString(3), r.getString(4), r.getString(5),
+                            r.getString(6), r.getString(7), r.getString(8)) : null,
+                    merchantId, customerId, command.addressId());
+            if (row == null)
+                throw BusinessException.notFound("ADDRESS_NOT_FOUND", "收货地址不存在");
+            return row;
+        }
+        String source = command.addressSource();
+        if (!List.of("WECHAT_IMPORT", "MANUAL").contains(source == null ? "" : source))
+            throw BusinessException.badRequest("SHARE_ORDER_ADDRESS_INVALID",
+                    "请选择已有地址，或填写手输/微信导入地址");
+        requireText(command.recipientName(), 64, "收件人姓名");
+        requireText(command.phone(), 24, "收件人电话");
+        requireText(command.province(), 64, "省");
+        requireText(command.city(), 64, "市");
+        requireText(command.district(), 64, "区");
+        requireText(command.detailAddress(), 255, "详细地址");
+        if (length(command.postalCode()) > 16)
+            throw BusinessException.badRequest("SHARE_ORDER_ADDRESS_INVALID", "邮编过长");
+        // Save to the address book (provenance recorded); reuse an identical
+        // existing row instead of piling up duplicates on resubmission.
+        Long existing = jdbc.query("""
+                SELECT id FROM customer_address
+                WHERE merchant_id=? AND customer_id=? AND recipient_name=? AND phone=?
+                  AND province=? AND city=? AND district=? AND detail_address=?
+                ORDER BY id DESC LIMIT 1 FOR UPDATE
+                """, r -> r.next() ? r.getLong(1) : null, merchantId, customerId,
+                command.recipientName().trim(), command.phone().trim(),
+                command.province().trim(), command.city().trim(),
+                command.district().trim(), command.detailAddress().trim());
+        long addressId;
+        if (existing != null) {
+            addressId = existing;
+        } else {
+            Integer count = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM customer_address
+                    WHERE merchant_id=? AND customer_id=?
+                    """, Integer.class, merchantId, customerId);
+            jdbc.update("""
+                    INSERT INTO customer_address
+                        (merchant_id, customer_id, recipient_name, phone, province, city,
+                         district, detail_address, postal_code, is_default, source)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                    """, merchantId, customerId, command.recipientName().trim(),
+                    command.phone().trim(), command.province().trim(), command.city().trim(),
+                    command.district().trim(), command.detailAddress().trim(),
+                    blankToNull(command.postalCode()), count == null || count == 0 ? 1 : 0,
+                    source);
+            addressId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+        }
+        return new AddressSnapshot(addressId, source, command.recipientName().trim(),
+                command.phone().trim(), command.province().trim(), command.city().trim(),
+                command.district().trim(), command.detailAddress().trim(),
+                blankToNull(command.postalCode()));
+    }
+
+    private record AddressSnapshot(long addressId, String source, String recipientName,
+                                   String phone, String province, String city, String district,
+                                   String detailAddress, String postalCode) {
+        Map<String, Object> toMap() {
+            Map<String, Object> map = new LinkedHashMap<>();
+            map.put("recipientName", recipientName);
+            map.put("phone", phone);
+            map.put("province", province);
+            map.put("city", city);
+            map.put("district", district);
+            map.put("detailAddress", detailAddress);
+            map.put("postalCode", postalCode);
+            return map;
+        }
+    }
+
+    private ShareRow lockShareOrder(long merchantId, long shareOrderId) {
+        var row = jdbc.query("""
+                SELECT id, share_link_id, customer_id, product_id, sku_id, quantity,
+                       amount_input, amount_approved, freight, remark, address_id,
+                       CAST(address_snapshot AS CHAR), status, sales_order_id
+                FROM share_order WHERE merchant_id=? AND id=? FOR UPDATE
+                """, r -> r.next() ? new ShareRow(r.getLong(1), r.getLong(2), r.getLong(3),
+                        r.getLong(4), r.getObject(5, Long.class), r.getInt(6),
+                        r.getBigDecimal(7), r.getBigDecimal(8), r.getBigDecimal(9),
+                        r.getString(10), r.getObject(11, Long.class), r.getString(12),
+                        r.getString(13), r.getObject(14, Long.class)) : null,
+                merchantId, shareOrderId);
+        if (row == null)
+            throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
+        return row;
+    }
+
+    private record ShareRow(long id, long shareLinkId, long customerId, long productId,
+                            Long skuId, int quantity, BigDecimal amountInput,
+                            BigDecimal amountApproved, BigDecimal freight, String remark,
+                            Long addressId, String addressSnapshot, String status,
+                            Long salesOrderId) {}
+
+    private void requireOwned(ShareRow row, ConsumerPrincipal principal) {
+        if (row.customerId() != principal.customerId())
+            throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
+    }
+
+    private void requireConsumer(ConsumerPrincipal principal) {
+        if (principal == null || principal.customerId() <= 0 || principal.merchantId() <= 0)
+            throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED", "请先登录");
+    }
+
+    private void requireActiveCustomer(long merchantId, long customerId) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM customer c
+                JOIN sys_merchant m ON m.id=c.merchant_id AND m.status=1
+                WHERE c.merchant_id=? AND c.id=? AND c.status=1
+                """, Integer.class, merchantId, customerId);
+        if (count == null || count != 1)
+            throw BusinessException.forbidden("CUSTOMER_ACCOUNT_UNAVAILABLE",
+                    "当前客户账户不可用，请联系商家");
+    }
+
+    private String randomCode() {
+        StringBuilder code = new StringBuilder(CODE_LENGTH);
+        for (int i = 0; i < CODE_LENGTH; i++)
+            code.append(CODE_ALPHABET[RANDOM.nextInt(CODE_ALPHABET.length)]);
+        return code.toString();
+    }
+
+    private void paging(int page, int size) {
+        if (page < 1 || page > 100000 || size < 1 || size > 100)
+            throw BusinessException.badRequest("SHARE_PAGE_INVALID", "分页参数无效");
+    }
+
+    private static int length(String s) { return s == null ? 0 : s.length(); }
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
+    }
+    private static void requireText(String value, int max, String label) {
+        if (value == null || value.isBlank() || value.trim().length() > max)
+            throw BusinessException.badRequest("SHARE_ORDER_ADDRESS_INVALID",
+                    label + "不能为空且长度须在" + max + "字以内");
+    }
+    private static String text(JsonNode node, String field) {
+        JsonNode value = node == null ? null : node.get(field);
+        return value == null || value.isNull() ? null : value.asText();
+    }
+
+    // ------------------------------------------------------------------
+    // Views
+    // ------------------------------------------------------------------
+
+    private static final String LINK_SELECT = """
+            SELECT l.id, l.product_id, p.product_name, p.visibility, l.share_code,
+                   l.title, l.image_url, l.status, l.expire_at, l.created_at,
+                   (SELECT COUNT(*) FROM share_order so
+                     WHERE so.merchant_id=l.merchant_id AND so.share_link_id=l.id)
+                       AS order_count,
+                   (SELECT COUNT(*) FROM share_order so
+                     WHERE so.merchant_id=l.merchant_id AND so.share_link_id=l.id
+                       AND so.status='PENDING_REVIEW') AS pending_count
+            FROM share_link l
+            JOIN product p ON p.merchant_id=l.merchant_id AND p.id=l.product_id
+            """;
+
+    private LinkView linkView(long merchantId, long linkId) {
+        var rows = jdbc.query(LINK_SELECT + " WHERE l.merchant_id=? AND l.id=?",
+                (r, n) -> mapLink(r), merchantId, linkId);
+        if (rows.isEmpty())
+            throw BusinessException.notFound("SHARE_LINK_NOT_FOUND", "分享链接不存在");
+        return rows.get(0);
+    }
+
+    private LinkView linkViewForUpdate(long merchantId, long linkId) {
+        Long id = jdbc.query("SELECT id FROM share_link WHERE merchant_id=? AND id=? FOR UPDATE",
+                r -> r.next() ? r.getLong(1) : null, merchantId, linkId);
+        if (id == null)
+            throw BusinessException.notFound("SHARE_LINK_NOT_FOUND", "分享链接不存在");
+        return linkView(merchantId, linkId);
+    }
+
+    private LinkView mapLink(java.sql.ResultSet r) throws java.sql.SQLException {
+        String code = r.getString("share_code");
+        return new LinkView(r.getLong("id"), r.getLong("product_id"),
+                r.getString("product_name"), r.getString("visibility"), code,
+                r.getString("title"), r.getString("image_url"), r.getString("status"),
+                r.getObject("expire_at", LocalDateTime.class),
+                "/pages/share-order/index?code=" + code,
+                r.getLong("order_count"), r.getLong("pending_count"),
+                r.getObject("created_at", LocalDateTime.class));
+    }
+
+    private static final String CONSUMER_SELECT = """
+            SELECT so.id, so.status, so.amount_input, so.amount_approved, so.freight,
+                   so.remark, so.review_remark, so.sales_order_no,
+                   so.payment_deadline_at, so.created_at,
+                   l.title, l.image_url, p.product_name, p.cover_image_url,
+                   c.customer_no, c.code_status
+            FROM share_order so
+            JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
+            JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id
+            JOIN customer c ON c.merchant_id=so.merchant_id AND c.id=so.customer_id
+            """;
+
+    private ConsumerShareOrderView consumerView(long merchantId, long shareOrderId) {
+        var rows = jdbc.query(CONSUMER_SELECT + " WHERE so.merchant_id=? AND so.id=?",
+                (r, n) -> mapConsumer(r), merchantId, shareOrderId);
+        if (rows.isEmpty())
+            throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
+        return rows.get(0);
+    }
+
+    private ConsumerShareOrderView mapConsumer(java.sql.ResultSet r)
+            throws java.sql.SQLException {
+        BigDecimal approved = r.getBigDecimal("amount_approved");
+        BigDecimal freight = r.getBigDecimal("freight");
+        return new ConsumerShareOrderView(r.getLong("id"), r.getString("status"),
+                r.getString("title") != null ? r.getString("title") : r.getString("product_name"),
+                r.getString("image_url") != null ? r.getString("image_url")
+                        : r.getString("cover_image_url"),
+                r.getBigDecimal("amount_input"), approved, freight,
+                approved == null ? null : approved.add(freight == null ? BigDecimal.ZERO : freight),
+                r.getString("remark"), r.getString("review_remark"),
+                r.getString("sales_order_no"),
+                r.getObject("payment_deadline_at", LocalDateTime.class),
+                r.getString("customer_no"), r.getString("code_status"),
+                r.getObject("created_at", LocalDateTime.class));
+    }
+
+    private static final String ADMIN_SELECT = """
+            SELECT so.id, so.status, so.share_link_id, l.share_code,
+                   so.product_id, p.product_name, p.style_code, p.cover_image_url,
+                   p.visibility, so.sku_id, s.sku_code, s.color_name, s.size_name,
+                   so.customer_id, c.customer_no, c.code_status, c.display_name,
+                   so.quantity, so.amount_input, so.amount_approved, so.freight,
+                   so.remark, so.review_remark, so.address_source,
+                   CAST(so.address_snapshot AS CHAR) AS address_snapshot,
+                   so.sales_order_id, so.sales_order_no, so.payment_deadline_at,
+                   so.reviewer_id, so.reviewed_at, so.created_at
+            FROM share_order so
+            JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
+            JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id
+            LEFT JOIN product_sku s ON s.merchant_id=so.merchant_id AND s.id=so.sku_id
+            JOIN customer c ON c.merchant_id=so.merchant_id AND c.id=so.customer_id
+            """;
+
+    private AdminShareOrderView mapAdmin(java.sql.ResultSet r) throws java.sql.SQLException {
+        JsonNode address = null;
+        try {
+            String raw = r.getString("address_snapshot");
+            if (raw != null) address = json.readTree(raw);
+        } catch (Exception ignored) {
+            // Address snapshot is written by this service; a parse failure
+            // surfaces as a null address rather than breaking the list.
+        }
+        BigDecimal approved = r.getBigDecimal("amount_approved");
+        BigDecimal freight = r.getBigDecimal("freight");
+        return new AdminShareOrderView(r.getLong("id"), r.getString("status"),
+                r.getLong("share_link_id"), r.getString("share_code"),
+                r.getLong("product_id"), r.getString("product_name"),
+                r.getString("style_code"), r.getString("cover_image_url"),
+                r.getString("visibility"), r.getObject("sku_id", Long.class),
+                r.getString("sku_code"), r.getString("color_name"), r.getString("size_name"),
+                r.getLong("customer_id"), r.getString("customer_no"),
+                r.getString("code_status"), r.getString("display_name"),
+                r.getInt("quantity"), r.getBigDecimal("amount_input"), approved, freight,
+                approved == null ? null : approved.add(freight == null ? BigDecimal.ZERO : freight),
+                r.getString("remark"), r.getString("review_remark"),
+                r.getString("address_source"), address,
+                r.getObject("sales_order_id", Long.class), r.getString("sales_order_no"),
+                r.getObject("payment_deadline_at", LocalDateTime.class),
+                r.getObject("reviewer_id", Long.class),
+                r.getObject("reviewed_at", LocalDateTime.class),
+                r.getObject("created_at", LocalDateTime.class));
+    }
+
+    public record LinkCommand(Long productId, String title, String imageUrl, String status,
+                              LocalDateTime expireAt, Boolean markShareOnly) {}
+    public record LinkView(long id, long productId, String productName, String visibility,
+                           String shareCode, String title, String imageUrl, String status,
+                           LocalDateTime expireAt, String sharePath, long orderCount,
+                           long pendingCount, LocalDateTime createdAt) {}
+    public record LandingView(String shareCode, String status, String productName,
+                              String imageUrl) {}
+    public record SubmitCommand(String shareCode, BigDecimal amount, String remark,
+                                String idempotencyKey, Long addressId, String addressSource,
+                                String recipientName, String phone, String province,
+                                String city, String district, String detailAddress,
+                                String postalCode) {}
+    public record SubmitResult(ConsumerShareOrderView order, boolean duplicate) {}
+    public record ConsumerShareOrderView(long id, String status, String productName,
+                                         String imageUrl, BigDecimal amountInput,
+                                         BigDecimal amountApproved, BigDecimal freight,
+                                         BigDecimal payableAmount, String remark,
+                                         String reviewRemark, String salesOrderNo,
+                                         LocalDateTime paymentDeadlineAt, String customerNo,
+                                         String codeStatus, LocalDateTime createdAt) {}
+    public record ReviewCommand(String action, Long skuId, BigDecimal amountApproved,
+                                BigDecimal freight, String reviewRemark) {}
+    public record SkuOption(long skuId, String skuCode, String colorName, String sizeName,
+                            long availableQuantity) {}
+    public record AdminShareOrderView(long id, String status, long shareLinkId, String shareCode,
+                                      long productId, String productName, String styleCode,
+                                      String coverImageUrl, String visibility, Long skuId,
+                                      String skuCode, String colorName, String sizeName,
+                                      long customerId, String customerNo, String codeStatus,
+                                      String customerName, int quantity,
+                                      BigDecimal amountInput, BigDecimal amountApproved,
+                                      BigDecimal freight, BigDecimal payableAmount,
+                                      String remark, String reviewRemark, String addressSource,
+                                      JsonNode address, Long salesOrderId, String salesOrderNo,
+                                      LocalDateTime paymentDeadlineAt, Long reviewerId,
+                                      LocalDateTime reviewedAt, LocalDateTime createdAt) {}
+    public record Page<T>(List<T> items, long total) {}
+}

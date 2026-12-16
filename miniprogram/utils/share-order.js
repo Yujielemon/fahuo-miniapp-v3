@@ -1,0 +1,65 @@
+// 分享单（自填金额+审核）前端工具：状态文案、金额校验、视图模型。
+// 金额无上下限（甲方口径），仅校验 >0 且最多两位小数。
+const STATUS_LABELS = {
+  PENDING_REVIEW: '待审核',
+  PRICE_CONFIRMING: '改价待确认',
+  APPROVED: '已通过，待付款',
+  PAID: '已付款',
+  REJECTED: '已驳回',
+  EXPIRED: '已过期',
+  CANCELLED: '已取消',
+}
+function validateAmount(value) {
+  const text = String(value == null ? '' : value).trim()
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return { ok: false, message: '请输入金额，最多两位小数' }
+  const amount = Number(text)
+  if (!(amount > 0)) return { ok: false, message: '金额必须大于 0' }
+  return { ok: true, amount: amount.toFixed(2) }
+}
+function moneyText(value) {
+  const n = Number(value)
+  return Number.isFinite(n) ? n.toFixed(2) : '—'
+}
+function shareOrderView(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const status = raw.status || ''
+  const amountApproved = raw.amountApproved != null ? raw.amountApproved : raw.approvedAmount
+  const freight = raw.freight != null ? raw.freight : 0
+  const payable = raw.payableAmount != null ? Number(raw.payableAmount) : (amountApproved != null ? Number(amountApproved) + Number(freight || 0) : null)
+  return {
+    id: raw.id,
+    shareOrderNo: raw.shareOrderNo || raw.orderNo || (raw.id != null ? String(raw.id) : ''),
+    productName: raw.productName || '分享商品',
+    coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
+    status,
+    statusLabel: STATUS_LABELS[status] || status || '处理中',
+    amountInputText: moneyText(raw.amountInput != null ? raw.amountInput : raw.amount),
+    amountApprovedText: amountApproved != null ? moneyText(amountApproved) : '',
+    freightText: moneyText(freight),
+    payableText: payable != null && Number.isFinite(payable) ? payable.toFixed(2) : '',
+    remark: raw.remark || '',
+    reviewRemark: raw.reviewRemark || raw.rejectReason || '',
+    salesOrderNo: raw.salesOrderNo || raw.formalOrderNo || '',
+    customerCode: raw.customerNo || raw.customerCode || '',
+    codeStatus: raw.codeStatus || '',
+    createdAtText: typeof raw.createdAt === 'string' ? raw.createdAt.replace('T', ' ').slice(0, 16) : '',
+    canConfirmPrice: status === 'PRICE_CONFIRMING',
+    canCancel: status === 'PENDING_REVIEW' || status === 'PRICE_CONFIRMING',
+    canPay: status === 'APPROVED' && !!(raw.salesOrderNo || raw.formalOrderNo),
+  }
+}
+function linkView(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const status = raw.status || (raw.valid === false ? 'DISABLED' : 'ENABLED')
+  const valid = raw.valid != null ? !!raw.valid : status === 'ENABLED' || status === 'ACTIVE'
+  return {
+    valid,
+    status,
+    productName: raw.productName || raw.title || '',
+    coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
+    title: raw.title || raw.productName || '',
+    existingOrder: shareOrderView(raw.existingOrder || raw.pendingOrder || raw.myPendingOrder),
+    customerServiceWechat: raw.customerServiceWechat || '',
+  }
+}
+module.exports = { STATUS_LABELS, validateAmount, moneyText, shareOrderView, linkView }

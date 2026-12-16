@@ -21,6 +21,14 @@ final class OrderFulfillmentTaskGenerator {
                 "fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason",
                 r->r.next()?new Order(r.getString(1),r.getString(2),r.getString(3),r.getString(4),r.getString(5)):null);
         if(order==null)throw new IllegalStateException("支付订单不存在");
+        // V50: every payment-settlement path (first settlement, duplicate
+        // callback, PAYMENT_REVIEW repair) calls this method inside the
+        // settlement transaction with the order verified PAID/PAID, so this
+        // is the single hook that completes a linked share order and
+        // formalises the temporary customer number. Idempotent; SINGLE
+        // orders (all share orders) return right after it.
+        if("PAID".equals(order.orderStatus())&&"PAID".equals(order.paymentStatus()))
+            ShareOrderHooks.onOrderPaid(jdbc,merchantId,orderId);
         if(!"MULTI".equals(order.mode()))return 0;
         // Duplicate payment callbacks may arrive after fulfillment has advanced.
         // Only the freshly paid, not-yet-fulfilled state is eligible for task creation.

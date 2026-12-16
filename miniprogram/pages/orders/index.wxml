@@ -2,16 +2,36 @@
  <scroll-view scroll-x="{{true}}" class="tabs"><view class="tab-row"><view wx:for="{{tabs}}" wx:key="key" class="tab {{filter===item.key?'active':''}}" data-filter="{{item.key}}" bindtap="selectFilter">{{item.label}}</view></view></scroll-view>
  <view wx:if="{{loginRequired}}" class="state"><view class="state-title">登录后查看订单</view><button class="primary" bindtap="goLogin">微信登录</button></view>
  <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="primary" bindtap="refresh">重新加载</button></view>
- <view wx:elif="{{loading&&!items.length}}" class="state">正在读取订单…</view>
- <view wx:elif="{{loaded&&!items.length}}" class="state"><view class="state-title">暂无此类订单</view><button class="primary" bindtap="goHome">继续选购</button></view>
- <view wx:for="{{items}}" wx:key="orderNo" class="order-card" data-no="{{item.orderNo}}" bindtap="openOrder">
-  <view class="header"><text class="date">{{item.dateText}}</text><text class="status">{{item.statusLabel}}</text></view>
-  <view class="number">订单号 {{item.orderNo}}</view>
-  <view class="goods"><view class="snapshot-icon">▤</view><view class="goods-body"><view class="name">{{item.productName||'订单商品'}}</view><view class="hint">{{item.styleCode}} {{item.skuCode}}</view><view class="hint">共 {{item.lineCount}} 种 · {{item.totalQuantity}} 件</view></view></view>
-  <view class="amount"><text>订单应付（含运费）</text><text class="price">¥{{item.payableText}}</text></view>
-  <view wx:if="{{item.paymentStatus==='PAID'}}" class="hint paid">历史实付 ¥{{item.paidText}}（退款以详情为准）</view>
-  <view class="actions"><button class="detail-btn" data-no="{{item.orderNo}}" catchtap="openOrder">{{item.category==='UNPAID'&&!item.deadlineElapsed?'查看并付款':item.category==='SHIPPED'?'查看物流及详情':'查看详情'}}</button></view>
- </view>
- <view wx:if="{{items.length}}" class="footer"><view wx:if="{{loading}}">加载中…</view><view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view><button wx:elif="{{hasMore}}" class="more" bindtap="loadMore">加载更多</button><view wx:else>已显示当前分类全部订单</view></view>
+ <block wx:else>
+  <view wx:if="{{shareOrders.length}}" class="share-section">
+   <view class="share-heading">分享单审核</view>
+   <view wx:for="{{shareOrders}}" wx:key="id" class="order-card share-card">
+    <view class="header"><text class="date">{{item.createdAtText}}</text><text class="status">{{item.statusLabel}}</text></view>
+    <view class="goods"><view class="snapshot-icon">▤</view><view class="goods-body"><view class="name">{{item.productName}}</view><view class="hint">填写金额 ¥{{item.amountInputText}}</view></view></view>
+    <view wx:if="{{item.amountApprovedText}}" class="amount"><text>审核金额（含运费 ¥{{item.freightText}}）</text><text class="price">¥{{item.payableText}}</text></view>
+    <view wx:if="{{item.status==='PRICE_CONFIRMING'}}" class="hint warn">商家调整了金额，请确认新价格后继续，或拒绝并取消本单。</view>
+    <view wx:if="{{item.status==='REJECTED'&&item.reviewRemark}}" class="hint warn">驳回原因：{{item.reviewRemark}}</view>
+    <view wx:if="{{item.status==='EXPIRED'}}" class="hint">审核通过后未在时限内付款，本单已过期，如需购买请联系客服重新下单。</view>
+    <view wx:if="{{item.customerCode}}" class="hint">客户编号 {{item.customerCode}}{{item.codeStatus==='TEMPORARY'?'（临时，付款后保留）':''}}</view>
+    <view class="actions">
+     <button wx:if="{{item.canConfirmPrice}}" class="detail-btn" data-id="{{item.id}}" data-accept="true" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">确认新价格</button>
+     <button wx:if="{{item.canConfirmPrice}}" class="ghost-btn" data-id="{{item.id}}" data-accept="false" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">拒绝改价</button>
+     <button wx:if="{{item.canPay}}" class="detail-btn" data-no="{{item.salesOrderNo}}" bindtap="payShareOrder">去付款</button>
+     <button wx:if="{{item.canCancel&&!item.canConfirmPrice}}" class="ghost-btn" data-id="{{item.id}}" disabled="{{shareBusyId!=null}}" bindtap="cancelShare">取消本单</button>
+    </view>
+   </view>
+  </view>
+  <view wx:if="{{loading&&!items.length}}" class="state">正在读取订单…</view>
+  <view wx:elif="{{loaded&&!items.length&&!shareOrders.length}}" class="state"><view class="state-title">暂无此类订单</view><button class="primary" bindtap="goHome">继续选购</button></view>
+  <view wx:for="{{items}}" wx:key="orderNo" class="order-card" data-no="{{item.orderNo}}" bindtap="openOrder">
+   <view class="header"><text class="date">{{item.dateText}}</text><text class="status">{{item.statusLabel}}</text></view>
+   <view class="number">订单号 {{item.orderNo}}</view>
+   <view class="goods"><view class="snapshot-icon">▤</view><view class="goods-body"><view class="name">{{item.productName||'订单商品'}}</view><view class="hint">{{item.styleCode}} {{item.skuCode}}</view><view class="hint">共 {{item.lineCount}} 种 · {{item.totalQuantity}} 件</view></view></view>
+   <view class="amount"><text>订单应付（含运费）</text><text class="price">¥{{item.payableText}}</text></view>
+   <view wx:if="{{item.paymentStatus==='PAID'}}" class="hint paid">历史实付 ¥{{item.paidText}}（退款以详情为准）</view>
+   <view class="actions"><button class="detail-btn" data-no="{{item.orderNo}}" catchtap="openOrder">{{item.category==='UNPAID'&&!item.deadlineElapsed?'查看并付款':item.category==='SHIPPED'?'查看物流及详情':'查看详情'}}</button></view>
+  </view>
+  <view wx:if="{{items.length}}" class="footer"><view wx:if="{{loading}}">加载中…</view><view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view><button wx:elif="{{hasMore}}" class="more" bindtap="loadMore">加载更多</button><view wx:else>已显示当前分类全部订单</view></view>
+ </block>
  <bottom-nav current="orders" />
 </view>

@@ -34,14 +34,8 @@ const router = createRouter({
         {
           path: 'dashboard',
           name: 'dashboard',
-          component: () => import('../views/dashboard/todo.vue'),
+          component: () => import('../views/dashboard/index.vue'),
           meta: { title: '工作台' },
-        },
-        {
-          path: 'system',
-          name: 'system',
-          component: () => import('../views/system/index.vue'),
-          meta: { title: '系统管理' },
         },
         {
           path: 'analytics',
@@ -80,6 +74,24 @@ const router = createRouter({
           meta: { title: '商品分享统计', permission: 'PRODUCT_SHARE_READ' },
         },
         {
+          path: 'share-links',
+          name: 'share-links',
+          component: () => import('../views/share-links/index.vue'),
+          meta: { title: '分享链接', permission: 'SHARE_LINK_MANAGE' },
+        },
+        {
+          path: 'share-orders',
+          name: 'share-orders',
+          component: () => import('../views/share-orders/index.vue'),
+          meta: { title: '分享单审核', permission: 'SHARE_ORDER_REVIEW' },
+        },
+        {
+          path: 'order-export',
+          name: 'order-export',
+          component: () => import('../views/order-export/index.vue'),
+          meta: { title: '订单导出', permission: 'ORDER_EXPORT' },
+        },
+        {
           path: 'price-quote',
           name: 'price-quote',
           component: () => import('../views/price-quote/index.vue'),
@@ -110,36 +122,6 @@ const router = createRouter({
           meta: { title: '多仓履约任务', permission: 'SHIPPING_READ' },
         },
         {
-          path: 'cost-center',
-          name: 'cost-center',
-          component: () => import('../views/cost-center/index.vue'),
-          meta: { title: '成本及订单贡献', permission: 'COST_READ' },
-        },
-        {
-          path: 'finance-center',
-          name: 'finance-center',
-          component: () => import('../views/finance-center/index.vue'),
-          meta: { title: '财务中心', permission: 'FINANCE_READ' },
-        },
-        {
-          path: 'aftersale-cases',
-          name: 'aftersale-cases',
-          component: () => import('../views/aftersale-cases/index.vue'),
-          meta: { title: '售后及退款审批', permission: 'AFTERSALE_CASE_READ' },
-        },
-        {
-          path: 'aftersale',
-          name: 'aftersale',
-          component: () => import('../views/aftersale/index.vue'),
-          meta: { title: '退款库存恢复', permission: 'AFTERSALE_READ' },
-        },
-        {
-          path: 'purchase',
-          name: 'purchase',
-          component: () => import('../views/purchase/index.vue'),
-          meta: { title: '采购及供应商', permission: 'PURCHASE_READ' },
-        },
-        {
           path: 'warehouse',
           name: 'warehouse',
           component: () => import('../views/warehouse/index.vue'),
@@ -168,6 +150,42 @@ const router = createRouter({
           name: 'reconciliation',
           component: () => import('../views/reconciliation/index.vue'),
           meta: { title: '支付对账中心', permission: 'RECONCILIATION_READ' },
+        },
+        {
+          path: 'aftersale-cases',
+          name: 'aftersale-cases',
+          component: () => import('../views/aftersale-cases/index.vue'),
+          meta: { title: '售后及退款审批', permission: 'AFTERSALE_CASE_READ' },
+        },
+        {
+          path: 'aftersale',
+          name: 'aftersale',
+          component: () => import('../views/aftersale/index.vue'),
+          meta: { title: '退款库存恢复', permission: 'AFTERSALE_READ' },
+        },
+        {
+          path: 'purchase',
+          name: 'purchase',
+          component: () => import('../views/purchase/index.vue'),
+          meta: { title: '采购及供应商', permission: 'PURCHASE_READ' },
+        },
+        {
+          path: 'cost-center',
+          name: 'cost-center',
+          component: () => import('../views/cost-center/index.vue'),
+          meta: { title: '成本及订单贡献', permission: 'COST_READ' },
+        },
+        {
+          path: 'finance-center',
+          name: 'finance-center',
+          component: () => import('../views/finance-center/index.vue'),
+          meta: { title: '财务中心', permission: 'FINANCE_READ' },
+        },
+        {
+          path: 'system',
+          name: 'system',
+          component: () => import('../views/system/index.vue'),
+          meta: { title: '系统管理' },
         },
         {
           path: 'payment-exceptions',

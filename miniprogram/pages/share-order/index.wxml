@@ -1,0 +1,66 @@
+<view class="page">
+  <view wx:if="{{loading}}" class="state-card">正在加载…</view>
+  <view wx:elif="{{invalid}}" class="section-card invalid">
+    <view class="section-heading">链接已失效</view>
+    <view class="hint">该分享链接已停用或过期，请联系客服重新获取。</view>
+    <view wx:if="{{merchantWechatId}}" class="hint">客服微信：{{merchantWechatId}} <text class="link" bindtap="copyMerchantWechat">复制</text></view>
+  </view>
+  <view wx:elif="{{error}}" class="error-card">{{error}}<button class="refresh" bindtap="load">重新加载</button></view>
+  <block wx:elif="{{link}}">
+    <view class="section-card product">
+      <image wx:if="{{link.coverImageUrl}}" class="cover" src="{{link.coverImageUrl}}" mode="aspectFill" />
+      <view class="product-name">{{link.productName}}</view>
+      <view class="hint">请填写您确认的商品金额，运费以审核后账单为准。</view>
+    </view>
+
+    <view wx:if="{{submittedOrder || existingOrder}}" class="section-card">
+      <view class="section-heading">{{submittedOrder ? '提交成功' : '已有待审核单'}}</view>
+      <view class="row"><text>状态</text><text class="status">{{(submittedOrder || existingOrder).statusLabel}}</text></view>
+      <view class="row"><text>填写金额</text><text>¥{{(submittedOrder || existingOrder).amountInputText}}</text></view>
+      <view wx:if="{{(submittedOrder || existingOrder).customerCode}}" class="row"><text>客户编号</text><text>{{(submittedOrder || existingOrder).customerCode}}{{(submittedOrder || existingOrder).codeStatus === 'TEMPORARY' ? '（临时，付款后保留）' : ''}}</text></view>
+      <view class="hint">审核结果可在「我的订单」查看，审核通过后在订单页付款。</view>
+      <button class="primary" bindtap="goMyShareOrders">查看我的订单</button>
+    </view>
+
+    <block wx:else>
+      <view class="section-card">
+        <view class="section-heading">商品金额</view>
+        <view class="amount-row"><text class="yuan">¥</text><input class="amount-input" type="digit" value="{{amount}}" placeholder="请输入金额" bindinput="inputAmount" /></view>
+        <view class="field-label">备注（选填）</view>
+        <textarea class="remark" maxlength="500" value="{{remark}}" placeholder="如颜色、数量等补充说明" bindinput="inputRemark" />
+      </view>
+
+      <view class="section-card">
+        <view class="section-heading">收货地址</view>
+        <view wx:for="{{addresses}}" wx:key="id" class="address-option {{!manualVisible && selectedAddressId === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="selectAddress">
+          <view class="address-content">
+            <view class="address-recipient">{{item.recipientName}}　{{item.phone}}</view>
+            <view class="address-text">{{item.province}}{{item.city}}{{item.district}}{{item.detailAddress}}</view>
+          </view>
+          <text wx:if="{{item.isDefault}}" class="default-tag">默认</text>
+        </view>
+        <view class="address-actions">
+          <button class="ghost" bindtap="importWechatAddress">从微信导入地址</button>
+          <button class="ghost" bindtap="showManual">手动填写地址</button>
+        </view>
+        <block wx:if="{{manualVisible}}">
+          <view class="field-label">收货人</view>
+          <input class="form-input" data-field="recipientName" maxlength="64" value="{{manual.recipientName}}" placeholder="姓名" bindinput="inputManual" />
+          <view class="field-label">联系电话</view>
+          <input class="form-input" data-field="phone" maxlength="24" value="{{manual.phone}}" placeholder="手机号或联系电话" bindinput="inputManual" />
+          <view class="field-label">省 / 市 / 区</view>
+          <view class="region-row">
+            <input class="form-input region" data-field="province" maxlength="64" value="{{manual.province}}" placeholder="省" bindinput="inputManual" />
+            <input class="form-input region" data-field="city" maxlength="64" value="{{manual.city}}" placeholder="市" bindinput="inputManual" />
+            <input class="form-input region" data-field="district" maxlength="64" value="{{manual.district}}" placeholder="区/县" bindinput="inputManual" />
+          </view>
+          <view class="field-label">详细地址</view>
+          <input class="form-input" data-field="detailAddress" maxlength="255" value="{{manual.detailAddress}}" placeholder="街道、门牌号等" bindinput="inputManual" />
+        </block>
+      </view>
+
+      <button class="primary submit" loading="{{submitting}}" disabled="{{submitting}}" bindtap="submit">提交，等待审核</button>
+      <button class="ghost share" open-type="share">转发给朋友</button>
+    </block>
+  </block>
+</view>

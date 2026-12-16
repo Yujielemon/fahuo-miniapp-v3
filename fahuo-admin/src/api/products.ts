@@ -2,6 +2,8 @@ import type { AxiosResponse } from 'axios'
 import { http } from './http'
 import type { ApiResponse } from './types'
 
+export type ProductVisibility = 'PUBLIC' | 'SHARE_ONLY'
+
 export interface ProductPage {
   items: ProductListItem[]
   total: number
@@ -19,6 +21,7 @@ export interface ProductListItem {
   sortOrder: number
   coverImageUrl: string | null
   basePrice: number | null
+  visibility: ProductVisibility
   skuCount: number
   activeSkuCount: number
   updatedAt: string
@@ -55,6 +58,7 @@ export interface ProductDetail {
   detailContent: string | null
   coverImageUrl: string | null
   basePrice: number | null
+  visibility: ProductVisibility
   status: number
   sortOrder: number
   updatedAt: string
@@ -78,6 +82,7 @@ export interface ProductSavePayload {
   description: string
   detailContent: string
   coverImageUrl: string
+  visibility?: ProductVisibility
   sortOrder: number
 }
 
@@ -139,22 +144,6 @@ export const productApi = {
     const response = await http.put<ApiResponse<void>>(
       `/v1/admin/products/${id}`,
       payload
-    )
-    unwrap(response)
-  },
-
-  async setProductBasePrice(id: number, basePrice: string | null): Promise<void> {
-    const response = await http.put<ApiResponse<void>>(
-      `/v1/admin/products/${id}/base-price`,
-      { basePrice }
-    )
-    unwrap(response)
-  },
-
-  async setSkuBasePrice(skuId: number, basePrice: string | null): Promise<void> {
-    const response = await http.put<ApiResponse<void>>(
-      `/v1/admin/skus/${skuId}/base-price`,
-      { basePrice }
     )
     unwrap(response)
   },
