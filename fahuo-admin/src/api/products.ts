@@ -148,6 +148,22 @@ export const productApi = {
     unwrap(response)
   },
 
+  async setProductBasePrice(id: number, basePrice: string | null): Promise<void> {
+    const response = await http.put<ApiResponse<void>>(
+      `/v1/admin/products/${id}/base-price`,
+      { basePrice }
+    )
+    unwrap(response)
+  },
+
+  async setSkuBasePrice(skuId: number, basePrice: string | null): Promise<void> {
+    const response = await http.put<ApiResponse<void>>(
+      `/v1/admin/skus/${skuId}/base-price`,
+      { basePrice }
+    )
+    unwrap(response)
+  },
+
   async publish(id: number): Promise<void> {
     const response = await http.post<ApiResponse<void>>(
       `/v1/admin/products/${id}/publish`

@@ -304,8 +304,14 @@ class ShareOrderExportIntegrationTest {
                 new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
                         new BigDecimal("100.00"), BigDecimal.ZERO, null));
         assertEquals("APPROVED", reviewed.status());
-        f.jdbc().update("UPDATE sales_order SET payment_deadline_at=NOW(3)-INTERVAL 1 MINUTE WHERE id=?",
-                reviewed.salesOrderId());
+        // ck_sales_order_payment_deadline requires deadline > created_at,
+        // so backdate both (same pattern as V40R4BusinessPressureTest).
+        f.jdbc().update("""
+                UPDATE sales_order
+                SET created_at=DATE_SUB(NOW(3),INTERVAL 16 MINUTE),
+                    payment_deadline_at=DATE_SUB(NOW(3),INTERVAL 1 MINUTE)
+                WHERE id=?
+                """, reviewed.salesOrderId());
         var tx = new TransactionTemplate(
                 new DataSourceTransactionManager(f.jdbc().getDataSource()));
         Integer closed = tx.execute(s -> f.orders().closeExpiredOrders());
@@ -342,10 +348,15 @@ class ShareOrderExportIntegrationTest {
     @Test
     void exportDedupReexportAndTrackingBackfill() {
         Fixture f = fixture();
-        long id = submit(f, "100.00", "share-export-key-1").order().id();
+        // Submitted 110 = approved 100 + freight 10, so the total is not
+        // raised and review converts directly (a raised total would park
+        // in PRICE_CONFIRMING with salesOrderId null).
+        long id = submit(f, "110.00", "share-export-key-1").order().id();
         var reviewed = f.share().review(f.merchantId(), f.actorId(), id,
                 new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
                         new BigDecimal("100.00"), new BigDecimal("10.00"), null));
+        assertEquals("APPROVED", reviewed.status());
+        assertNotNull(reviewed.salesOrderId());
         paySalesOrder(f, reviewed.salesOrderId(), new BigDecimal("110.00"));
 
         var pool = f.exports().pool(f.merchantId(), LocalDate.now(), "SHARE", false, 1, 20);
