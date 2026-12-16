@@ -75,6 +75,7 @@ public class AdminSystemService {
   if(p.permissions().contains("AFTERSALE_CASE_READ"))append(out,m,u,"AFTERSALE","待审核售后","/aftersale-cases","SELECT id FROM aftersale_case WHERE merchant_id=? AND status='PENDING' ORDER BY id DESC LIMIT 50");
   if(p.permissions().contains("PAYMENT_EXCEPTION_READ"))append(out,m,u,"PAYMENT","付款异常订单","/payment-exceptions","SELECT id FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW' ORDER BY id DESC LIMIT 50");
   if(p.permissions().contains("PURCHASE_READ"))append(out,m,u,"PURCHASE","待审核采购单","/purchase","SELECT id FROM purchase_order WHERE merchant_id=? AND status='PENDING' ORDER BY id DESC LIMIT 50");
+  if(p.permissions().contains("SHARE_ORDER_REVIEW"))append(out,m,u,"SHARE_ORDER","待审核分享单","/share-orders","SELECT id FROM share_order WHERE merchant_id=? AND status='PENDING_REVIEW' ORDER BY id DESC LIMIT 50");
   return out;
  }
  private void append(List<Notice> out,long m,long u,String kind,String title,String route,String query){
@@ -88,11 +89,12 @@ public class AdminSystemService {
   long m=p.merchantId();List<String> perms=p.permissions();
   Long waiting=perms.contains("SHIPPING_READ")?count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAID' AND payment_status='PAID' AND fulfillment_status IN ('UNFULFILLED','PACKED')",List.of(m)):null;
   Long aftersale=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM aftersale_case WHERE merchant_id=? AND status='PENDING'",List.of(m)):null;
-  Long refundManual=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND (manual_required=1 OR (superseded=0 AND status='ABNORMAL'))",List.of(m)):null;
+  Long refundManual=perms.contains("AFTERSALE_CASE_READ")?count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND superseded=0 AND (manual_required=1 OR status='ABNORMAL')",List.of(m)):null;
   Long paymentReview=perms.contains("PAYMENT_EXCEPTION_READ")?count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW'",List.of(m)):null;
   Long lowStock=perms.contains("WAREHOUSE_READ")?count("SELECT COUNT(*) FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1 WHERE i.merchant_id=? AND i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty",List.of(m)):null;
   Long labelUnknown=perms.contains("LOGISTICS_READ")?count("SELECT (SELECT COUNT(*) FROM logistics_label_order WHERE merchant_id=? AND status='UNKNOWN')+(SELECT COUNT(*) FROM logistics_package_label_order WHERE merchant_id=? AND status='UNKNOWN')",List.of(m,m)):null;
-  return new Todos(waiting,aftersale,refundManual,paymentReview,lowStock,labelUnknown);
+  Long shareOrderPending=perms.contains("SHARE_ORDER_REVIEW")?count("SELECT COUNT(*) FROM share_order WHERE merchant_id=? AND status='PENDING_REVIEW'",List.of(m)):null;
+  return new Todos(waiting,aftersale,refundManual,paymentReview,lowStock,labelUnknown,shareOrderPending);
  }
  private long count(String q,List<?> a){return Objects.requireNonNull(jdbc.queryForObject(q,Long.class,a.toArray()));}
  private void paging(int p,int s){if(p<1||p>100000||s<1||s>100)bad("SYSTEM_PAGE","分页无效");}
@@ -107,6 +109,6 @@ public class AdminSystemService {
  public record Session(long id,long staffId,String username,LocalDateTime createdAt,LocalDateTime expiresAt){}
  public record Audit(long id,long operatorId,String module,String action,String targetType,Long targetId,String description,LocalDateTime createdAt){}
  public record Notice(String key,String title,long targetId,String route,boolean read){}
- public record Todos(Long waitingShipment,Long aftersalePending,Long refundManual,Long paymentReview,Long lowStock,Long labelUnknown){}
+ public record Todos(Long waitingShipment,Long aftersalePending,Long refundManual,Long paymentReview,Long lowStock,Long labelUnknown,Long shareOrderPending){}
  public record Page<T>(List<T> items,long total){}
 }

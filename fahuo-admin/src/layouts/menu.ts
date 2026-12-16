@@ -7,9 +7,12 @@ import {
   CreditCard,
   DataAnalysis,
   DataLine,
+  DocumentChecked,
+  Download,
   Goods,
   House,
   Key,
+  Link,
   List,
   Money,
   Odometer,
@@ -36,18 +39,14 @@ import {
 
 /**
  * 左侧工具栏菜单配置（V51 整合）。
- *
- * 这里只维护「分组、顺序、图标、徽标映射」；
- * 页面标题与权限码以路由 meta 为唯一来源（见 AdminLayout 中按 path 解析），
- * 新增页面时：加路由（含 meta.title / meta.permission）+ 在此加一行。
- * 路由路径、权限码、权限种子均不在此定义，也不会因菜单重组而变化。
+ * 菜单项标题与权限取自路由 meta（AdminLayout 按 path 解析），此处只配分组/顺序/图标/徽标。
  */
-
 export type MenuBadgeKey =
   | 'waitingShipment'
   | 'pendingRefunds'
   | 'paymentReview'
   | 'lowStock'
+  | 'sharePendingReview'
 
 export interface MenuItemConfig {
   path: string
@@ -73,25 +72,28 @@ export const menuGroups: MenuGroupConfig[] = [
     ],
   },
   {
-    key: 'product-price',
+    key: 'orders-customers',
+    title: '订单与客户',
+    icon: Tickets,
+    items: [
+      { path: '/orders', icon: List },
+      { path: '/share-orders', icon: DocumentChecked, badge: 'sharePendingReview' },
+      { path: '/order-export', icon: Download },
+      { path: '/customers', icon: Avatar },
+    ],
+  },
+  {
+    key: 'products-prices',
     title: '商品与价格',
     icon: Goods,
     items: [
       { path: '/products', icon: Shop },
+      { path: '/share-links', icon: Link },
       { path: '/price-center', icon: PriceTag },
       { path: '/customer-prices', icon: User },
       { path: '/livestream-prices', icon: VideoCamera },
       { path: '/price-quote', icon: Coin },
       { path: '/share-analytics', icon: Share },
-    ],
-  },
-  {
-    key: 'order-customer',
-    title: '订单与客户',
-    icon: Tickets,
-    items: [
-      { path: '/orders', icon: List },
-      { path: '/customers', icon: Avatar },
     ],
   },
   {

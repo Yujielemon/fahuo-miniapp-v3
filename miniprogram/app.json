@@ -10,7 +10,8 @@
     "pages/order-detail/index",
     "pages/orders/index",
     "pages/logistics/index",
-    "pages/aftersale/index"
+    "pages/aftersale/index",
+    "pages/share-order/index"
   ],
   "window": {
     "navigationBarTitleText": "发货小程序",

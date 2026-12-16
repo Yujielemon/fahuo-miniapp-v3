@@ -271,6 +271,44 @@ public class AdminShippingService {
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
         return outcome.row();
     }
+    /**
+     * V50: tracking-number backfill after an external (Qianniu/Cainiao)
+     * waybill import. The parcel was already labelled outside the system,
+     * so this creates the shipping task when absent, records the pack check
+     * against the full order quantities, and confirms shipment with the
+     * imported carrier/tracking number - all in one transaction, reusing
+     * the exact guards of create/pack/ship (fulfillable order, active
+     * warehouse, waybill uniqueness, label conflicts). A failure rolls the
+     * whole row back; the import reports it per row.
+     */
+    public Row shipExternalImport(long m,String no,long actor,ShipCommand c){
+        return tx.execute(s->{
+            Row current=create(m,no,actor);
+            if("SHIPPED".equals(current.taskStatus())){
+                // Idempotent re-import of the same number; a different one
+                // is rejected by ship() below via the PACKED gate, so check
+                // explicitly for a clear error.
+                String existingCarrier=current.carrierCode();
+                try{existingCarrier=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(existingCarrier);}
+                catch(RuntimeException ignored){}
+                String incoming=c==null?null:c.carrierCode();
+                try{incoming=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(incoming);}
+                catch(RuntimeException ignored){}
+                if(Objects.equals(existingCarrier,incoming)
+                        &&c!=null&&Objects.equals(current.trackingNo(),
+                            c.trackingNo()==null?null:c.trackingNo().trim().toUpperCase(Locale.ROOT)))
+                    return current;
+                bad("SHIPPING_ALREADY_SHIPPED","订单已发货，回填单号与已发货单号不一致");
+            }
+            List<CheckItem> checks=items(m,current.orderId()).stream()
+                    .map(i->new CheckItem(i.itemId(),i.quantity())).toList();
+            pack(m,no,actor,checks);
+            Row shipped=ship(m,no,actor,c);
+            Task t=requireTask(m,current.orderId());
+            event(m,t.id(),actor,"EXTERNAL_IMPORT","千牛/菜鸟导出打单后单号回填导入发货");
+            return shipped;
+        });
+    }
     public List<BatchResult> batch(long m,long actor,List<BatchItem> requests){
         if(requests==null||requests.isEmpty()||requests.size()>20)bad("SHIPPING_BATCH_INVALID","每批1至20个订单");
         Set<String> seen=new HashSet<>();

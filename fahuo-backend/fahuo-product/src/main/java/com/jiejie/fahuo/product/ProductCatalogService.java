@@ -68,6 +68,7 @@ public class ProductCatalogService {
                 WHERE m.merchant_code = ?
                   AND p.status = 1
                   AND p.deleted = 0
+                  AND p.visibility = 'PUBLIC'
                   AND (p.product_name LIKE ? ESCAPE '\\\\' OR p.style_code LIKE ? ESCAPE '\\\\' OR matched_sku.id IS NOT NULL)
                 ORDER BY CASE WHEN p.style_code = ? OR matched_sku.sku_code = ? THEN 0 ELSE 1 END, p.sort_order DESC, p.id DESC
                 LIMIT 30
@@ -107,7 +108,7 @@ public class ProductCatalogService {
                 SELECT a.id FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.status=1
                 ORDER BY a.sort_order ASC,a.id ASC LIMIT 1
             ) AND s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.status=1
-            WHERE m.merchant_code=? AND p.status=1 AND p.deleted=0
+            WHERE m.merchant_code=? AND p.status=1 AND p.deleted=0 AND p.visibility='PUBLIC'
             """+cursor+" ORDER BY p.sort_order DESC,p.id DESC LIMIT ?";
         Object[] args=afterId==null?new Object[]{merchantCode,size+1}:new Object[]{merchantCode,afterSort,afterSort,afterId,size+1};
         List<CatalogItem> rows=jdbcTemplate.query(sql,(rs,n)->{
@@ -134,6 +135,7 @@ public class ProductCatalogService {
                   AND m.merchant_code = ?
                   AND p.status = 1
                   AND p.deleted = 0
+                  AND p.visibility = 'PUBLIC'
                 """;
 
         List<ProductRow> products = jdbcTemplate.query(productSql, (rs, rowNum) -> new ProductRow(
@@ -211,6 +213,7 @@ public class ProductCatalogService {
                   AND s.status = 1
                   AND p.status = 1
                   AND p.deleted = 0
+                  AND p.visibility = 'PUBLIC'
                 """;
 
         List<SkuDetail> rows = jdbcTemplate.query(sql, (rs, rowNum) -> new SkuDetail(

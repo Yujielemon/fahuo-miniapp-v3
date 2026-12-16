@@ -2,6 +2,8 @@ import type { AxiosResponse } from 'axios'
 import { http } from './http'
 import type { ApiResponse } from './types'
 
+export type ProductVisibility = 'PUBLIC' | 'SHARE_ONLY'
+
 export interface ProductPage {
   items: ProductListItem[]
   total: number
@@ -19,6 +21,7 @@ export interface ProductListItem {
   sortOrder: number
   coverImageUrl: string | null
   basePrice: number | null
+  visibility: ProductVisibility
   skuCount: number
   activeSkuCount: number
   updatedAt: string
@@ -55,6 +58,7 @@ export interface ProductDetail {
   detailContent: string | null
   coverImageUrl: string | null
   basePrice: number | null
+  visibility: ProductVisibility
   status: number
   sortOrder: number
   updatedAt: string
@@ -78,6 +82,7 @@ export interface ProductSavePayload {
   description: string
   detailContent: string
   coverImageUrl: string
+  visibility?: ProductVisibility
   sortOrder: number
 }
 

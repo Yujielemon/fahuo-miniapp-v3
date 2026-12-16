@@ -371,6 +371,179 @@ public class ConsumerOrderService {
         return loadOrder(principal, orderId);
     }
 
+
+    /**
+     * V50: converts an approved share order into a normal sales order at the
+     * reviewed amount. This is the internal, non-cart creation path: it
+     * deliberately bypasses the price centre (the consumer-entered amount,
+     * fixed by review, IS the price) and the product on-shelf/visibility
+     * gates (share-only products may be unlisted), but reuses the same
+     * single-warehouse reservation, inventory audit, order-number and
+     * 15-minute payment-deadline rules as checkout, so payment settlement,
+     * expiry close and fulfilment need no share-specific branches.
+     * Must run inside the caller's transaction (share-order review /
+     * price confirmation), which already holds the share_order row lock.
+     * Stock shortage raises ORDER_STOCK_NOT_ENOUGH and rolls the review
+     * back to PENDING_REVIEW; the caller records the todo.
+     */
+    public ShareCreatedOrder createShareOrder(ShareOrderCommand command) {
+        if (command == null || command.merchantId() <= 0 || command.customerId() <= 0
+                || command.skuId() <= 0 || command.quantity() < 1 || command.quantity() > 999
+                || command.amountApproved() == null || command.amountApproved().signum() <= 0
+                || command.freight() == null || command.freight().signum() < 0
+                || command.idempotencyKey() == null || command.idempotencyKey().isBlank())
+            throw BusinessException.badRequest("SHARE_ORDER_CONVERT_INVALID", "分享单转单参数无效");
+        long merchantId = command.merchantId();
+        WarehouseStockLocks.merchantShared(jdbc, merchantId);
+        // Idempotent replay: the same share order converting twice returns
+        // the original sales order (uk_share_order_sales_order is the fence
+        // on the share side, uk_sales_order_idempotency on this side).
+        var previous = jdbc.query("""
+                SELECT id, order_no, payment_deadline_at FROM sales_order
+                WHERE merchant_id=? AND customer_id=? AND idempotency_key=? LIMIT 1
+                """, (r, n) -> new ShareCreatedOrder(r.getLong(1), r.getString(2),
+                        r.getTimestamp(3).toLocalDateTime()),
+                merchantId, command.customerId(), command.idempotencyKey());
+        if (!previous.isEmpty()) return previous.get(0);
+
+        // Real product/SKU behind the card; SKU must be enabled and belong to
+        // the reviewed product. Product status/visibility are not gates here.
+        var skuRows = jdbc.query("""
+                SELECT p.id, p.product_name, p.style_code, s.sku_code,
+                       s.color_name, s.size_name, s.specification_json
+                FROM product_sku s
+                JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
+                WHERE s.merchant_id=? AND s.id=? AND s.status=1 AND p.deleted=0
+                FOR SHARE
+                """, (r, n) -> new ShareSkuRow(r.getLong(1), r.getString(2), r.getString(3),
+                        r.getString(4), r.getString(5), r.getString(6), r.getString(7)),
+                merchantId, command.skuId());
+        if (skuRows.isEmpty())
+            throw BusinessException.conflict("SHARE_ORDER_SKU_UNAVAILABLE",
+                    "审核选定的规格不存在或已停用，请补齐规格后重新审核");
+        ShareSkuRow sku = skuRows.get(0);
+        if (command.productId() > 0 && sku.productId() != command.productId())
+            throw BusinessException.conflict("SHARE_ORDER_SKU_MISMATCH",
+                    "审核选定的规格不属于分享商品");
+
+        // Single warehouse that can fulfil the whole quantity, default
+        // warehouse first (cross-warehouse rule: prefer one warehouse).
+        WarehouseStockLocks.checkoutWarehouses(jdbc, merchantId, List.of(command.skuId()));
+        List<Long> warehouseIds = jdbc.queryForList("""
+                SELECT i.warehouse_id
+                FROM inventory i
+                JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                WHERE i.merchant_id=? AND i.sku_id=? AND i.on_hand_qty-i.reserved_qty>=?
+                ORDER BY w.is_default DESC, w.sort_order ASC, w.id ASC
+                """, Long.class, merchantId, command.skuId(), command.quantity());
+        if (warehouseIds.isEmpty())
+            throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
+                    "分享单库存不足，待补货后重新审核");
+        long warehouseId = warehouseIds.get(0);
+        int reserved = jdbc.update("""
+                UPDATE inventory
+                SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
+                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                  AND on_hand_qty-reserved_qty>=?
+                """, command.quantity(), merchantId, warehouseId, command.skuId(),
+                command.quantity());
+        if (reserved != 1)
+            throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
+                    "分享单库存刚刚发生变化，请重新审核");
+
+        LocalDateTime createdAt = jdbc.queryForObject(
+                "SELECT NOW(3)", (rs, rowNum) -> rs.getTimestamp(1).toLocalDateTime());
+        LocalDateTime paymentDeadlineAt = createdAt.plusMinutes(PAYMENT_TIMEOUT_MINUTES);
+        String orderNo = generateOrderNo(createdAt);
+        BigDecimal itemAmount = command.amountApproved();
+        BigDecimal payableAmount = itemAmount.add(command.freight());
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("recipientName", command.recipientName());
+        snapshot.put("phone", command.phone());
+        snapshot.put("province", command.province());
+        snapshot.put("city", command.city());
+        snapshot.put("district", command.district());
+        snapshot.put("detailAddress", command.detailAddress());
+        snapshot.put("postalCode", command.postalCode());
+        jdbc.update("""
+                INSERT INTO sales_order
+                    (merchant_id, order_no, customer_id, address_id, warehouse_id, fulfillment_mode,
+                     idempotency_key, confirmation_fingerprint, order_status, payment_status,
+                     fulfillment_status, source, currency, item_amount, discount_amount,
+                     shipping_fee, payable_amount, paid_amount, recipient_name_snapshot,
+                     recipient_phone_snapshot, address_snapshot, remark, created_at,
+                     payment_deadline_at)
+                VALUES (?, ?, ?, ?, ?, 'SINGLE', ?, NULL, 'PENDING_PAYMENT', 'UNPAID',
+                        'UNFULFILLED', 'SHARE', 'CNY', ?, 0.00, ?, ?, 0.00, ?, ?, ?, ?, ?, ?)
+                """,
+                merchantId, orderNo, command.customerId(), command.addressId(), warehouseId,
+                command.idempotencyKey(), itemAmount, command.freight(), payableAmount,
+                command.recipientName(), command.phone(), writeJson(snapshot),
+                command.remark(), Timestamp.valueOf(createdAt),
+                Timestamp.valueOf(paymentDeadlineAt));
+        Long orderId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+
+        Map<String, Object> specification = new LinkedHashMap<>();
+        specification.put("colorName", sku.colorName());
+        specification.put("sizeName", sku.sizeName());
+        try {
+            specification.put("specification", sku.specificationJson() == null
+                    ? objectMapper.createObjectNode()
+                    : objectMapper.readTree(sku.specificationJson()));
+        } catch (JsonProcessingException exception) {
+            specification.put("specification", sku.specificationJson());
+        }
+        Map<String, Object> priceSnapshot = new LinkedHashMap<>();
+        priceSnapshot.put("source", "SHARE_ORDER_REVIEW");
+        priceSnapshot.put("shareOrderId", command.shareOrderId());
+        priceSnapshot.put("amountInput", command.amountInput());
+        priceSnapshot.put("amountApproved", itemAmount);
+        priceSnapshot.put("freight", command.freight());
+        BigDecimal unitPrice = itemAmount.divide(
+                BigDecimal.valueOf(command.quantity()), 2, java.math.RoundingMode.HALF_UP);
+        jdbc.update("""
+                INSERT INTO sales_order_item
+                    (merchant_id, order_id, product_id, sku_id,
+                     product_name_snapshot, style_code_snapshot, sku_code_snapshot,
+                     specification_snapshot, unit_price, quantity, line_amount,
+                     price_source_snapshot, price_quote_snapshot)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'SHARE_ORDER_REVIEW', ?)
+                """,
+                merchantId, orderId, sku.productId(), command.skuId(),
+                sku.productName(), sku.styleCode(), sku.skuCode(),
+                writeJson(specification), unitPrice, command.quantity(), itemAmount,
+                writeJson(priceSnapshot));
+        Long orderItemId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+        jdbc.update("""
+                INSERT INTO sales_order_item_reservation
+                    (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
+                VALUES (?, ?, ?, ?, ?, ?, 'RESERVED')
+                """, merchantId, orderId, orderItemId, warehouseId, command.skuId(),
+                command.quantity());
+        InventoryTxnAudit.record(jdbc, merchantId, warehouseId, command.skuId(),
+                "RESERVE", 0, command.quantity(), "SALES_ORDER", orderId,
+                "分享单审核转单库存预占", "SYSTEM", null, false);
+        log.info("share order {} converted to sales order {} payable {}",
+                command.shareOrderId(), orderNo, payableAmount);
+        return new ShareCreatedOrder(orderId, orderNo, paymentDeadlineAt);
+    }
+
+    private record ShareSkuRow(long productId, String productName, String styleCode,
+                               String skuCode, String colorName, String sizeName,
+                               String specificationJson) {}
+
+    public record ShareOrderCommand(long merchantId, long customerId, long shareOrderId,
+                                    long productId, long skuId, int quantity,
+                                    BigDecimal amountInput, BigDecimal amountApproved,
+                                    BigDecimal freight, Long addressId,
+                                    String recipientName, String phone, String province,
+                                    String city, String district, String detailAddress,
+                                    String postalCode, String remark,
+                                    String idempotencyKey) {}
+
+    public record ShareCreatedOrder(long orderId, String orderNo,
+                                    LocalDateTime paymentDeadlineAt) {}
+
     private record ExistingOrder(long id,String fingerprint,String remark){}
     // Stable digest of exactly the data used to create an order. Not an authorization token.
     private String fingerprint(ConsumerPrincipal p,List<CartLine> lines,Map<String,QuoteLine> prices,AddressView address,BigDecimal shipping){
@@ -602,6 +775,10 @@ public class ConsumerOrderService {
                 SET status='RELEASED', updated_at=NOW(3)
                 WHERE merchant_id=? AND order_id=? AND status='RESERVED'
                 """, order.merchantId(), order.orderId());
+        // V50: a share order behind this sales order ends EXPIRED (deadline)
+        // or CANCELLED (consumer cancel), and its temporary customer number
+        // is voided when nothing else keeps it alive. Same transaction.
+        ShareOrderHooks.onOrderClosedUnpaid(jdbc, order.merchantId(), order.orderId(), requireExpired);
         return true;
     }
 
@@ -621,6 +798,7 @@ public class ConsumerOrderService {
                 SELECT ci.id AS cart_item_id, ci.sku_id, ci.quantity, ci.livestream_activity_id,
                        p.id AS product_id, p.product_name, p.style_code,
                        p.status AS product_status, p.deleted AS product_deleted,
+                       p.visibility AS product_visibility,
                        s.sku_code, s.color_name, s.size_name, s.specification_json,
                        s.status AS sku_status,
                        COALESCE(NULLIF(s.image_url, ''), p.cover_image_url) AS image_url
@@ -650,6 +828,7 @@ public class ConsumerOrderService {
                             activityId,
                             rs.getInt("product_status") == 1
                                     && rs.getInt("product_deleted") == 0
+                                    && "PUBLIC".equals(rs.getString("product_visibility"))
                                     && rs.getInt("sku_status") == 1
                     );
                 }, principal.merchantId(), cartIds.get(0));
