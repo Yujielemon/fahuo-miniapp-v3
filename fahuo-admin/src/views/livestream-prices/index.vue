@@ -16,7 +16,7 @@ const shareDialogVisible = ref(false)
 const shareLoading = ref(false)
 const shareLinks = ref<Array<{ productId: number; productName: string; skuId: number | null; skuCode: string; activityPrice: number; shareId: string; path: string }>>([])
 const shareActivityId = ref<number | null>(null)
-const loading = ref(false)
+const loading = ref(true)
 const rows = ref<LivestreamActivity[]>([])
 const statusFilter = ref<number | undefined>()
 const dialogVisible = ref(false)
@@ -258,7 +258,7 @@ onMounted(() => { void load() })
         </el-form-item>
       </el-form>
 
-      <el-table v-loading="loading" :data="rows" row-key="id">
+      <el-table v-loading="loading" :data="rows" row-key="id" show-header style="min-height: 240px">
         <el-table-column prop="activityCode" label="活动编码" min-width="130" />
         <el-table-column prop="activityName" label="活动名称" min-width="160" />
         <el-table-column label="活动时间" min-width="300">
@@ -283,7 +283,7 @@ onMounted(() => { void load() })
             </el-button>
           </template>
         </el-table-column>
-        <template #empty><el-empty description="暂无直播活动" /></template>
+        <template #empty><el-empty v-if="!loading" description="暂无直播活动" /></template>
       </el-table>
     </el-card>
 
