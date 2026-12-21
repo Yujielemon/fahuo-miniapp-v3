@@ -4,7 +4,7 @@
 .tab-row { display: flex; gap: 14rpx; }
 .tab { padding: 14rpx 26rpx; border-radius: 999rpx; background: #FFFFFF; color: #475569; font-size: 25rpx; line-height: 1.4; font-weight: 500; }
 .tab.active { background: #2563EB; color: #FFFFFF; font-weight: 700; }
-.state { padding: 70rpx 24rpx; text-align: center; color: #94A3B8; font-size: 26rpx; }
+.state { margin: 24rpx 0; padding: 52rpx 28rpx; border-radius: 20rpx; background: #FFFFFF; text-align: center; color: #94A3B8; font-size: 26rpx; box-sizing: border-box; }
 .state-title { color: #0F172A; font-size: 30rpx; font-weight: 700; margin-bottom: 22rpx; }
 .primary { background: #2563EB; color: #FFFFFF; border-radius: 14rpx; font-size: 27rpx; display: flex; align-items: center; justify-content: center; line-height: 1; padding: 0; margin: 0 auto; min-width: 320rpx; height: 88rpx; min-height: 88rpx; box-sizing: border-box; text-align: center; }
 .share-heading { color: #0F172A; font-size: 28rpx; font-weight: 700; margin: 6rpx 0 14rpx; }
