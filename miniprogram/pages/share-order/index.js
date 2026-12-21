@@ -19,7 +19,7 @@ function loginCode() {
 Page({
   data: {
     code: '', loading: true, submitting: false, error: '', invalid: false,
-    link: null, existingOrder: null, submittedOrder: null,
+    link: null, existingOrder: null, submittedOrder: null, displayOrder: null,
     amount: '', remark: '',
     addresses: [], selectedAddressId: null, addressSource: 'EXISTING',
     manual: emptyManual(), manualVisible: false,
@@ -43,7 +43,7 @@ Page({
       await this.ensureLogin()
       const link = linkView(payload(await getShareLink(this.data.code)))
       if (!link || !link.valid) { this.setData({ loading: false, invalid: true, link: null }); return }
-      this.setData({ link, existingOrder: link.existingOrder, loading: false })
+      this.setData({ link, existingOrder: link.existingOrder, displayOrder: link.existingOrder || null, loading: false })
       await Promise.all([this.loadAddresses(), this.loadExisting()])
     } catch (e) {
       // 链接不存在/停用/过期后端以 404/410 返回时按失效处理，不暴露商品信息
@@ -57,7 +57,7 @@ Page({
       const rows = payload(await listMyShareOrders())
       const live = (Array.isArray(rows) ? rows : []).map(shareOrderView).filter(Boolean)
         .find(o => ['PENDING_REVIEW', 'PRICE_CONFIRMING', 'APPROVED'].includes(o.status) && o.productName === this.data.link.productName)
-      if (live) this.setData({ existingOrder: live })
+      if (live) this.setData({ existingOrder: live, displayOrder: this.data.submittedOrder || live })
     } catch (_) {}
   },
   async loadAddresses() {
@@ -126,7 +126,7 @@ Page({
       const result = payload(await createShareOrder(body))
       const order = shareOrderView(result.order || result)
       if (result.duplicate) wx.showToast({ title: '已有待审核单', icon: 'none' })
-      this.setData({ submittedOrder: order, existingOrder: order })
+      this.setData({ submittedOrder: order, existingOrder: order, displayOrder: order })
       if (!result.duplicate) wx.showToast({ title: '已提交，等待审核', icon: 'success' })
     } catch (e) {
       // 已有待审核单：后端 409 时重新拉取落地页展示原单（Q6 默认）
