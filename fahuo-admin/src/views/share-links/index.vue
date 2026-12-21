@@ -132,7 +132,7 @@ onMounted(load)
             <el-radio value="PUBLIC">公开</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="有效期至"><el-date-picker v-model="form.expireAt" type="datetime" value-format="YYYY-MM-DDTHH:mm:ss" placeholder="不填为长期有效" style="width: 100%" /></el-form-item>
+        <el-form-item label="有效期至"><el-date-picker v-model="form.expireAt" type="datetime" placement="bottom-end" value-format="YYYY-MM-DDTHH:mm:ss" placeholder="不填为长期有效" style="width: 100%" /></el-form-item>
         <el-alert v-if="createdPath" :title="'已生成小程序 path：' + createdPath" type="success" :closable="false" />
       </el-form>
       <template #footer>
