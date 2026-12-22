@@ -34,7 +34,7 @@ const router = createRouter({
         {
           path: 'dashboard',
           name: 'dashboard',
-          component: () => import('../views/dashboard/index.vue'),
+          component: () => import('../views/dashboard/todo.vue'),
           meta: { title: '工作台' },
         },
         {
