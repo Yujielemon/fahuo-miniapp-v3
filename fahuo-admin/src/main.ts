@@ -4,6 +4,7 @@ import ElementPlus from 'element-plus'
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 
 import 'element-plus/dist/index.css'
+import 'spinkit/spinkit.min.css'
 import './styles/index.scss'
 
 import App from './App.vue'
