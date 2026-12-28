@@ -9,10 +9,21 @@ function options(skus,key,subset){
  })
 }
 function selection(skus,color,size,preferred){
+ // 只展示实际存在的颜色/尺码组合：不存在的尺码直接隐藏，不再灰色占位
+ if(skus.length&&!skus.some(s=>norm(s.colorName)===color)){
+  const first=skus.find(s=>stock(s)>0)||skus[0]
+  color=norm(first.colorName)
+ }
+ const colorRows=skus.filter(s=>norm(s.colorName)===color)
+ if(colorRows.length&&!colorRows.some(s=>norm(s.sizeName)===size)){
+  // 切换颜色后当前尺码不存在：自动选中该颜色第一个可用尺码
+  const first=colorRows.find(s=>stock(s)>0)||colorRows[0]
+  size=norm(first.sizeName)
+ }
  const candidates=skus.filter(s=>same(s,color,size))
  const selectedSku=candidates.find(s=>String(s.id)===String(preferred))||(candidates.length===1?candidates[0]:null)
- const colors=options(skus,'colorName',skus)
- const sizes=options(skus,'sizeName',skus.filter(s=>norm(s.colorName)===color))
+ const colors=options(skus,'colorName',skus).filter(x=>!x.disabled)
+ const sizes=options(colorRows,'sizeName',colorRows).filter(x=>!x.disabled)
  return {selectedColor:color,selectedSize:size,selectedSku,candidates,colorOptions:colors,sizeOptions:sizes,
   showColors:colors.length>1||colors.some(x=>x.value!==''),showSizes:sizes.length>1||sizes.some(x=>x.value!=='')}
 }
