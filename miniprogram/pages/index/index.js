@@ -4,8 +4,18 @@ const { getAccessToken } = require('../../utils/request')
 const { normalize, payload, productUrl, decorate, applyQuotes } = require('../../utils/catalog')
 Page({
   data: { keyword:'', products:[], loading:false, error:'', moreError:'', hasMore:false, loaded:false },
-  onShow() { this.refreshCatalog() },
-  onHide() { this._badgeSeq=(this._badgeSeq||0)+1;this._seq = (this._seq || 0) + 1; this._cursor = null },
+  onShow() {
+    // 从商品详情返回时页面未销毁：保留已加载列表和滚动位置，不清空重拉。
+    // 首次进入（未加载）或加载失败无数据时才拉取；手动下拉可强制刷新。
+    if (this.data.loaded && this.data.products.length) { if (this.data.loading) this.setData({ loading:false }); this.restoreScroll(); return }
+    this.refreshCatalog()
+  },
+  onPageScroll(e) { this._scrollTop = e.scrollTop },
+  restoreScroll() {
+    const top = this._scrollTop || 0
+    if (top > 0) wx.pageScrollTo({ scrollTop: top, duration: 0 })
+  },
+  onHide() { this._badgeSeq=(this._badgeSeq||0)+1;this._seq = (this._seq || 0) + 1 },
   onUnload() { this.onHide() },
   onPullDownRefresh() { this.refreshCatalog().finally(() => wx.stopPullDownRefresh()) },
   onReachBottom() { this.loadMore() },

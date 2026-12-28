@@ -30,7 +30,18 @@ Component({
     switchTab(e) {
       const key = e.currentTarget.dataset.key
       const target = this.data.items.find(item => item.key === key)
-      if (!target || key === this.data.current) return
+      if (!target) return
+      if (key === this.data.current) {
+        // 已在当前页：双击「首页」回到顶部，单击不重置滚动位置
+        const now = Date.now()
+        if (key === 'home' && now - (this._lastHomeTap || 0) < 300) {
+          this._lastHomeTap = 0
+          wx.pageScrollTo({ scrollTop: 0, duration: 300 })
+        } else {
+          this._lastHomeTap = now
+        }
+        return
+      }
       wx.reLaunch({ url: target.path })
     },
     async refreshCartCount() {
