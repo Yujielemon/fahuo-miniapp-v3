@@ -44,13 +44,16 @@ export const useBrandingStore = defineStore('branding', () => {
     } catch { /* keep default */ }
   }
 
-  async function save(name: string, logo: File | null, removeLogo: boolean): Promise<void> {
+  async function save(name: string, logo: File | null, removeLogo: boolean, onProgress?: (percent: number) => void): Promise<void> {
     const form = new FormData()
     form.append('systemName', name)
     if (logo) form.append('logo', logo)
     form.append('removeLogo', String(removeLogo))
     const { data } = await http.put<ApiResponse<Branding>>('/v1/system/settings/branding', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: (event) => {
+        if (onProgress && event.total) onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)))
+      },
     })
     if (data.code !== 'SUCCESS') throw new Error(data.message)
     apply(data.data)

@@ -539,7 +539,7 @@ String refund=null;
         return jdbc.query("""
             SELECT COALESCE(s.base_price,p.base_price) FROM product_sku s
             JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
-            WHERE s.merchant_id=? AND s.id=?
+            WHERE s.merchant_id=? AND s.id=? AND s.deleted=0
             """,r->r.next()?r.getBigDecimal(1):null,m,skuId);
     }
     /**
@@ -569,7 +569,7 @@ String refund=null;
             var sku=jdbc.query("""
                 SELECT s.product_id,s.status FROM product_sku s
                 JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
-                WHERE s.merchant_id=? AND s.id=? AND p.status=1 AND p.deleted=0
+                WHERE s.merchant_id=? AND s.id=? AND s.deleted=0 AND p.status=1 AND p.deleted=0
                 """,r->r.next()?new long[]{r.getLong(1),r.getLong(2)}:null,m,exchangeSkuId);
             if(sku==null||sku[1]!=1)bad("AFTERSALE_EXCHANGE","换入商品不可用");
             BigDecimal newPrice=exchangePrice(m,p.customerId(),sku[0],exchangeSkuId);

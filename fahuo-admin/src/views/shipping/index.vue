@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
@@ -115,7 +116,7 @@ async function createKuaidi100Label(){
       )
       weight=result.value.trim()?Number(result.value):null
     }
-    const payload={orderNo,carrierCode:carrier.value||null,requestKey:crypto.randomUUID(),weight,cargo:'服装',remark:null}
+    const payload={orderNo,carrierCode:carrier.value||null,requestKey:newRequestKey(),weight,cargo:'服装',remark:null}
     const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/label-orders',payload)
     if(data.code!=='SUCCESS')throw new Error(data.message)
     carrier.value=data.data.carrierCode;tracking.value=data.data.trackingNo;labelUrl.value=data.data.labelUrl

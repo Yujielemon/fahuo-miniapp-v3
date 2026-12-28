@@ -50,6 +50,7 @@ public class ProductCatalogService {
                         FROM product_sku active_sku
                         WHERE active_sku.merchant_id = p.merchant_id
                           AND active_sku.product_id = p.id
+                          AND active_sku.deleted = 0
                           AND active_sku.status = 1
                     ) AS has_available_sku
                 FROM product p
@@ -60,6 +61,7 @@ public class ProductCatalogService {
                         SELECT candidate.id FROM product_sku candidate
                         WHERE candidate.merchant_id = p.merchant_id
                           AND candidate.product_id = p.id
+                          AND candidate.deleted = 0
                           AND candidate.sku_code LIKE ? ESCAPE '\\\\'
                           AND candidate.status = 1
                         ORDER BY CASE WHEN candidate.sku_code = ? THEN 0 ELSE 1 END, candidate.sort_order ASC, candidate.id ASC
@@ -102,12 +104,12 @@ public class ProductCatalogService {
         String sql="""
             SELECT p.id,p.product_name,p.style_code,p.cover_image_url,p.sort_order,
                 s.id AS sku_id,s.sku_code,s.color_name,s.size_name,s.image_url,
-                (SELECT COUNT(*) FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.status=1) AS sku_count
+                (SELECT COUNT(*) FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.deleted=0 AND a.status=1) AS sku_count
             FROM product p JOIN sys_merchant m ON m.id=p.merchant_id AND m.status=1
             LEFT JOIN product_sku s ON s.id=(
-                SELECT a.id FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.status=1
+                SELECT a.id FROM product_sku a WHERE a.merchant_id=p.merchant_id AND a.product_id=p.id AND a.deleted=0 AND a.status=1
                 ORDER BY a.sort_order ASC,a.id ASC LIMIT 1
-            ) AND s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.status=1
+            ) AND s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.deleted=0 AND s.status=1
             WHERE m.merchant_code=? AND p.status=1 AND p.deleted=0 AND p.visibility='PUBLIC'
             """+cursor+" ORDER BY p.sort_order DESC,p.id DESC LIMIT ?";
         Object[] args=afterId==null?new Object[]{merchantCode,size+1}:new Object[]{merchantCode,afterSort,afterSort,afterId,size+1};
@@ -171,7 +173,7 @@ public class ProductCatalogService {
                         FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
                 FROM product_sku s
-                WHERE s.merchant_id = ? AND s.product_id = ? AND s.status = 1
+                WHERE s.merchant_id = ? AND s.product_id = ? AND s.deleted = 0 AND s.status = 1
                 ORDER BY s.sort_order ASC, s.id ASC
                 """, (rs, rowNum) -> new ProductSku(
                 rs.getLong("id"),
@@ -210,6 +212,7 @@ public class ProductCatalogService {
                 INNER JOIN sys_merchant m ON m.id = s.merchant_id AND m.status = 1
                 WHERE s.id = ?
                   AND m.merchant_code = ?
+                  AND s.deleted = 0
                   AND s.status = 1
                   AND p.status = 1
                   AND p.deleted = 0

@@ -22,6 +22,8 @@ const emit = defineEmits<{
 
 const fileInput = ref<HTMLInputElement>()
 const uploading = ref(false)
+const uploadPercent = ref(0)
+const uploadLabel = ref('')
 
 const urls = computed<string[]>(() => {
   if (Array.isArray(props.modelValue)) return props.modelValue
@@ -57,12 +59,23 @@ async function handleFilesSelected(event: Event): Promise<void> {
   }
 
   uploading.value = true
+  uploadPercent.value = 0
   const uploaded: string[] = []
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0) || 1
+  let doneBytes = 0
   try {
-    for (const file of files) {
-      const result = await productApi.uploadImage(file, props.usage)
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i]
+      uploadLabel.value = files.length > 1 ? `正在上传第 ${i + 1} / ${files.length} 张` : '正在上传'
+      const result = await productApi.uploadImage(file, props.usage, (percent) => {
+        uploadPercent.value = Math.min(100, Math.round(((doneBytes + (file.size * percent) / 100) / totalBytes) * 100))
+      })
+      doneBytes += file.size
+      uploadPercent.value = Math.round((doneBytes / totalBytes) * 100)
       uploaded.push(result.url)
     }
+    uploadPercent.value = 100
+    uploadLabel.value = '上传完成'
 
     if (props.multiple) {
       emit('update:modelValue', [...urls.value, ...uploaded])
@@ -76,7 +89,7 @@ async function handleFilesSelected(event: Event): Promise<void> {
     }
     ElMessage.error(getErrorMessage(error))
   } finally {
-    uploading.value = false
+    setTimeout(() => { uploading.value = false; uploadPercent.value = 0; uploadLabel.value = '' }, 800)
   }
 }
 
@@ -130,11 +143,15 @@ function removeImage(index: number): void {
         :disabled="disabled || uploading"
         @click="chooseFiles"
       >
-        <span class="upload-symbol">{{ uploading ? '…' : '+' }}</span>
-        <span>{{ uploading ? '上传中' : '选择图片' }}</span>
+        <span class="upload-symbol">{{ uploading ? `${uploadPercent}%` : '+' }}</span>
+        <span>{{ uploading ? uploadLabel : '选择图片' }}</span>
       </button>
     </div>
 
+    <div v-if="uploading" class="upload-progress">
+      <el-progress :percentage="uploadPercent" :status="uploadPercent >= 100 ? 'success' : undefined" />
+      <span>{{ uploadLabel }} {{ uploadPercent }}%</span>
+    </div>
     <p class="upload-hint">
       {{ multiple ? `最多 ${limit} 张，` : '' }}支持 JPG、PNG、WebP，单张不超过 10MB
     </p>
@@ -201,6 +218,7 @@ function removeImage(index: number): void {
   line-height: 1;
 }
 
+.upload-progress { max-width: 320px; margin-top: 8px; font-size: 12px; color: #606266; }
 .upload-hint {
   margin: 7px 0 0;
   color: #909399;

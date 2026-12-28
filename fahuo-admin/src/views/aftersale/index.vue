@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {onMounted,reactive,ref} from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {http} from '../../api/http'
 import type {ApiResponse} from '../../api/types'
@@ -14,7 +15,7 @@ const labels:Record<string,string>={PENDING:'待复核',APPROVED:'已恢复库�
 let seq=0
 async function load(){const n=++seq;loading.value=true;try{const {data}=await http.get<ApiResponse<Page>>(base,{params:{status:status.value||undefined,page:page.value,pageSize:20}});if(data.code!=='SUCCESS')throw new Error(data.message);if(n===seq){rows.value=data.data.items;total.value=data.data.total}}catch(e){if(n===seq){rows.value=[];total.value=0;ElMessage.error(getErrorMessage(e))}}finally{if(n===seq)loading.value=false}}
 function search(){page.value=1;void load()}
-function begin(){Object.assign(form,{orderNo:'',requestKey:crypto.randomUUID(),reason:'',physicalChecked:false});dialog.value=true}
+function begin(){Object.assign(form,{orderNo:'',requestKey:newRequestKey(),reason:'',physicalChecked:false});dialog.value=true}
 async function post(path:string,body:unknown){const {data}=await http.post<ApiResponse<Restock>>(base+path,body);if(data.code!=='SUCCESS')throw new Error(data.message);return data.data}
 async function submit(){if(busy.value||!form.physicalChecked)return;busy.value=true;try{await post('',form);dialog.value=false;ElMessage.success('待独立复核，尚未恢复库存');await load()}catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
 async function review(row:Restock,approve:boolean){if(busy.value)return;busy.value=true;try{if(approve)await ElMessageBox.confirm('确认全额退款成功、未发货或已完整退回，全部实物已回原仓且可售，没有通过其他途径恢复过库存。','独立实物复核');const r=await ElMessageBox.prompt('填写核实凭证及说明','售后复核',{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入1至255字'});await post('/'+row.id+'/review',{approve,physicalChecked:approve,note:r.value});ElMessage.success('复核完成');await load()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}

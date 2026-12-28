@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
@@ -145,7 +146,7 @@ async function startPicking(){
 function openPackageEditor(parcel?:PackageRow){
   const current=workspace.value;if(!current)return
   editingPackageId.value=parcel?.packageId??null
-  packageRequestKey.value=parcel? '' : crypto.randomUUID().replaceAll('-','')
+  packageRequestKey.value=parcel? '' : newRequestKey().replaceAll('-','')
   packageWeight.value=parcel?.weightKg??undefined
   const values:Record<number,number|undefined>={}
   for(const allocation of current.allocations)values[allocation.orderItemId]=0
@@ -154,7 +155,7 @@ function openPackageEditor(parcel?:PackageRow){
   packageEditorVisible.value=true
 }
 function refreshCreateRequestKey(){
-  if(editingPackageId.value===null)packageRequestKey.value=crypto.randomUUID().replaceAll('-','')
+  if(editingPackageId.value===null)packageRequestKey.value=newRequestKey().replaceAll('-','')
 }
 function maxPackageQuantity(orderItemId:number):number{
   const allocation=workspace.value?.allocations.find(x=>x.orderItemId===orderItemId)
@@ -217,7 +218,7 @@ async function openWaybillManager(parcel:PackageRow){
   labelWeight.value=parcel.weightKg??undefined
   labelCargo.value='服装'
   labelRemark.value=''
-  labelRequestKey.value=crypto.randomUUID().replaceAll('-','')
+  labelRequestKey.value=newRequestKey().replaceAll('-','')
   waybillVisible.value=true
   if(!carriers.value.length){
     try{
@@ -254,7 +255,7 @@ async function applyPackageLabel(){
     )
     if(data.code!=='SUCCESS')throw new Error(data.message)
     ElMessage.success('包裹电子面单申请已处理')
-    labelRequestKey.value=crypto.randomUUID().replaceAll('-','')
+    labelRequestKey.value=newRequestKey().replaceAll('-','')
     await refreshWaybillData()
     await open(task.fulfillmentId)
   }catch(e){ElMessage.error(getErrorMessage(e))}

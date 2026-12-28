@@ -35,7 +35,7 @@ public class SchemeEPricingService {
                        s.id AS sku_id, s.sku_code, s.base_price AS sku_base_price
                 FROM product_sku s
                 JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
-                WHERE s.merchant_id=? AND s.id=? AND s.status=1
+                WHERE s.merchant_id=? AND s.id=? AND s.deleted=0 AND s.status=1
                   AND p.status=1 AND p.deleted=0
                 """, (rs, rowNum) -> new ProductPriceBase(
                 rs.getLong("product_id"), rs.getString("product_name"),

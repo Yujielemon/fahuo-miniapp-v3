@@ -326,7 +326,7 @@ public class ConsumerCartService {
                 FROM product_sku s
                 JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
                 JOIN sys_merchant m ON m.id=s.merchant_id AND m.status=1
-                WHERE s.merchant_id=? AND s.id=? AND s.status=1
+                WHERE s.merchant_id=? AND s.id=? AND s.deleted=0 AND s.status=1
                   AND p.status=1 AND p.deleted=0 AND p.visibility='PUBLIC' AND m.merchant_code=?
                 """, Long.class, merchantId, skuId, merchantCode);
         if (ids.isEmpty()) {
@@ -399,7 +399,7 @@ public class ConsumerCartService {
                        ci.livestream_activity_id,
                        p.id AS product_id, p.product_name, p.style_code, p.status AS product_status,
                        p.deleted AS product_deleted, p.visibility AS product_visibility,
-                       s.sku_code, s.color_name, s.size_name, s.status AS sku_status,
+                       s.sku_code, s.color_name, s.size_name, s.status AS sku_status, s.deleted AS sku_deleted,
                        COALESCE(NULLIF(s.image_url, ''), p.cover_image_url) AS image_url
                 FROM consumer_cart_item ci
                 JOIN product_sku s
@@ -425,6 +425,7 @@ public class ConsumerCartService {
                     rs.getBoolean("is_selected"),
                     activityId,
                     rs.getInt("sku_status") == 1
+                            && rs.getInt("sku_deleted") == 0
                             && rs.getInt("product_status") == 1
                             && rs.getInt("product_deleted") == 0
                             && "PUBLIC".equals(rs.getString("product_visibility")));

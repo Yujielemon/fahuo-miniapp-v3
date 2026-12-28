@@ -55,7 +55,7 @@ public class ProductShareTrackingService {
         if (command.skuId() != null) {
             Integer skuExists = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM product_sku
-                    WHERE merchant_id=? AND product_id=? AND id=? AND status=1
+                    WHERE merchant_id=? AND product_id=? AND id=? AND deleted=0 AND status=1
                     """, Integer.class, merchantId, command.productId(), command.skuId());
             if (skuExists == null || skuExists != 1) {
                 throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在或已停用");

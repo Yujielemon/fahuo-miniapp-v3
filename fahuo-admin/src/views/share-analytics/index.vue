@@ -5,6 +5,7 @@ import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
+import NumberFlow from '@number-flow/vue'
 
 interface ShareRow {
   productId: number
@@ -34,8 +35,8 @@ const date = (value: Date) => {
 const from = ref(date(new Date(Date.now() - 6 * 86400000)))
 const to = ref(date(new Date()))
 const visitRatio = computed(() => report.value && report.value.shareCount
-  ? (report.value.openCount / report.value.shareCount * 100).toFixed(1) + '%'
-  : '—')
+  ? report.value.openCount / report.value.shareCount * 100
+  : null)
 const sourceLabel = (value: string) => value === 'LIVESTREAM' ? '直播活动' : '商品详情'
 const rowKey = (row: ShareRow) => row.productId + ':' + row.shareSource + ':' + row.shareChannel
 const channelLabel = (value: string) => ({
@@ -93,13 +94,13 @@ onMounted(() => { void load() })
 
     <el-row v-if="report" :gutter="14">
       <el-col :xs="12" :sm="8">
-        <el-card shadow="never" class="metric"><span>分享发起次数</span><strong>{{ report.shareCount }}</strong></el-card>
+        <el-card shadow="never" class="metric"><span>分享发起次数</span><strong><NumberFlow :value="report.shareCount" locales="zh-CN" /></strong></el-card>
       </el-col>
       <el-col :xs="12" :sm="8">
-        <el-card shadow="never" class="metric"><span>分享链接访问次数</span><strong>{{ report.openCount }}</strong></el-card>
+        <el-card shadow="never" class="metric"><span>分享链接访问次数</span><strong><NumberFlow :value="report.openCount" locales="zh-CN" /></strong></el-card>
       </el-col>
       <el-col :xs="12" :sm="8">
-        <el-card shadow="never" class="metric"><span>访问/分享发起比例</span><strong>{{ visitRatio }}</strong></el-card>
+        <el-card shadow="never" class="metric"><span>访问/分享发起比例</span><strong><template v-if="visitRatio === null">—</template><NumberFlow v-else :value="visitRatio" :format="{ minimumFractionDigits: 1, maximumFractionDigits: 1 }" suffix="%" locales="zh-CN" /></strong></el-card>
       </el-col>
     </el-row>
 

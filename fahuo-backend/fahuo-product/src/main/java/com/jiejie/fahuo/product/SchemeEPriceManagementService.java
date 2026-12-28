@@ -419,7 +419,7 @@ public class SchemeEPriceManagementService {
         }
         Integer skuCount = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM product_sku
-                WHERE merchant_id=? AND product_id=? AND id=?
+                WHERE merchant_id=? AND product_id=? AND id=? AND deleted=0
                 """, Integer.class, merchantId, productId, skuId);
         if (skuCount == null || skuCount == 0) {
             throw BusinessException.badRequest("SKU_PRODUCT_MISMATCH", "所选规格不属于当前商品");

@@ -5,6 +5,8 @@ import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
+import NumberFlow from '@number-flow/vue'
+import SpinLoading from '../../components/SpinLoading.vue'
 
 /**
  * 工作台待办概览（V51）。
@@ -91,7 +93,7 @@ onMounted(load)
       <div class="welcome">
         <div>
           <h2>欢迎回来，{{ auth.user?.displayName || '管理员' }}</h2>
-          <span>待办概览 · 北京时间 {{ day(new Date()) }}<template v-if="todos"> · 共 {{ total }} 项待处理</template></span>
+          <span>待办概览 · 北京时间 {{ day(new Date()) }}<template v-if="todos"> · 共 <NumberFlow :value="total" locales="zh-CN" /> 项待处理</template></span>
         </div>
         <div class="actions">
           <el-button class="refresh-button" :loading="loading" @click="load">刷新</el-button>
@@ -100,8 +102,8 @@ onMounted(load)
       </div>
     </el-card>
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <el-card v-if="loading && !todos" v-loading="loading" shadow="never" style="min-height: 100px">
-      正在读取待办数据
+    <el-card v-if="loading && !todos" shadow="never">
+      <SpinLoading text="正在读取待办数据" />
     </el-card>
     <el-row v-else :gutter="12">
       <el-col v-for="c in cards" :key="c.key" :xs="12" :sm="8" :xl="6" class="metric">
@@ -112,7 +114,7 @@ onMounted(load)
           @click="router.push(c.path)"
         >
           <div class="hint">{{ c.label }}</div>
-          <strong class="value" :class="(c.value ?? 0) > 0 ? `tone-${c.tone}` : 'tone-zero'">{{ c.value === null ? '—' : c.value }}</strong>
+          <strong class="value" :class="(c.value ?? 0) > 0 ? `tone-${c.tone}` : 'tone-zero'"><template v-if="c.value === null">—</template><NumberFlow v-else :value="c.value" locales="zh-CN" /></strong>
           <div class="hint">{{ c.hint }}</div>
         </el-card>
       </el-col>

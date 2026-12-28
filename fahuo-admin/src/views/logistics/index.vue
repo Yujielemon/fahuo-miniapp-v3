@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {onMounted,ref,reactive} from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {http} from '../../api/http'
 import {getErrorMessage} from '../../api/error'
@@ -34,7 +35,7 @@ function cancelKuaidi100(row:Waybill){void run(async()=>{const r=await ElMessage
 function reprintKuaidi100(row:Waybill){void run(async()=>{await ElMessageBox.confirm('复打会重新提交平台打印任务，请先确认旧面单是否已输出。','快递100复打');await post<Waybill>('/kuaidi100/waybills/'+row.id+'/reprint');ElMessage.success('复打任务已提交，实际打印结果以平台回调为准')})}
 function sync(row:Waybill){void run(async()=>{const r=await post<Waybill>('/waybills/'+row.id+'/sync');if(r.syncStatus==='SUCCESS')ElMessage.success('已同步轨迹');else ElMessage.warning('同步失败，保留上次轨迹')})}
 function retrySubscription(row:Waybill){void run(async()=>{const r=await post<{status:string;attemptCount:number;maxAttempts:number}>('/kuaidi100/waybills/'+row.id+'/subscription-retry');ElMessage.success('轨迹订阅已重新排队：'+r.status+'（'+r.attemptCount+'/'+r.maxAttempts+'）');await load()})}
-function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMessageBox.prompt('填写打印或补打原因；请先核实旧打印结果。','申请'+(kind==='LOCAL'?'本地':'云端')+'打印',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写原因'});await post<Job>('/prints',{waybillId:row.id,mode:kind,requestKey:crypto.randomUUID(),reason:r.value});tab.value='prints';mode.value=kind;status.value='';page.value=1;ElMessage.success('任务已入队，尚未打印')})}
+function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMessageBox.prompt('填写打印或补打原因；请先核实旧打印结果。','申请'+(kind==='LOCAL'?'本地':'云端')+'打印',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写原因'});await post<Job>('/prints',{waybillId:row.id,mode:kind,requestKey:newRequestKey(),reason:r.value});tab.value='prints';mode.value=kind;status.value='';page.value=1;ElMessage.success('任务已入队，尚未打印')})}
 function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/claim');ElMessage.success('领取成功，可下载面单')})}
 function download(row:Job){void run(async()=>{const r=await http.get<Blob>(base+'/prints/'+row.id+'/pdf',{responseType:'blob'});if(!String(r.headers['content-type']).includes('application/octet-stream'))throw new Error('面单下载失败');const u=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=u;a.download='waybill-'+row.id+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);ElMessage.info('请使用可信PDF阅读器选择本地打印机，打印后记录结果')})}
 function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});if(result==='CANCELLED')await post<Job>('/prints/'+row.id+'/cancel',{note:r.value});else await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}

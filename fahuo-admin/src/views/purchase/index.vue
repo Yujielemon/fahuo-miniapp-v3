@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { http } from '../../api/http'
 import { getErrorMessage } from '../../api/error'
@@ -48,12 +49,12 @@ function saveSupplier(){void run(async()=>{await post<Supplier>(base+'/suppliers
 function showContact(row:Supplier){void run(async()=>{contact.value=await get<Contact>(base+'/suppliers/'+row.id+'/contact');contactVisible.value=true})}
 async function loadHistory(){const row=historySupplier.value;if(!row)return;const n=++historySeq;try{const r=await get<Page<History>>(base+'/suppliers/'+row.id+'/history',{page:historyPage.value,pageSize:20});if(n===historySeq){historyRows.value=r.items;historyTotal.value=r.total}}catch(e){if(n===historySeq)ElMessage.error(getErrorMessage(e))}}
 function showHistory(row:Supplier){historySupplier.value=row;historyPage.value=1;historyRows.value=[];historyTotal.value=0;historyVisible.value=true;void loadHistory()}
-function createOrder(stock?:Stock){Object.assign(orderForm,{requestKey:crypto.randomUUID(),supplierId:supplierId.value,warehouseId:stock?.warehouseId??warehouseId.value,remark:'',items:[{skuId:stock?.skuId,quantity:1,unitCost:0}]});createVisible.value=true}
+function createOrder(stock?:Stock){Object.assign(orderForm,{requestKey:newRequestKey(),supplierId:supplierId.value,warehouseId:stock?.warehouseId??warehouseId.value,remark:'',items:[{skuId:stock?.skuId,quantity:1,unitCost:0}]});createVisible.value=true}
 function saveOrder(){void run(async()=>{if(!orderForm.supplierId||!orderForm.warehouseId||orderForm.items.some(i=>!i.skuId||i.quantity<1||i.unitCost<=0))throw new Error('填写供应商、仓库、SKU、数量及采购单价');await post<Order>(base+'/orders',orderForm);createVisible.value=false;tab.value='orders';status.value='PENDING';purchaseNo.value='';supplierId.value=undefined;warehouseId.value=undefined;page.value=1;ElMessage.success('采购单已提交，尚未入库');await load()})}
 async function prompt(title:string,description:string){const r=await ElMessageBox.prompt(description,title,{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入1至255字'});return r.value}
 function reviewOrder(approve:boolean){const id=detail.value?.order.id;if(!id)return;void run(async()=>{const note=await prompt('采购单复核',approve?'核实采购商品、价格和数量；通过不增加库存。':'填写驳回说明');await post<Order>(base+'/orders/'+id+'/review',{approve,note});ElMessage.success('复核完成');await load();if(detailVisible.value&&detail.value?.order.id===id)await open(id)})}
 function closeOrder(){const id=detail.value?.order.id;if(!id)return;void run(async()=>{const note=await prompt('关闭采购单','关闭后不再允许收货，已验收退货记录保留。');await post<Order>(base+'/orders/'+id+'/close',{note});ElMessage.success('采购单已关闭');await load();if(detailVisible.value&&detail.value?.order.id===id)await open(id)})}
-function beginMove(row:Item,type:string){Object.assign(move,{requestKey:crypto.randomUUID(),itemId:row.id,type,quantity:1,reason:''});moveVisible.value=true}
+function beginMove(row:Item,type:string){Object.assign(move,{requestKey:newRequestKey(),itemId:row.id,type,quantity:1,reason:''});moveVisible.value=true}
 function saveMove(){const id=detail.value?.order.id;if(!id)return;void run(async()=>{await post<Movement>(base+'/orders/'+id+'/movements',move);moveVisible.value=false;ElMessage.success('收退货单待独立复核，库存尚未改变');if(detailVisible.value&&detail.value?.order.id===id)await open(id)})}
 function reviewMove(row:Movement,approve:boolean){const id=detail.value?.order.id;if(!id)return;void run(async()=>{const note=await prompt('收退货复核',approve?'核实实物、采购凭证与数量；通过后立即变更账面库存。':'填写驳回说明');await post<Movement>(base+'/orders/'+id+'/movements/'+row.id+'/review',{approve,note});ElMessage.success('收退货复核已记录');await load();if(detailVisible.value&&detail.value?.order.id===id)await open(id)})}
 onMounted(load)

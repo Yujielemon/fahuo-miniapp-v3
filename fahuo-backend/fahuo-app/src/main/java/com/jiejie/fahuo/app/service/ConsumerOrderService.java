@@ -413,7 +413,7 @@ public class ConsumerOrderService {
                        s.color_name, s.size_name, s.specification_json
                 FROM product_sku s
                 JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
-                WHERE s.merchant_id=? AND s.id=? AND s.status=1 AND p.deleted=0
+                WHERE s.merchant_id=? AND s.id=? AND s.deleted=0 AND s.status=1 AND p.deleted=0
                 FOR SHARE
                 """, (r, n) -> new ShareSkuRow(r.getLong(1), r.getString(2), r.getString(3),
                         r.getString(4), r.getString(5), r.getString(6), r.getString(7)),
@@ -800,7 +800,7 @@ public class ConsumerOrderService {
                        p.status AS product_status, p.deleted AS product_deleted,
                        p.visibility AS product_visibility,
                        s.sku_code, s.color_name, s.size_name, s.specification_json,
-                       s.status AS sku_status,
+                       s.status AS sku_status, s.deleted AS sku_deleted,
                        COALESCE(NULLIF(s.image_url, ''), p.cover_image_url) AS image_url
                 FROM consumer_cart_item ci
                 JOIN product_sku s
@@ -829,6 +829,7 @@ public class ConsumerOrderService {
                             rs.getInt("product_status") == 1
                                     && rs.getInt("product_deleted") == 0
                                     && "PUBLIC".equals(rs.getString("product_visibility"))
+                                    && rs.getInt("sku_deleted") == 0
                                     && rs.getInt("sku_status") == 1
                     );
                 }, principal.merchantId(), cartIds.get(0));

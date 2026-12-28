@@ -183,10 +183,11 @@ public class ProductAdminController {
             @AuthenticationPrincipal StaffPrincipal principal,
             HttpServletRequest servletRequest
     ) {
-        long skuId = products.createSku(principal.merchantId(), id, request.toCommand());
-        record(principal, servletRequest, "CREATE_SKU", "PRODUCT_SKU", skuId,
+        var result = products.createSku(principal.merchantId(), id, request.toCommand());
+        recordRenamedDeletedSku(principal, servletRequest, result.renamedDeletedSku());
+        record(principal, servletRequest, "CREATE_SKU", "PRODUCT_SKU", result.skuId(),
                 "新增商品规格：" + request.skuCode());
-        return ApiResponse.success(skuId);
+        return ApiResponse.success(result.skuId());
     }
 
     @PutMapping("/skus/{skuId}")
@@ -197,9 +198,23 @@ public class ProductAdminController {
             @AuthenticationPrincipal StaffPrincipal principal,
             HttpServletRequest servletRequest
     ) {
-        products.updateSku(principal.merchantId(), skuId, request.toCommand());
+        var result = products.updateSku(principal.merchantId(), skuId, request.toCommand());
+        recordRenamedDeletedSku(principal, servletRequest, result.renamedDeletedSku());
         record(principal, servletRequest, "UPDATE_SKU", "PRODUCT_SKU", skuId,
                 "编辑商品规格：" + request.skuCode());
+        return ApiResponse.success();
+    }
+
+    @DeleteMapping("/skus/{skuId}")
+    @PreAuthorize("hasAuthority('PRODUCT_SKU_MANAGE')")
+    public ApiResponse<Void> deleteSku(
+            @PathVariable long skuId,
+            @AuthenticationPrincipal StaffPrincipal principal,
+            HttpServletRequest servletRequest
+    ) {
+        String skuCode = products.deleteSku(principal.merchantId(), skuId);
+        record(principal, servletRequest, "DELETE_SKU", "PRODUCT_SKU", skuId,
+                "删除商品规格（逻辑删除）：" + skuCode);
         return ApiResponse.success();
     }
 
@@ -265,6 +280,14 @@ public class ProductAdminController {
         products.setCategoryStatus(principal.merchantId(), id, request.status());
         record(principal, servletRequest, "UPDATE_STATUS", "PRODUCT_CATEGORY", id, "修改商品分类状态");
         return ApiResponse.success();
+    }
+
+    private void recordRenamedDeletedSku(StaffPrincipal principal, HttpServletRequest request,
+                                         com.jiejie.fahuo.product.ProductManagementService.RenamedDeletedSku renamed) {
+        if (renamed == null) return;
+        record(principal, request, "RENAME_DELETED_SKU", "PRODUCT_SKU", renamed.skuId(),
+                "已删除规格改名保留以释放编号：" + renamed.originalCode()
+                        + " -> " + renamed.reservedCode());
     }
 
     private void record(StaffPrincipal principal, HttpServletRequest request,

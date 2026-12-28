@@ -251,6 +251,7 @@ async function handleLogout(): Promise<void> {
             <span class="menu-group-title">{{ group.title }}</span>
             <el-badge
               v-if="!collapsed && groupBadge(group) > 0"
+              :key="groupBadge(group)"
               :value="groupBadge(group)"
               :max="99"
               class="menu-badge"
@@ -271,6 +272,7 @@ async function handleLogout(): Promise<void> {
               <span class="menu-item-title">{{ item.title }}</span>
               <el-badge
                 v-if="itemBadge(item) > 0"
+                :key="itemBadge(item)"
                 :value="itemBadge(item)"
                 :max="99"
                 class="menu-badge"
@@ -313,6 +315,7 @@ async function handleLogout(): Promise<void> {
 
         <div class="header-right">
           <el-badge
+            :key="todoTotal"
             :value="todoTotal"
             :max="99"
             :hidden="todoTotal <= 0"
@@ -361,7 +364,11 @@ async function handleLogout(): Promise<void> {
       </el-header>
 
       <el-main class="admin-content">
-        <router-view />
+        <router-view v-slot="{ Component }">
+          <transition name="page-fade" mode="out-in">
+            <component :is="Component" :key="route.path" />
+          </transition>
+        </router-view>
       </el-main>
 
       <el-footer class="admin-footer">
@@ -457,10 +464,16 @@ async function handleLogout(): Promise<void> {
     background: var(--admin-sidebar-sub);
   }
 
+  :deep(.el-sub-menu__title),
+  :deep(.el-menu-item) {
+    transition: color 0.18s ease, background-color 0.18s ease, transform 0.18s ease;
+  }
+
   :deep(.el-sub-menu__title:hover),
   :deep(.el-menu-item:hover) {
     color: white;
     background: var(--admin-sidebar-sub);
+    transform: translateX(4px);
   }
 
   :deep(.el-menu-item.is-active) {
@@ -498,6 +511,7 @@ async function handleLogout(): Promise<void> {
     position: static;
     transform: none;
     border: none;
+    animation: badge-bounce 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 }
 
@@ -646,5 +660,20 @@ async function handleLogout(): Promise<void> {
   .admin-aside {
     max-width: 72px;
   }
+}
+</style>
+
+<style>
+/* 待办角标数字变化弹跳（key 变化重挂时播放） */
+@keyframes badge-bounce {
+  0% { scale: 0.4; }
+  55% { scale: 1.35; }
+  100% { scale: 1; }
+}
+.todo-badge .el-badge__content {
+  animation: badge-bounce 0.45s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .todo-badge .el-badge__content { animation: none; }
 }
 </style>

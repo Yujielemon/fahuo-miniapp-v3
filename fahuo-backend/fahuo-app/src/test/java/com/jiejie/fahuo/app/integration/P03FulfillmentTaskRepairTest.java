@@ -533,6 +533,6 @@ class P03FulfillmentTaskRepairTest {
                 SELECT COUNT(*) FROM flyway_schema_history
                 WHERE success=1 AND version IS NOT NULL
                 """, Long.class);
-        assertEquals(49L, applied);
+        assertEquals(51L, applied);
     }
 }

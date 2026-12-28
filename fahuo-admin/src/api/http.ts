@@ -59,6 +59,20 @@ function redirectToLogin(): void {
   }
 }
 
+
+// 下载类请求（responseType blob）出错时，后端业务错误 JSON 被包成 Blob，
+// 解析回对象，前端才能显示中文 message 而不是 axios 英文原文。
+async function normalizeBlobError(error: AxiosError): Promise<void> {
+  const data = error.response?.data as unknown
+  try {
+    if (data instanceof Blob) {
+      error.response!.data = JSON.parse(await data.text())
+    } else if (data instanceof ArrayBuffer) {
+      error.response!.data = JSON.parse(new TextDecoder().decode(data))
+    }
+  } catch { /* 非 JSON 错误体保持原样 */ }
+}
+
 // 请求自动携带 Access Token
 http.interceptors.request.use((config) => {
   const token = getAccessToken()
@@ -75,6 +89,7 @@ http.interceptors.response.use(
   (response) => response,
 
   async (error: AxiosError<ApiResponse<unknown>>) => {
+    await normalizeBlobError(error as AxiosError)
     const originalRequest = error.config as RetryConfig | undefined
 
     if (

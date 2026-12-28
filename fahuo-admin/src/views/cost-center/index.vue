@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {onMounted,ref,reactive} from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {http} from '../../api/http'
 import type {ApiResponse} from '../../api/types'
@@ -30,7 +31,7 @@ async function load(){const n=++seq;loading.value=true;try{
  else{if(!range.value?.[0]||!range.value?.[1])throw new Error('请选择日期范围');const dates={from:range.value[0],to:range.value[1]};const [r,a]=await Promise.all([get<Page<OrderCost>>('/orders',{...p,...dates}),get<Report>('/report',dates)]);if(n===seq){orders.value=r.items;total.value=r.total;report.value=a}}
  }catch(e){if(n===seq){stocks.value=[];adjustments.value=[];orders.value=[];report.value=null;total.value=0;ElMessage.error(getErrorMessage(e))}}finally{if(n===seq)loading.value=false}}
 function search(){page.value=1;void load()}
-function begin(row:Stock){Object.assign(form,{inventoryId:row.id,requestKey:crypto.randomUUID(),totalValue:row.value===null?'':String(row.value),reason:''});dialog.value=true}
+function begin(row:Stock){Object.assign(form,{inventoryId:row.id,requestKey:newRequestKey(),totalValue:row.value===null?'':String(row.value),reason:''});dialog.value=true}
 async function submit(){if(busy.value)return;busy.value=true;try{if(!/^\d+(\.\d{1,8})?$/.test(form.totalValue))throw new Error('填写非负总成本，最多8位小数');await post<Adjustment>('/adjustments',form);dialog.value=false;tab.value='adjustments';status.value='PENDING';page.value=1;ElMessage.success('待独立复核');await load()}catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
 async function review(row:Adjustment,approve:boolean){if(busy.value)return;busy.value=true;try{const r=await ElMessageBox.prompt('核实当前库存数量、成本凭证及总金额；历史订单不追溯改价。','成本复核',{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入说明'});await post<Adjustment>('/adjustments/'+row.id+'/review',{approve,note:r.value});ElMessage.success('复核完成');await load()}catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}finally{busy.value=false}}
 async function loadFlows(){const n=++flowSeq;try{const r=await get<Page<Flow>>('/stocks/'+flowId.value+'/flows',{page:flowPage.value,pageSize:20});if(n===flowSeq){flowRows.value=r.items;flowTotal.value=r.total}}catch(e){if(n===flowSeq){flowRows.value=[];flowTotal.value=0;ElMessage.error(getErrorMessage(e))}}}
