@@ -157,7 +157,7 @@ class ShareOrderExportIntegrationTest {
 
     private ShareOrderService.SubmitResult submit(Fixture f, String amount, String key) {
         return f.share().submit(f.principal(), new ShareOrderService.SubmitCommand(
-                f.shareCode(), new BigDecimal(amount), "请尽快发货", key, null, "MANUAL",
+                f.shareCode(), new BigDecimal(amount), "黑色", "42", "请尽快发货", key, null, "MANUAL",
                 "张三", "13800138000", "浙江省", "杭州市", "西湖区", "测试路1号", null));
     }
 
@@ -180,7 +180,7 @@ class ShareOrderExportIntegrationTest {
     @Test
     void migrationSeedsPermissionsAndTables() {
         Fixture f = fixture();
-        assertEquals(52, f.jdbc().queryForObject(
+        assertEquals(53, f.jdbc().queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(3, f.jdbc().queryForObject("""
                 SELECT COUNT(*) FROM sys_permission
@@ -221,6 +221,8 @@ class ShareOrderExportIntegrationTest {
                 f.merchantId(), f.actorId(), first.order().id(),
                 new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
                         new BigDecimal("88.50"), BigDecimal.ZERO, null)));
+        assertEquals("黑色", first.order().requestedColor());
+        assertEquals("42", first.order().requestedSize());
         assertEquals("TEMPORARY", first.order().codeStatus());
         var replay = submit(f, "88.50", "share-submit-key-1");
         assertTrue(replay.duplicate());
@@ -283,6 +285,12 @@ class ShareOrderExportIntegrationTest {
         assertEquals("SUCCESS", f.jdbc().queryForObject(
                 "SELECT status FROM share_payment_refund WHERE share_order_id=?",
                 String.class, id));
+        var mine = f.share().mine(f.principal()).get(0);
+        assertEquals(new BigDecimal("10.00"), mine.refundAmount());
+        assertEquals("SUCCESS", mine.refundStatus());
+        var adminView = f.share().detail(f.merchantId(), id);
+        assertEquals("黑色", adminView.requestedColor());
+        assertEquals("SUCCESS", adminView.refundStatus());
         assertEquals("PAID", shareStatus(f, id));
         assertEquals("FORMAL", codeStatus(f));
         assertEquals("KH900001", f.jdbc().queryForObject(

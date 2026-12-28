@@ -16,8 +16,10 @@
     <view wx:if="{{displayOrder}}" class="section-card">
       <view class="section-heading">{{displayOrder.status === 'PENDING_PAYMENT' ? '待付款' : (submittedOrder ? '提交成功' : '已有进行中的分享单')}}</view>
       <view class="row"><text>状态</text><text class="status">{{displayOrder.statusLabel}}</text></view>
+      <view wx:if="{{displayOrder.requestedColor || displayOrder.requestedSize}}" class="row"><text>颜色 / 尺码</text><text>{{displayOrder.requestedColor}} / {{displayOrder.requestedSize}}</text></view>
       <view class="row"><text>填写金额</text><text>¥{{displayOrder.amountInputText}}</text></view>
       <view wx:if="{{displayOrder.paidAmountText}}" class="row"><text>已付金额</text><text>¥{{displayOrder.paidAmountText}}</text></view>
+      <view wx:if="{{displayOrder.refundAmountText}}" class="row"><text>退款</text><text>¥{{displayOrder.refundAmountText}}（{{displayOrder.refundStatusLabel}}）</text></view>
       <view wx:if="{{displayOrder.customerCode}}" class="row"><text>客户编号</text><text>{{displayOrder.customerCode}}{{displayOrder.codeStatus === 'TEMPORARY' ? '（临时，付款后保留）' : ''}}</text></view>
       <view wx:if="{{displayOrder.status === 'PENDING_PAYMENT'}}" class="hint">付款成功后才进入商家审核；未付款前商家不会处理本单，请在时限内完成付款。</view>
       <view wx:elif="{{displayOrder.status === 'PENDING_REVIEW'}}" class="hint">已付款，商家审核金额与运费后发货；应付低于已付自动退差额，高于已付需确认补差。</view>
@@ -29,8 +31,12 @@
       <view class="section-card">
         <view class="section-heading">商品金额</view>
         <view class="amount-row"><text class="yuan">¥</text><input class="amount-input" type="digit" value="{{amount}}" placeholder="请输入金额" bindinput="inputAmount" /></view>
+        <view class="field-label">颜色（必填）</view>
+        <input class="form-input" maxlength="64" value="{{requestedColor}}" placeholder="如：黑色（无颜色填“无”）" bindinput="inputColor" />
+        <view class="field-label">尺码（必填）</view>
+        <input class="form-input" maxlength="64" value="{{requestedSize}}" placeholder="如：42 / L（均码填“均码”）" bindinput="inputSize" />
         <view class="field-label">备注（选填）</view>
-        <textarea class="remark" maxlength="500" value="{{remark}}" placeholder="如颜色、数量等补充说明" bindinput="inputRemark" />
+        <textarea class="remark" maxlength="500" value="{{remark}}" placeholder="其他补充说明" bindinput="inputRemark" />
       </view>
 
       <view class="section-card">

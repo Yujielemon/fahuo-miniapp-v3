@@ -7,12 +7,13 @@
    <view class="share-heading">分享单</view>
    <view wx:for="{{shareOrders}}" wx:key="id" class="order-card share-card">
     <view class="header"><text class="date">{{item.createdAtText}}</text><text class="status">{{item.statusLabel}}</text></view>
-    <view class="goods"><view class="snapshot-icon">▤</view><view class="goods-body"><view class="name">{{item.productName}}</view><view class="hint">填写金额 ¥{{item.amountInputText}}</view></view></view>
+    <view class="goods"><view class="snapshot-icon">▤</view><view class="goods-body"><view class="name">{{item.productName}}</view><view class="hint">填写金额 ¥{{item.amountInputText}}</view><view wx:if="{{item.requestedColor||item.requestedSize}}" class="hint">颜色 {{item.requestedColor}} · 尺码 {{item.requestedSize}}</view><view wx:if="{{item.remark}}" class="hint">备注：{{item.remark}}</view></view></view>
     <view wx:if="{{item.amountApprovedText}}" class="amount"><text>审核金额（含运费 ¥{{item.freightText}}）</text><text class="price">¥{{item.payableText}}</text></view>
     <view wx:if="{{item.status==='PENDING_PAYMENT'}}" class="hint warn">待付款：付款成功后商家才审核处理，请在时限内完成付款。</view>
     <view wx:if="{{item.status==='PENDING_REVIEW'}}" class="hint">已付款，等待商家审核金额与运费。</view>
     <view wx:if="{{item.status==='PRICE_CONFIRMING'&&!item.priceConfirmed}}" class="hint warn">商家调整了金额，请确认新价格并补差，或拒绝改价（已付全额退回）。</view>
     <view wx:if="{{item.status==='PRICE_CONFIRMING'&&item.priceConfirmed}}" class="hint warn">已确认新价格，请补差付款 ¥{{item.amountDueText}}。</view>
+    <view wx:if="{{item.refundAmountText}}" class="hint">退款 ¥{{item.refundAmountText}}（{{item.refundStatusLabel}}）</view>
     <view wx:if="{{item.status==='REJECTED'&&item.reviewRemark}}" class="hint warn">驳回原因：{{item.reviewRemark}}</view>
     <view wx:if="{{item.status==='EXPIRED'}}" class="hint">未在时限内付款，本单已过期，如需购买请联系客服重新下单。</view>
     <view wx:if="{{item.customerCode}}" class="hint">客户编号 {{item.customerCode}}{{item.codeStatus==='TEMPORARY'?'（临时，付款后保留）':''}}</view>
