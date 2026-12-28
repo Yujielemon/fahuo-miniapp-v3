@@ -12,6 +12,8 @@ import java.sql.PreparedStatement;
 import java.sql.Statement;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -247,11 +249,11 @@ public class ProductManagementService {
     }
 
     @Transactional
-    public long createSku(long merchantId, long productId, SkuSaveCommand command) {
+    public SkuSaveResult createSku(long merchantId, long productId, SkuSaveCommand command) {
         ensureProduct(merchantId, productId);
         String skuCode = required(command.skuCode(), "规格编号");
-        ensureUniqueSkuCode(merchantId, skuCode, null);
         validateSpecificationJson(command.specificationJson());
+        RenamedDeletedSku renamed = releaseDeletedSkuCode(merchantId, skuCode, null);
 
         KeyHolder key = new GeneratedKeyHolder();
         jdbc.update(connection -> {
@@ -272,11 +274,11 @@ public class ProductManagementService {
             ps.setInt(9, command.sortOrder() == null ? 0 : command.sortOrder());
             return ps;
         }, key);
-        return generatedId(key);
+        return new SkuSaveResult(generatedId(key), renamed);
     }
 
     @Transactional
-    public void updateSku(long merchantId, long skuId, SkuSaveCommand command) {
+    public SkuSaveResult updateSku(long merchantId, long skuId, SkuSaveCommand command) {
         List<long[]> skuRows = jdbc.query("""
                 SELECT product_id, deleted FROM product_sku WHERE merchant_id=? AND id=?
                 """, (rs, rowNum) -> new long[]{rs.getLong(1), rs.getLong(2)}, merchantId, skuId);
@@ -300,8 +302,8 @@ public class ProductManagementService {
             }
         }
         String skuCode = required(command.skuCode(), "规格编号");
-        ensureUniqueSkuCode(merchantId, skuCode, skuId);
         validateSpecificationJson(command.specificationJson());
+        RenamedDeletedSku renamed = releaseDeletedSkuCode(merchantId, skuCode, skuId);
 
         jdbc.update("""
                 UPDATE product_sku
@@ -313,13 +315,15 @@ public class ProductManagementService {
                 trimToNull(command.specificationJson()), trimToNull(command.imageUrl()),
                 command.status() == null ? 1 : command.status(),
                 command.sortOrder() == null ? 0 : command.sortOrder(), merchantId, skuId);
+        return new SkuSaveResult(skuId, renamed);
     }
 
     /**
      * Logical delete (V51): the row stays for orders/inventory/history, only
      * deleted=1 (and status=0 as a second line of defence so any status=1
      * sellable check also excludes it). Returns the sku_code for the
-     * operation log. The sku_code stays occupied by the unique key.
+     * operation log. Reusing the code later renames this row (see
+     * releaseDeletedSkuCode) so the code can be created again.
      */
     @Transactional
     public String deleteSku(long merchantId, long skuId) {
@@ -554,26 +558,93 @@ public class ProductManagementService {
         }
     }
 
-    private void ensureUniqueSkuCode(long merchantId, String code, Long excludedId) {
-        // The unique key spans deleted rows too, so a deleted SKU keeps its
-        // code occupied; say so explicitly instead of a bare duplicate error.
-        List<Integer> deletedFlags;
+    /**
+     * Code reuse after logical delete: an active SKU with the same code
+     * still conflicts. A deleted SKU holding the code is renamed to
+     * "{code}-已删除-{yyyyMMddHHmm}" using the deleted row's deletion
+     * time (its updated_at, stamped by deleteSku; no deleted_at column),
+     * truncated to the 64-char column, seconds/old-id appended on
+     * collision, so the code is free
+     * for the new SKU. The deleted row keeps deleted=1 and all its data;
+     * rows referencing it by id (inventory, purchase, ...) still point to
+     * it, and order snapshots are untouched. Caller logs the rename.
+     */
+    private RenamedDeletedSku releaseDeletedSkuCode(long merchantId, String code, Long excludedId) {
+        List<Object[]> rows;
         if (excludedId == null) {
-            deletedFlags = jdbc.queryForList("""
-                    SELECT deleted FROM product_sku WHERE merchant_id=? AND sku_code=?
-                    """, Integer.class, merchantId, code);
+            rows = jdbc.query("""
+                    SELECT id, deleted, UNIX_TIMESTAMP(updated_at) FROM product_sku
+                    WHERE merchant_id=? AND sku_code=? FOR UPDATE
+                    """, (rs, rowNum) -> new Object[]{rs.getLong(1), rs.getInt(2),
+                            java.time.Instant.ofEpochSecond(rs.getLong(3))},
+                    merchantId, code);
         } else {
-            deletedFlags = jdbc.queryForList("""
-                    SELECT deleted FROM product_sku WHERE merchant_id=? AND sku_code=? AND id<>?
-                    """, Integer.class, merchantId, code, excludedId);
+            rows = jdbc.query("""
+                    SELECT id, deleted, UNIX_TIMESTAMP(updated_at) FROM product_sku
+                    WHERE merchant_id=? AND sku_code=? AND id<>? FOR UPDATE
+                    """, (rs, rowNum) -> new Object[]{rs.getLong(1), rs.getInt(2),
+                            java.time.Instant.ofEpochSecond(rs.getLong(3))},
+                    merchantId, code, excludedId);
         }
-        if (deletedFlags.stream().anyMatch(flag -> flag == 0)) {
-            throw BusinessException.conflict("PRODUCT_SKU_CODE_EXISTS", "规格编号已存在");
+        RenamedDeletedSku renamed = null;
+        for (Object[] row : rows) {
+            long existingId = (Long) row[0];
+            int deleted = (Integer) row[1];
+            if (deleted == 0) {
+                throw BusinessException.conflict("PRODUCT_SKU_CODE_EXISTS", "规格编号已存在");
+            }
+            String reservedCode = reservedDeletedCode(merchantId, code, existingId, (java.time.Instant) row[2]);
+            int changed = jdbc.update("""
+                    UPDATE product_sku SET sku_code=?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=? AND deleted=1 AND sku_code=?
+                    """, reservedCode, merchantId, existingId, code);
+            if (changed != 1) {
+                throw BusinessException.conflict("PRODUCT_SKU_CODE_EXISTS", "规格编号已存在");
+            }
+            renamed = new RenamedDeletedSku(existingId, code, reservedCode);
         }
-        if (!deletedFlags.isEmpty()) {
-            throw BusinessException.conflict("PRODUCT_SKU_CODE_DELETED_EXISTS",
-                    "规格编号已被删除的规格占用，不能重复使用，请换一个编号");
+        return renamed;
+    }
+
+    private String reservedDeletedCode(long merchantId, String code, long deletedSkuId,
+                                       java.time.Instant deletedAt) {
+        // deletedAt is UNIX_TIMESTAMP(updated_at) from the DB (updated_at
+        // is stamped by deleteSku; no deleted_at column), rendered in
+        // Asia/Shanghai for the reserved code regardless of server zone.
+        LocalDateTime when = deletedAt == null
+                ? LocalDateTime.now(ZoneId.of("Asia/Shanghai"))
+                : LocalDateTime.ofInstant(deletedAt, ZoneId.of("Asia/Shanghai"));
+        String minute = when.format(DateTimeFormatter.ofPattern("yyyyMMddHHmm"));
+        String second = when.format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"));
+        // Preferred: {code}-已删除-{yyyyMMddHHmm}; on collision add
+        // seconds, then the old sku id, then a counter.
+        String[] suffixes = {
+                "-已删除-" + minute,
+                "-已删除-" + second,
+                "-已删除-" + second + "-" + deletedSkuId
+        };
+        for (String suffix : suffixes) {
+            String candidate = fitCode(code, suffix);
+            if (!skuCodeTaken(merchantId, candidate)) return candidate;
         }
+        int attempt = 2;
+        while (true) {
+            String candidate = fitCode(code, suffixes[2] + "-" + attempt++);
+            if (!skuCodeTaken(merchantId, candidate)) return candidate;
+        }
+    }
+
+    private static String fitCode(String code, String suffix) {
+        return code.length() + suffix.length() > 64
+                ? code.substring(0, 64 - suffix.length()) + suffix
+                : code + suffix;
+    }
+
+    private boolean skuCodeTaken(long merchantId, String candidate) {
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM product_sku WHERE merchant_id=? AND sku_code=?
+                """, Integer.class, merchantId, candidate);
+        return count != null && count > 0;
     }
 
     private boolean skuBelongsToProduct(long merchantId, long productId, long skuId) {
@@ -647,6 +718,8 @@ public class ProductManagementService {
             String productName, String styleCode, Long categoryId, String subtitle,
             String description, String detailContent, String coverImageUrl, Integer sortOrder
     ) {}
+    public record RenamedDeletedSku(long skuId, String originalCode, String reservedCode) {}
+    public record SkuSaveResult(long skuId, RenamedDeletedSku renamedDeletedSku) {}
     public record SkuSaveCommand(
             String skuCode, String colorName, String sizeName, String specificationJson,
             String imageUrl, Integer status, Integer sortOrder

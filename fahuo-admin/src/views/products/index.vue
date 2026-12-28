@@ -481,7 +481,7 @@ async function confirmBatch(action: 'enable' | 'disable' | 'delete'): Promise<vo
   const codes = targets.map((sku) => sku.skuCode).join('、')
   const label = action === 'enable' ? '批量启用' : action === 'disable' ? '批量停用' : '批量删除'
   const message = action === 'delete'
-    ? `确定删除选中的 ${targets.length} 个规格吗？\n${codes}\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。规格编号删除后不能重复使用。`
+    ? `确定删除选中的 ${targets.length} 个规格吗？\n${codes}\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。删除后可同编号新建，旧记录将自动改名保留。`
     : `确定${label}选中的 ${targets.length} 个规格吗？\n${codes}`
   try {
     await ElMessageBox.confirm(message, label, { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' })
@@ -492,7 +492,7 @@ async function confirmBatch(action: 'enable' | 'disable' | 'delete'): Promise<vo
 async function deleteSingleSku(row: ProductSku): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      `确定删除规格 ${row.skuCode} 吗？\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。规格编号删除后不能重复使用。`,
+      `确定删除规格 ${row.skuCode} 吗？\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。删除后可同编号新建，旧记录将自动改名保留。`,
       '删除规格',
       { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
     )
