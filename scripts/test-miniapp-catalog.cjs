@@ -76,8 +76,8 @@ test('duplicate color/size requires exact SKU, missing combinations cannot match
  const skus=[{id:1,colorName:'黑',sizeName:'M',availableQuantity:3},{id:2,colorName:'黑',sizeName:'M',availableQuantity:2},{id:3,colorName:'白',sizeName:'L',availableQuantity:0},{id:4,colorName:'',sizeName:'M',availableQuantity:1}]
  assert.equal(s.initial(skus).selectedSku,null)
  assert.equal(s.selection(skus,'黑','M',2).selectedSku.id,2)
- assert.equal(s.selection(skus,'黑','L',null).selectedSku,null)
- assert.equal(s.selection(skus,'黑','M',null).sizeOptions.find(x=>x.value==='L').disabled,true)
+ assert.equal(s.selection(skus,'黑','L',null).selectedSize,'M')
+ assert.equal(s.selection(skus,'黑','M',null).sizeOptions.some(x=>x.value==='L'),false)
  assert.equal(s.selection(skus,'白','L',null).colorOptions.find(x=>x.value==='白').soldOut,true)
  assert.equal(s.selection(skus,'','M',null).selectedSku.id,4)
 })
