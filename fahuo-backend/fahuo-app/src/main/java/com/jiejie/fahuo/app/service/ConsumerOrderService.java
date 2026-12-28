@@ -385,12 +385,21 @@ public class ConsumerOrderService {
      * price confirmation), which already holds the share_order row lock.
      * Stock shortage raises ORDER_STOCK_NOT_ENOUGH and rolls the review
      * back to PENDING_REVIEW; the caller records the todo.
+     *
+     * V52 pay-first: when prepaidAmount is set the consumer has already
+     * paid the reviewed total on the share order, so the sales order is
+     * born PAID/PAID with inventory deducted (never payable again);
+     * prepaidAmount must equal amountApproved + freight (any excess is
+     * refunded by the caller, never parked on the sales order).
      */
     public ShareCreatedOrder createShareOrder(ShareOrderCommand command) {
         if (command == null || command.merchantId() <= 0 || command.customerId() <= 0
                 || command.skuId() <= 0 || command.quantity() < 1 || command.quantity() > 999
                 || command.amountApproved() == null || command.amountApproved().signum() <= 0
                 || command.freight() == null || command.freight().signum() < 0
+                || (command.prepaidAmount() != null
+                    && command.prepaidAmount().compareTo(
+                        command.amountApproved().add(command.freight())) != 0)
                 || command.idempotencyKey() == null || command.idempotencyKey().isBlank())
             throw BusinessException.badRequest("SHARE_ORDER_CONVERT_INVALID", "分享单转单参数无效");
         long merchantId = command.merchantId();
@@ -440,7 +449,15 @@ public class ConsumerOrderService {
             throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
                     "分享单库存不足，待补货后重新审核");
         long warehouseId = warehouseIds.get(0);
-        int reserved = jdbc.update("""
+        boolean prepaid = command.prepaidAmount() != null;
+        int reserved = prepaid ? jdbc.update("""
+                UPDATE inventory
+                SET on_hand_qty=on_hand_qty-?, updated_at=NOW(3)
+                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                  AND on_hand_qty-reserved_qty>=?
+                """, command.quantity(), merchantId, warehouseId, command.skuId(),
+                command.quantity())
+            : jdbc.update("""
                 UPDATE inventory
                 SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
                 WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
@@ -472,15 +489,20 @@ public class ConsumerOrderService {
                      fulfillment_status, source, currency, item_amount, discount_amount,
                      shipping_fee, payable_amount, paid_amount, recipient_name_snapshot,
                      recipient_phone_snapshot, address_snapshot, remark, created_at,
-                     payment_deadline_at)
-                VALUES (?, ?, ?, ?, ?, 'SINGLE', ?, NULL, 'PENDING_PAYMENT', 'UNPAID',
-                        'UNFULFILLED', 'SHARE', 'CNY', ?, 0.00, ?, ?, 0.00, ?, ?, ?, ?, ?, ?)
+                     payment_deadline_at, paid_at)
+                VALUES (?, ?, ?, ?, ?, 'SINGLE', ?, NULL, ?, ?,
+                        'UNFULFILLED', 'SHARE', 'CNY', ?, 0.00, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 merchantId, orderNo, command.customerId(), command.addressId(), warehouseId,
-                command.idempotencyKey(), itemAmount, command.freight(), payableAmount,
+                command.idempotencyKey(),
+                prepaid ? "PAID" : "PENDING_PAYMENT", prepaid ? "PAID" : "UNPAID",
+                itemAmount, command.freight(), payableAmount,
+                prepaid ? payableAmount : ZERO,
                 command.recipientName(), command.phone(), writeJson(snapshot),
                 command.remark(), Timestamp.valueOf(createdAt),
-                Timestamp.valueOf(paymentDeadlineAt));
+                Timestamp.valueOf(paymentDeadlineAt),
+                prepaid ? Timestamp.valueOf(command.paidAt() == null ? createdAt : command.paidAt())
+                        : null);
         Long orderId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
 
         Map<String, Object> specification = new LinkedHashMap<>();
@@ -517,12 +539,20 @@ public class ConsumerOrderService {
         jdbc.update("""
                 INSERT INTO sales_order_item_reservation
                     (merchant_id, order_id, order_item_id, warehouse_id, sku_id, quantity, status)
-                VALUES (?, ?, ?, ?, ?, ?, 'RESERVED')
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, merchantId, orderId, orderItemId, warehouseId, command.skuId(),
-                command.quantity());
-        InventoryTxnAudit.record(jdbc, merchantId, warehouseId, command.skuId(),
-                "RESERVE", 0, command.quantity(), "SALES_ORDER", orderId,
-                "分享单审核转单库存预占", "SYSTEM", null, false);
+                command.quantity(), prepaid ? "DEDUCTED" : "RESERVED");
+        if (prepaid) {
+            InventoryTxnAudit.record(jdbc, merchantId, warehouseId, command.skuId(),
+                    "DEDUCT", -command.quantity(), 0, "SALES_ORDER", orderId,
+                    "分享单已预付，审核转单库存实物扣减", "SYSTEM", null, false);
+            InventoryCostAccounting.record(jdbc, merchantId, warehouseId, command.skuId(),
+                    "SALES_ORDER", orderId, "DEDUCT", -command.quantity());
+        } else {
+            InventoryTxnAudit.record(jdbc, merchantId, warehouseId, command.skuId(),
+                    "RESERVE", 0, command.quantity(), "SALES_ORDER", orderId,
+                    "分享单审核转单库存预占", "SYSTEM", null, false);
+        }
         log.info("share order {} converted to sales order {} payable {}",
                 command.shareOrderId(), orderNo, payableAmount);
         return new ShareCreatedOrder(orderId, orderNo, paymentDeadlineAt);
@@ -539,7 +569,8 @@ public class ConsumerOrderService {
                                     String recipientName, String phone, String province,
                                     String city, String district, String detailAddress,
                                     String postalCode, String remark,
-                                    String idempotencyKey) {}
+                                    String idempotencyKey,
+                                    BigDecimal prepaidAmount, LocalDateTime paidAt) {}
 
     public record ShareCreatedOrder(long orderId, String orderNo,
                                     LocalDateTime paymentDeadlineAt) {}

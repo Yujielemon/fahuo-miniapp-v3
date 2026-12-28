@@ -30,7 +30,7 @@ export interface ShareLinkSavePayload {
   markShareOnly?: boolean
 }
 
-export type ShareOrderStatus = 'PENDING_REVIEW' | 'PRICE_CONFIRMING' | 'APPROVED' | 'PAID' | 'REJECTED' | 'EXPIRED' | 'CANCELLED'
+export type ShareOrderStatus = 'PENDING_PAYMENT' | 'PENDING_REVIEW' | 'PRICE_CONFIRMING' | 'APPROVED' | 'PAID' | 'REJECTED' | 'EXPIRED' | 'CANCELLED'
 export interface ShareOrderSku { skuId: number; skuCode: string; colorName?: string | null; sizeName?: string | null; availableQuantity?: number }
 export interface ShareOrder {
   id: number
@@ -46,6 +46,8 @@ export interface ShareOrder {
   customerName?: string
   phone?: string
   amountInput: number
+  paidAmount: number | null
+  paidAt?: string | null
   amountApproved: number | null
   freight: number | null
   remark: string | null
@@ -160,8 +162,8 @@ export const orderExportApi = {
 }
 
 export const shareOrderStatusLabels: Record<string, string> = {
-  PENDING_REVIEW: '待审核', PRICE_CONFIRMING: '改价待确认', APPROVED: '已通过待付款',
-  PAID: '已付款', REJECTED: '已驳回', EXPIRED: '已过期', CANCELLED: '已取消',
+  PENDING_PAYMENT: '待付款', PENDING_REVIEW: '已付款待审核', PRICE_CONFIRMING: '改价待确认补差',
+  APPROVED: '已通过待付款（存量）', PAID: '已付款待发货', REJECTED: '已驳回', EXPIRED: '已过期', CANCELLED: '已取消',
 }
 export function shareMiniappPath(shareCode: string): string {
   return `/pages/share-order/index?code=${shareCode}`

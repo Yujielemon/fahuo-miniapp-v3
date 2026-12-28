@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.web;
 
 import com.jiejie.fahuo.app.service.ConsumerPaymentService;
+import com.jiejie.fahuo.app.service.SharePaymentService;
 import com.jiejie.fahuo.app.wechat.WechatPayGateway;
 import com.wechat.pay.java.core.exception.ValidationException;
 import com.wechat.pay.java.service.payments.model.Transaction;
@@ -27,13 +28,16 @@ public class WechatPayNotifyController {
 
     private final WechatPayGateway wechat;
     private final ConsumerPaymentService payments;
+    private final SharePaymentService sharePayments;
 
     public WechatPayNotifyController(
             WechatPayGateway wechat,
-            ConsumerPaymentService payments
+            ConsumerPaymentService payments,
+            SharePaymentService sharePayments
     ) {
         this.wechat = wechat;
         this.payments = payments;
+        this.sharePayments = sharePayments;
     }
 
     @PostMapping(
@@ -52,7 +56,9 @@ public class WechatPayNotifyController {
         try {
             Transaction transaction = wechat.parseNotification(
                     serialNumber, nonce, signature, timestamp, signatureType, rawBody);
-            payments.handleVerifiedNotification(transaction);
+            // Share prepayments (no sales order yet) route by out_trade_no.
+            if (!sharePayments.handleVerifiedNotification(transaction))
+                payments.handleVerifiedNotification(transaction);
             return ResponseEntity.ok(Map.of("code", "SUCCESS", "message", "成功"));
         } catch (ValidationException exception) {
             log.warn("微信支付回调签名验证失败");

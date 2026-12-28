@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.web;
 
 import com.jiejie.fahuo.app.service.ShareOrderService;
+import com.jiejie.fahuo.app.service.SharePaymentService;
 import com.jiejie.fahuo.auth.model.StaffPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -26,9 +27,11 @@ import java.util.List;
 @RequestMapping("/api/v1/admin")
 public class AdminShareController {
     private final ShareOrderService share;
+    private final SharePaymentService sharePayments;
 
-    public AdminShareController(ShareOrderService share) {
+    public AdminShareController(ShareOrderService share, SharePaymentService sharePayments) {
         this.share = share;
+        this.sharePayments = sharePayments;
     }
 
     @PostMapping("/share-links")
@@ -95,9 +98,13 @@ public class AdminShareController {
     public ApiResponse<ShareOrderService.AdminShareOrderView> review(
             @AuthenticationPrincipal StaffPrincipal p, @PathVariable long id,
             @RequestBody ReviewRequest body) {
-        return ApiResponse.success(share.review(p.merchantId(), p.staffId(), id,
+        var result = share.review(p.merchantId(), p.staffId(), id,
                 new ShareOrderService.ReviewCommand(body.action(), body.skuId(),
-                        body.amountApproved(), body.freight(), body.reviewRemark())));
+                        body.amountApproved(), body.freight(), body.reviewRemark()));
+        // Reject / lowered total queued a refund inside the review
+        // transaction; execute it now (scheduled sweep retries).
+        sharePayments.executePendingRefunds();
+        return ApiResponse.success(result);
     }
 
     public record LinkRequest(Long productId, String title, String imageUrl, String status,

@@ -415,8 +415,15 @@ public class AdminOrderService {
         List<GuardPayment> ps=jdbc.query("""
                 SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
                 """,(rs,n)->new GuardPayment(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3)),m,id);
-        if(ps.stream().filter(p->"SUCCESS".equals(p.status())&&p.amount().compareTo(o.payable())==0).count()!=1
-            ||ps.stream().filter(p->!"CLOSED".equals(p.status())&&!"FAILED".equals(p.status())).count()!=1)
+        // V52 share pay-first orders are born PAID with the money in
+        // share_payment_transaction (no sales order existed at prepay
+        // time), so they legitimately have no payment_transaction row;
+        // verify the share prepayments cover the payable instead.
+        boolean paymentOk=ps.isEmpty()
+            ? sharePrepaidCovers(m,id,o.payable())
+            : ps.stream().filter(p->"SUCCESS".equals(p.status())&&p.amount().compareTo(o.payable())==0).count()==1
+                &&ps.stream().filter(p->!"CLOSED".equals(p.status())&&!"FAILED".equals(p.status())).count()==1;
+        if(!paymentOk)
             blocked("支付交易存在不确定或重复收款");
         for(GuardPayment p:ps){
             if(!jdbc.query("SELECT id FROM payment_refund WHERE merchant_id=? AND payment_id=? FOR UPDATE",(rs,n)->rs.getLong(1),m,p.id()).isEmpty())
@@ -424,6 +431,37 @@ public class AdminOrderService {
         }
         if(!OrderReservationIntegrity.matches(jdbc,m,id,"DEDUCTED"))
             blocked("订单商品与仓库库存扣减明细不完整或不一致");
+    }
+    /**
+     * V52 share pay-first fulfilment gate: the linked share order must be
+     * PAID and its successful prepayments, net of queued/executed refunds
+     * (review lowered the total), must exactly cover the sales-order
+     * payable, with no unresolved payment attempt or abnormal refund.
+     */
+    private boolean sharePrepaidCovers(long m,long orderId,BigDecimal payable){
+        Long shareOrderId=jdbc.query("""
+                SELECT id FROM share_order
+                WHERE merchant_id=? AND sales_order_id=? AND status='PAID'
+                """,rs->rs.next()?rs.getLong(1):null,m,orderId);
+        if(shareOrderId==null)return false;
+        BigDecimal paid=jdbc.queryForObject("""
+                SELECT COALESCE(SUM(amount),0) FROM share_payment_transaction
+                WHERE merchant_id=? AND share_order_id=? AND status='SUCCESS'
+                """,BigDecimal.class,m,shareOrderId);
+        BigDecimal refunded=jdbc.queryForObject("""
+                SELECT COALESCE(SUM(amount),0) FROM share_payment_refund
+                WHERE merchant_id=? AND share_order_id=?
+                  AND status IN ('PENDING','PROCESSING','SUCCESS')
+                """,BigDecimal.class,m,shareOrderId);
+        Long uncertain=jdbc.queryForObject("""
+                SELECT (SELECT COUNT(*) FROM share_payment_transaction
+                          WHERE merchant_id=? AND share_order_id=?
+                            AND status IN ('CREATING','PREPAY','UNKNOWN'))
+                     + (SELECT COUNT(*) FROM share_payment_refund
+                          WHERE merchant_id=? AND share_order_id=? AND status='ABNORMAL')
+                """,Long.class,m,shareOrderId,m,shareOrderId);
+        return paid!=null&&refunded!=null&&Objects.equals(uncertain,0L)
+            &&paid.subtract(refunded).compareTo(payable)==0;
     }
     private void blocked(String reason){throw BusinessException.conflict("ORDER_FULFILLMENT_BLOCKED",reason);}
     private record GuardOrder(String orderStatus,String paymentStatus,String fulfillmentStatus,BigDecimal paid,BigDecimal payable,String reason,long warehouseId,String fulfillmentMode){}
@@ -438,7 +476,11 @@ public class AdminOrderService {
         if(o.refundCount()>0)return "存在退款记录，需核实售后后才能发货";
         Long success=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status='SUCCESS' AND amount=?",Long.class,m,o.id(),o.payableAmount());
         Long unsafe=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status NOT IN ('CLOSED','FAILED')",Long.class,m,o.id());
-        if(!Objects.equals(success,1L)||!Objects.equals(unsafe,1L))return "支付交易存在不确定或重复收款";
+        // V52 share pay-first: no payment_transaction row, verify share prepayments.
+        boolean paymentOk=Objects.equals(unsafe,0L)
+            ? sharePrepaidCovers(m,o.id(),o.payableAmount())
+            : Objects.equals(success,1L)&&Objects.equals(unsafe,1L);
+        if(!paymentOk)return "支付交易存在不确定或重复收款";
         Long mismatch=jdbc.queryForObject("""
                 SELECT COUNT(*) FROM sales_order_item i WHERE i.merchant_id=? AND i.order_id=?
                 AND (SELECT COALESCE(SUM(r.quantity),0) FROM sales_order_item_reservation r

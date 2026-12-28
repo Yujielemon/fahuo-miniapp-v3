@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.app.web;
 
 import com.jiejie.fahuo.app.service.ShareOrderService;
+import com.jiejie.fahuo.app.service.SharePaymentService;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.api.ApiResponse;
 import jakarta.validation.Valid;
@@ -31,9 +32,11 @@ import java.util.List;
 @RequestMapping("/api/v1/consumer")
 public class ConsumerShareController {
     private final ShareOrderService share;
+    private final SharePaymentService sharePayments;
 
-    public ConsumerShareController(ShareOrderService share) {
+    public ConsumerShareController(ShareOrderService share, SharePaymentService sharePayments) {
         this.share = share;
+        this.sharePayments = sharePayments;
     }
 
     @GetMapping("/share-links/{code}")
@@ -67,7 +70,34 @@ public class ConsumerShareController {
     public ApiResponse<ShareOrderService.ConsumerShareOrderView> cancel(
             @PathVariable long id,
             @AuthenticationPrincipal ConsumerPrincipal principal) {
-        return ApiResponse.success(share.cancel(principal, id));
+        // A paid attempt settles instead of being cancelled underneath.
+        sharePayments.verifyBeforeCancel(principal, id);
+        var result = share.cancel(principal, id);
+        sharePayments.executePendingRefunds();
+        return ApiResponse.success(result);
+    }
+
+    /** V52 pay-first: prepay the entered amount / pay the price difference. */
+    @PostMapping("/share-orders/{id}/payments/wechat")
+    public ApiResponse<SharePaymentService.SharePaymentLaunchView> startPayment(
+            @PathVariable long id,
+            @AuthenticationPrincipal ConsumerPrincipal principal) {
+        return ApiResponse.success(sharePayments.startPayment(principal, id));
+    }
+
+    @GetMapping("/share-orders/{id}/payment-status")
+    public ApiResponse<SharePaymentService.SharePaymentStatusView> paymentStatus(
+            @PathVariable long id,
+            @AuthenticationPrincipal ConsumerPrincipal principal) {
+        return ApiResponse.success(sharePayments.paymentStatus(principal, id));
+    }
+
+    /** Test environment only; 404 unless mock payment is explicitly enabled. */
+    @PostMapping("/share-orders/{id}/payments/mock-success")
+    public ApiResponse<SharePaymentService.SharePaymentStatusView> mockPaySuccess(
+            @PathVariable long id,
+            @AuthenticationPrincipal ConsumerPrincipal principal) {
+        return ApiResponse.success(sharePayments.mockPaySuccess(principal, id));
     }
 
     public record SubmitRequest(

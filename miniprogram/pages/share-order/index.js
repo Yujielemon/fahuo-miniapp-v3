@@ -4,6 +4,7 @@ const { loginWithWechatCode } = require('../../api/auth')
 const { getAccessToken, storeAuthSession } = require('../../utils/request')
 const { payload } = require('../../utils/catalog')
 const { validateAmount, linkView, shareOrderView } = require('../../utils/share-order')
+const { payShareOrder } = require('../../utils/share-payment')
 const env = require('../../config/env')
 
 const emptyManual = () => ({ recipientName: '', phone: '', province: '', city: '', district: '', detailAddress: '', postalCode: '' })
@@ -18,7 +19,7 @@ function loginCode() {
 
 Page({
   data: {
-    code: '', loading: true, submitting: false, error: '', invalid: false,
+    code: '', loading: true, submitting: false, paying: false, error: '', invalid: false,
     link: null, existingOrder: null, submittedOrder: null, displayOrder: null,
     amount: '', remark: '',
     addresses: [], selectedAddressId: null, addressSource: 'EXISTING',
@@ -56,7 +57,7 @@ Page({
     try {
       const rows = payload(await listMyShareOrders())
       const live = (Array.isArray(rows) ? rows : []).map(shareOrderView).filter(Boolean)
-        .find(o => ['PENDING_REVIEW', 'PRICE_CONFIRMING', 'APPROVED'].includes(o.status) && o.productName === this.data.link.productName)
+        .find(o => ['PENDING_PAYMENT', 'PENDING_REVIEW', 'PRICE_CONFIRMING', 'APPROVED'].includes(o.status) && o.productName === this.data.link.productName)
       if (live) this.setData({ existingOrder: live, displayOrder: this.data.submittedOrder || live })
     } catch (_) {}
   },
@@ -125,15 +126,36 @@ Page({
       else body.addressId = this.data.selectedAddressId
       const result = payload(await createShareOrder(body))
       const order = shareOrderView(result.order || result)
-      if (result.duplicate) wx.showToast({ title: '已有待审核单', icon: 'none' })
       this.setData({ submittedOrder: order, existingOrder: order, displayOrder: order })
-      if (!result.duplicate) wx.showToast({ title: '已提交，等待审核', icon: 'success' })
+      // 先付款后审核：提交后直接拉起支付，付款成功才进入待审核；
+      // 未付/取消保持待付款，可在下方或「我的订单」继续付款。
+      if (order && order.canPay) await this.pay(order.id)
+      else if (result.duplicate) wx.showToast({ title: '已有进行中的分享单', icon: 'none' })
     } catch (e) {
-      // 已有待审核单：后端 409 时重新拉取落地页展示原单（Q6 默认）
-      if (e && e.statusCode === 409) { wx.showToast({ title: '已有待审核单', icon: 'none' }); await this.load() }
+      if (e && e.statusCode === 409) { wx.showToast({ title: '已有进行中的分享单', icon: 'none' }); await this.load() }
       else wx.showToast({ title: (e && e.message) || '提交失败，请重试', icon: 'none', duration: 2500 })
     } finally { this.setData({ submitting: false }) }
   },
+  async pay(id) {
+    const orderId = id || (this.data.displayOrder && this.data.displayOrder.id)
+    if (!orderId || this.data.paying) return
+    this.setData({ paying: true })
+    try {
+      const status = await payShareOrder(orderId)
+      await this.loadExisting()
+      const order = this.data.existingOrder
+      if (order) this.setData({ submittedOrder: order, displayOrder: order })
+      if (status && status.status === 'PENDING_REVIEW')
+        wx.showToast({ title: '付款成功，等待商家审核', icon: 'success' })
+      else if (status && status.status === 'PAID')
+        wx.showToast({ title: '付款成功，等待发货', icon: 'success' })
+      else
+        wx.showToast({ title: '尚未付款，可继续付款', icon: 'none' })
+    } catch (e) {
+      wx.showToast({ title: (e && e.message) || '支付未完成，可继续付款', icon: 'none', duration: 2500 })
+    } finally { this.setData({ paying: false }) }
+  },
+  continuePay() { return this.pay() },
   goMyShareOrders() { wx.navigateTo({ url: '/pages/orders/index' }) },
   copyMerchantWechat() { if (this.data.merchantWechatId) wx.setClipboardData({ data: this.data.merchantWechatId }) },
   onShareAppMessage() {
