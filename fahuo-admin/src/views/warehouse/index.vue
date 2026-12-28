@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, reactive } from 'vue'
+import { newRequestKey } from '../../utils/requestKey'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
@@ -61,7 +62,18 @@ async function saveWarehouse(){
   try{const {data}=editingId.value?await http.put<ApiResponse<Warehouse>>(base+'/'+editingId.value,wh):await http.post<ApiResponse<Warehouse>>(base,wh);if(data.code!=='SUCCESS')throw new Error(data.message);warehouseDialog.value=false;ElMessage.success('仓库已保存');await listWarehouses();await load()}
   catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
 }
-function newOperation(){Object.assign(op,{requestKey:crypto.randomUUID(),type:'INBOUND',warehouseId:warehouseId.value,targetWarehouseId:undefined,skuId:skuId.value,quantity:1,reason:''});operationDialog.value=true}
+async function newOperation(){
+  try{
+    if(!warehouses.value.length)await listWarehouses()
+    if(!warehouses.value.some(w=>w.status===1)){
+      await ElMessageBox.confirm('还没有启用的仓库，库存操作必须先有仓库。是否现在去「仓库资料」新建仓库？','提示',{confirmButtonText:'去建仓库',cancelButtonText:'取消',type:'warning'})
+      tab.value='warehouses';search();editWarehouse();return
+    }
+    Object.assign(op,{requestKey:newRequestKey(),type:'INBOUND',warehouseId:warehouseId.value??warehouses.value.find(w=>w.isDefault&&w.status===1)?.id??warehouses.value.find(w=>w.status===1)?.id,targetWarehouseId:undefined,skuId:skuId.value,quantity:1,reason:''})
+    operationDialog.value=true
+    void loadSkuOptions()
+  }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
+}
 async function submit(){
   if(busy.value)return
   if(op.warehouseId==null){ElMessage.warning('请选择仓库');return}
