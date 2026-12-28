@@ -27,7 +27,7 @@
      <button wx:for="{{colorOptions}}" wx:key="value" class="chip {{selectedColor===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting}}" bindtap="selectColor">{{item.label}}{{item.soldOut?' · 缺货':''}}</button>
     </view></view>
     <view wx:if="{{showSizes}}" class="group"><view class="label">尺码</view><view class="chips">
-     <button wx:for="{{sizeOptions}}" wx:key="value" class="chip {{selectedSize===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting||item.disabled}}" bindtap="selectSize">{{item.label}}{{item.disabled?' · 无此规格':item.soldOut?' · 缺货':''}}</button>
+     <button wx:for="{{sizeOptions}}" wx:key="value" class="chip {{selectedSize===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting}}" bindtap="selectSize">{{item.label}}{{item.soldOut?' · 缺货':''}}</button>
     </view></view>
     <view wx:if="{{candidates.length>1||(!showColors&&!showSizes)}}" class="group"><view class="label">具体规格编号</view><view class="chips">
      <button wx:for="{{candidates}}" wx:key="id" class="chip {{selectedSku&&selectedSku.id===item.id?'active':''}}" data-id="{{item.id}}" disabled="{{cartSubmitting}}" bindtap="selectSku">{{item.skuCode}}{{item.availableQuantity===0?' · 缺货':''}}</button>
