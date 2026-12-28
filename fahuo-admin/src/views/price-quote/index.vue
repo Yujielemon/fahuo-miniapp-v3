@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NumberFlow from '@number-flow/vue'
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { getErrorMessage } from '../../api/error'
@@ -103,7 +104,7 @@ async function quote(): Promise<void> {
 
       <div class="final-price" :class="{ unresolved: result.resolutionRequired }">
         <span>最终试算价格</span>
-        <strong>{{ price(result.finalPrice) }}</strong>
+        <strong><template v-if="result.finalPrice == null">—</template><NumberFlow v-else :value="Number(result.finalPrice)" :format="{ style: 'currency', currency: 'CNY' }" locales="zh-CN" /></strong>
       </div>
       <el-alert
         v-if="result.resolutionRequired"

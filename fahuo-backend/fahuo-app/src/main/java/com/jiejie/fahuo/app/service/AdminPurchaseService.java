@@ -101,7 +101,7 @@ public class AdminPurchaseService {
             for(Long sku:lines.keySet()){
                 Sku v=jdbc.query("""
                     SELECT s.sku_code,p.product_name FROM product_sku s JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id
-                    WHERE s.merchant_id=? AND s.id=? AND p.deleted=0
+                    WHERE s.merchant_id=? AND s.id=? AND s.deleted=0 AND p.deleted=0
                     """,r->r.next()?new Sku(r.getString(1),r.getString(2)):null,m,sku);
                 if(v==null)bad("PURCHASE_SKU","SKU不存在或商品已删除");skus.put(sku,v);
             }

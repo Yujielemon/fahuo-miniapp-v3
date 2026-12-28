@@ -194,6 +194,27 @@ export const productApi = {
     unwrap(response)
   },
 
+  // 逻辑删除规格：列表不显示，数据保留，历史订单仍可查
+  async deleteSku(skuId: number): Promise<void> {
+    const response = await http.delete<ApiResponse<void>>(
+      `/v1/admin/skus/${skuId}`
+    )
+    unwrap(response)
+  },
+
+  // 启用/停用规格：后端无单独状态接口，走 PUT 全量更新保留原字段
+  async setSkuStatus(sku: ProductSku, status: number): Promise<void> {
+    await this.updateSku(sku.id, {
+      skuCode: sku.skuCode,
+      colorName: sku.colorName || '',
+      sizeName: sku.sizeName || '',
+      specificationJson: sku.specificationJson || '',
+      imageUrl: sku.imageUrl || '',
+      status,
+      sortOrder: sku.sortOrder ?? 0,
+    })
+  },
+
   async replaceImages(
     productId: number,
     images: Array<{
@@ -210,7 +231,8 @@ export const productApi = {
 
   async uploadImage(
     file: File,
-    usage: 'cover' | 'detail' | 'sku'
+    usage: 'cover' | 'detail' | 'sku',
+    onProgress?: (percent: number) => void
   ): Promise<ImageUploadResult> {
     const formData = new FormData()
     formData.append('file', file)
@@ -221,6 +243,11 @@ export const productApi = {
       {
         timeout: 60000,
         headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (event) => {
+          if (onProgress && event.total) {
+            onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)))
+          }
+        },
       }
     )
     return unwrap(response)

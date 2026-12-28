@@ -3,7 +3,10 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import type { FormInstance, FormRules } from 'element-plus'
 import { getErrorMessage } from '../../api/error'
+import { sortSkusByColor } from '../../utils/skuSort'
 import ImageUpload from '../../components/ImageUpload.vue'
+import SkuMatrix, { type MatrixRow } from '../../components/SkuMatrix.vue'
+import NumberFlow from '@number-flow/vue'
 import { useAuthStore } from '../../stores/auth'
 import {
   productApi,
@@ -105,6 +108,12 @@ const skuRules: FormRules = {
   skuCode: [{ required: true, message: '请输入规格编号', trigger: 'blur' }],
 }
 
+const matrixRows = ref<MatrixRow[]>([])
+const matrixDialogVisible = ref(false)
+const drawerMatrixRows = ref<MatrixRow[]>([])
+const matrixSaving = ref(false)
+const selectedSkus = ref<ProductSku[]>([])
+const batchBusy = ref(false)
 const categoryDialogVisible = ref(false)
 const categorySaving = ref(false)
 const categoryFormRef = ref<FormInstance>()
@@ -177,6 +186,7 @@ function resetProductForm(): void {
 function openCreateProduct(): void {
   editingProductId.value = null
   previewSkus.value = []
+  matrixRows.value = []
   resetProductForm()
   productDialogVisible.value = true
 }
@@ -196,7 +206,8 @@ async function openEditProduct(row: ProductListItem): Promise<void> {
       basePrice: detail.basePrice == null ? '' : detail.basePrice.toFixed(2),
       sortOrder: detail.sortOrder,
     })
-    previewSkus.value = detail.skus || []
+    previewSkus.value = sortSkusByColor(detail.skus || [])
+    matrixRows.value = []
     detailImageUrls.value = detail.images
       .filter((image) => image.imageType === 'DETAIL')
       .map((image) => image.imageUrl)
@@ -244,6 +255,16 @@ async function saveProduct(): Promise<void> {
       }))
     )
 
+    if (matrixRows.value.length) {
+      const failed = await createMatrixSkus(productId, matrixRows.value, previewSkus.value.map((sku) => sku.skuCode))
+      matrixRows.value = failed
+      if (failed.length) {
+        editingProductId.value = productId
+        ElMessage.warning('商品已保存，失败的规格保留在弹窗里，改好后再保存')
+        await loadProducts()
+        return
+      }
+    }
     ElMessage.success(editingProductId.value ? '商品资料已更新' : '商品已创建')
     productDialogVisible.value = false
     await Promise.all([loadProducts(), loadCategories()])
@@ -280,7 +301,7 @@ async function openSkuManager(row: ProductListItem): Promise<void> {
   skuLoading.value = true
   try {
     currentProduct.value = await productApi.get(row.id)
-    skuRows.value = currentProduct.value.skus
+    skuRows.value = sortSkusByColor(currentProduct.value.skus)
   } catch (error) {
     ElMessage.error(errorText(error))
   } finally {
@@ -352,7 +373,7 @@ async function saveSku(): Promise<void> {
       await productApi.setSkuBasePrice(skuId, basePrice.trim() || null)
     }
     currentProduct.value = await productApi.get(currentProduct.value.id)
-    skuRows.value = currentProduct.value.skus
+    skuRows.value = sortSkusByColor(currentProduct.value.skus)
     skuDialogVisible.value = false
     ElMessage.success('规格资料已保存')
     await loadProducts()
@@ -361,6 +382,122 @@ async function saveSku(): Promise<void> {
   } finally {
     skuSaving.value = false
   }
+}
+
+
+async function createMatrixSkus(productId: number, matrix: MatrixRow[], existingCodes: string[]): Promise<MatrixRow[]> {
+  const seen = new Set(existingCodes)
+  const failed: MatrixRow[] = []
+  let success = 0
+  for (const row of matrix) {
+    if (!row.skuCode.trim() || seen.has(row.skuCode)) {
+      failed.push(row)
+      ElMessage.error(`规格 ${row.skuCode || '(空编号)'} 编号重复或为空，已跳过`)
+      continue
+    }
+    if (row.price.trim() && !/^\d+(\.\d{1,2})?$/.test(row.price.trim())) {
+      failed.push(row)
+      ElMessage.error(`规格 ${row.skuCode} 价格格式不对，已跳过`)
+      continue
+    }
+    try {
+      const skuId = await productApi.createSku(productId, {
+        skuCode: row.skuCode.trim(),
+        colorName: row.colorName,
+        sizeName: row.sizeName,
+        specificationJson: row.specificationJson || '{}',
+        imageUrl: '',
+        status: 1,
+        sortOrder: 0,
+      })
+      seen.add(row.skuCode)
+      if (canAdjustPrice.value && row.price.trim()) {
+        await productApi.setSkuBasePrice(skuId, row.price.trim())
+      }
+      success++
+    } catch (error) {
+      failed.push(row)
+      ElMessage.error(`规格 ${row.skuCode} 创建失败：${errorText(error)}`)
+    }
+  }
+  if (success) ElMessage.success(`矩阵规格创建成功 ${success} 个${failed.length ? `，失败 ${failed.length} 个` : ''}`)
+  return failed
+}
+
+async function refreshSkuRows(): Promise<void> {
+  if (!currentProduct.value) return
+  currentProduct.value = await productApi.get(currentProduct.value.id)
+  skuRows.value = sortSkusByColor(currentProduct.value.skus)
+  selectedSkus.value = []
+}
+
+async function saveDrawerMatrix(): Promise<void> {
+  if (!currentProduct.value || !drawerMatrixRows.value.length) return
+  matrixSaving.value = true
+  try {
+    const failed = await createMatrixSkus(
+      currentProduct.value.id,
+      drawerMatrixRows.value,
+      skuRows.value.map((sku) => sku.skuCode),
+    )
+    drawerMatrixRows.value = failed
+    if (!failed.length) matrixDialogVisible.value = false
+    await refreshSkuRows()
+    await loadProducts()
+  } finally {
+    matrixSaving.value = false
+  }
+}
+
+function onSkuSelectionChange(selection: ProductSku[]): void {
+  selectedSkus.value = selection
+}
+
+// 批量启用/停用走状态接口，批量删除走逻辑删除接口；逐个执行、逐个报告失败
+async function batchSetSkuStatus(targets: ProductSku[], action: 'enable' | 'disable' | 'delete', actionLabel: string): Promise<void> {
+  if (!targets.length) return
+  batchBusy.value = true
+  let success = 0
+  const failures: string[] = []
+  for (const sku of targets) {
+    try {
+      if (action === 'delete') await productApi.deleteSku(sku.id)
+      else await productApi.setSkuStatus(sku, action === 'enable' ? 1 : 0)
+      success++
+    } catch (error) {
+      failures.push(`${sku.skuCode}：${errorText(error)}`)
+    }
+  }
+  batchBusy.value = false
+  if (success) ElMessage.success(`${actionLabel}成功 ${success} 个`)
+  if (failures.length) ElMessage.error(`${actionLabel}失败 ${failures.length} 个：${failures.join('；')}`)
+  await refreshSkuRows()
+  await loadProducts()
+}
+
+async function confirmBatch(action: 'enable' | 'disable' | 'delete'): Promise<void> {
+  const targets = [...selectedSkus.value]
+  if (!targets.length) return
+  const codes = targets.map((sku) => sku.skuCode).join('、')
+  const label = action === 'enable' ? '批量启用' : action === 'disable' ? '批量停用' : '批量删除'
+  const message = action === 'delete'
+    ? `确定删除选中的 ${targets.length} 个规格吗？\n${codes}\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。规格编号删除后不能重复使用。`
+    : `确定${label}选中的 ${targets.length} 个规格吗？\n${codes}`
+  try {
+    await ElMessageBox.confirm(message, label, { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' })
+  } catch { return }
+  await batchSetSkuStatus(targets, action, label)
+}
+
+async function deleteSingleSku(row: ProductSku): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      `确定删除规格 ${row.skuCode} 吗？\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。规格编号删除后不能重复使用。`,
+      '删除规格',
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
+    )
+  } catch { return }
+  await batchSetSkuStatus([row], 'delete', '删除')
 }
 
 function openCategoryManager(): void {
@@ -460,7 +597,7 @@ onMounted(async () => {
     <el-card shadow="never" class="table-card">
       <div class="table-summary">
         <strong>商品列表</strong>
-        <span>共 {{ total }} 件商品</span>
+        <span>共 <NumberFlow :value="total" locales="zh-CN" /> 件商品</span>
       </div>
 
       <el-table v-loading="loading" :data="rows" row-key="id">
@@ -610,6 +747,9 @@ onMounted(async () => {
             </el-form-item>
           </el-col>
         </el-row>
+        <el-form-item label="规格矩阵">
+          <SkuMatrix v-model="matrixRows" :style-code="productForm.styleCode" :base-price="productForm.basePrice" :existing-codes="previewSkus.map((sku) => sku.skuCode)" />
+        </el-form-item>
         <el-alert
           title="商品/规格基础价格仅作为价格引擎的基础数据，不代表最终成交价；最终成交价由后端统一价格规则计算。图片保存在测试服务器本地磁盘，支持 JPG、PNG、WebP，单张最大10MB；正式环境可切换阿里云 OSS。"
           type="info"
@@ -657,9 +797,19 @@ onMounted(async () => {
           <strong>商品规格</strong>
           <p>规格编号需在当前商家范围内唯一</p>
         </div>
-        <el-button type="primary" @click="openCreateSku">新增规格</el-button>
+        <div class="sku-actions">
+          <el-button @click="drawerMatrixRows = []; matrixDialogVisible = true">矩阵生成</el-button>
+          <el-button type="primary" @click="openCreateSku">新增规格</el-button>
+        </div>
       </div>
-      <el-table v-loading="skuLoading" :data="skuRows" row-key="id">
+      <div v-if="selectedSkus.length" class="batch-bar">
+        <span>已选 {{ selectedSkus.length }} 个规格</span>
+        <el-button size="small" type="success" :loading="batchBusy" @click="confirmBatch('enable')">批量启用</el-button>
+        <el-button size="small" type="warning" :loading="batchBusy" @click="confirmBatch('disable')">批量停用</el-button>
+        <el-button size="small" type="danger" :loading="batchBusy" @click="confirmBatch('delete')">批量删除</el-button>
+      </div>
+      <el-table v-loading="skuLoading" :data="skuRows" row-key="id" @selection-change="onSkuSelectionChange">
+        <el-table-column type="selection" width="45" />
         <el-table-column prop="skuCode" label="规格编号" min-width="150" />
         <el-table-column prop="colorName" label="颜色" width="100" />
         <el-table-column prop="sizeName" label="尺码" width="100" />
@@ -673,14 +823,25 @@ onMounted(async () => {
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="110" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openEditSku(row)">编辑</el-button>
+            <el-tooltip content="删除" placement="top">
+              <el-button link type="danger" class="sku-delete-x" aria-label="删除" @click="deleteSingleSku(row)">×</el-button>
+            </el-tooltip>
           </template>
         </el-table-column>
         <template #empty><el-empty description="暂无规格，请新增规格后再上架商品" /></template>
       </el-table>
     </el-drawer>
+
+    <el-dialog v-model="matrixDialogVisible" title="矩阵生成规格" width="760px" append-to-body>
+      <SkuMatrix v-model="drawerMatrixRows" :style-code="currentProduct?.styleCode || ''" :base-price="currentProduct?.basePrice == null ? '' : String(currentProduct.basePrice)" :existing-codes="skuRows.map((sku) => sku.skuCode)" />
+      <template #footer>
+        <el-button @click="matrixDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="matrixSaving" :disabled="!drawerMatrixRows.length" @click="saveDrawerMatrix">生成并保存</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="skuDialogVisible" :title="editingSkuId ? '编辑规格' : '新增规格'" width="600px">
       <el-form ref="skuFormRef" :model="skuForm" :rules="skuRules" label-width="110px">
@@ -767,6 +928,9 @@ onMounted(async () => {
 .heading-actions,
 .table-summary,
 .product-cell,
+.sku-actions { display: flex; gap: 10px; }
+.batch-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 8px 12px; background: var(--color-primary-light); border-radius: 8px; font-size: 13px; color: #34435a; }
+.sku-delete-x { font-size: 18px; line-height: 1; padding: 0 4px; }
 .sku-toolbar {
   display: flex;
   align-items: center;
@@ -774,6 +938,9 @@ onMounted(async () => {
 
 .page-heading,
 .table-summary,
+.sku-actions { display: flex; gap: 10px; }
+.batch-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 8px 12px; background: var(--color-primary-light); border-radius: 8px; font-size: 13px; color: #34435a; }
+.sku-delete-x { font-size: 18px; line-height: 1; padding: 0 4px; }
 .sku-toolbar {
   justify-content: space-between;
 }
@@ -866,6 +1033,9 @@ onMounted(async () => {
   padding-top: 18px;
 }
 
+.sku-actions { display: flex; gap: 10px; }
+.batch-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 8px 12px; background: var(--color-primary-light); border-radius: 8px; font-size: 13px; color: #34435a; }
+.sku-delete-x { font-size: 18px; line-height: 1; padding: 0 4px; }
 .sku-toolbar {
   margin-bottom: 18px;
 

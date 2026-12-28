@@ -383,7 +383,7 @@ public class ShareOrderService {
                            AND w.id=i.warehouse_id AND w.status=1
                          WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0)
                 FROM product_sku s
-                WHERE s.merchant_id=? AND s.product_id=? AND s.status=1
+                WHERE s.merchant_id=? AND s.product_id=? AND s.deleted=0 AND s.status=1
                 ORDER BY s.sort_order ASC, s.id ASC
                 """, (r, n) -> new SkuOption(r.getLong(1), r.getString(2), r.getString(3),
                         r.getString(4), r.getLong(5)), merchantId, productId);

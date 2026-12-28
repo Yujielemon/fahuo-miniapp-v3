@@ -203,6 +203,19 @@ public class ProductAdminController {
         return ApiResponse.success();
     }
 
+    @DeleteMapping("/skus/{skuId}")
+    @PreAuthorize("hasAuthority('PRODUCT_SKU_MANAGE')")
+    public ApiResponse<Void> deleteSku(
+            @PathVariable long skuId,
+            @AuthenticationPrincipal StaffPrincipal principal,
+            HttpServletRequest servletRequest
+    ) {
+        String skuCode = products.deleteSku(principal.merchantId(), skuId);
+        record(principal, servletRequest, "DELETE_SKU", "PRODUCT_SKU", skuId,
+                "删除商品规格（逻辑删除）：" + skuCode);
+        return ApiResponse.success();
+    }
+
     @PutMapping("/products/{id}/images")
     @PreAuthorize("hasAuthority('PRODUCT_UPDATE')")
     public ApiResponse<Void> replaceImages(

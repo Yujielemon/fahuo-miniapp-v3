@@ -136,3 +136,35 @@ a {
     transform: none;
   }
 }
+
+/* ===== 全局动画扩展 + 表头不换行 + SpinKit 居中（2026-12-28 恢复） ===== */
+.el-table th.el-table__cell .cell { white-space: nowrap; word-break: keep-all; }
+.el-table td.el-table__cell .cell { word-break: keep-all; }
+.el-table .el-tag, .el-table .el-button { white-space: nowrap; }
+.el-loading-mask { backdrop-filter: blur(2px); }
+.el-loading-spinner { --sk-size: 36px; --sk-color: var(--color-primary); top: 50%; left: 50%; width: 36px; margin: -18px 0 0 -18px; }
+.el-loading-spinner .el-loading-text { margin-top: 14px; white-space: nowrap; transform: translateX(calc(-50% + 18px)); }
+@keyframes row-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.el-table__body tbody tr { animation: row-in .25s ease both; }
+@for $i from 1 through 12 { .el-table__body tbody tr:nth-child(#{$i}) { animation-delay: #{($i - 1) * 30}ms; } }
+.el-table__body tr { transition: background-color .15s ease; }
+.metric-card, .stat-card { transition: transform .18s ease, box-shadow .18s ease; }
+.metric-card:hover, .stat-card:hover { transform: translateY(-2px); box-shadow: 0 8px 24px rgba(15,23,42,.10); }
+@keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
+.el-empty { animation: fade-in .3s ease both; }
+@keyframes float-y { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+.el-empty__image { animation: float-y 3s ease-in-out infinite; }
+@keyframes tag-pop { from { opacity: 0; scale: .8; } to { opacity: 1; scale: 1; } }
+.el-tag { animation: tag-pop .2s ease both; }
+@keyframes alert-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.el-alert { animation: alert-in .25s ease both; }
+.el-popper { animation: fade-in .15s ease both; }
+.el-tabs__active-bar { transition: transform .25s ease, width .25s ease; }
+.el-pagination button { transition: transform .12s ease; }
+.el-pagination button:active { transform: scale(.92); }
+.el-input__wrapper { transition: box-shadow .15s ease; }
+.el-progress-bar__inner { transition: width .3s ease; }
+.login-card, .el-card.login { animation: dialog-zoom-in .3s ease both; }
+@media (prefers-reduced-motion: reduce) {
+  .el-table__body tbody tr, .el-empty, .el-empty__image, .el-tag, .el-alert, .el-popper { animation: none; }
+}

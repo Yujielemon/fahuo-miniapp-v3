@@ -43,6 +43,7 @@ public class ProductManagementService {
                          SELECT 1 FROM product_sku s
                          WHERE s.merchant_id=p.merchant_id
                            AND s.product_id=p.id
+                           AND s.deleted=0
                            AND s.sku_code LIKE ?
                        )
                      )
@@ -75,9 +76,9 @@ public class ProductManagementService {
                 SELECT p.id, p.product_name, p.style_code, p.category_id,
                        c.category_name, p.status, p.sort_order, p.cover_image_url, p.base_price,
                        (SELECT COUNT(*) FROM product_sku s
-                        WHERE s.merchant_id=p.merchant_id AND s.product_id=p.id) AS sku_count,
+                        WHERE s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.deleted=0) AS sku_count,
                        (SELECT COUNT(*) FROM product_sku s
-                        WHERE s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.status=1) AS active_sku_count,
+                        WHERE s.merchant_id=p.merchant_id AND s.product_id=p.id AND s.deleted=0 AND s.status=1) AS active_sku_count,
                        p.updated_at
                 FROM product p
                 LEFT JOIN product_category c
@@ -139,7 +140,7 @@ public class ProductManagementService {
                 SELECT id, sku_code, color_name, size_name, specification_json,
                        image_url, base_price, status, sort_order
                 FROM product_sku
-                WHERE merchant_id=? AND product_id=?
+                WHERE merchant_id=? AND product_id=? AND deleted=0
                 ORDER BY sort_order DESC, id ASC
                 """, (rs, rowNum) -> new ProductSkuView(
                 rs.getLong("id"),
@@ -233,7 +234,7 @@ public class ProductManagementService {
         if (published) {
             Integer skuCount = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM product_sku
-                    WHERE merchant_id=? AND product_id=? AND status=1
+                    WHERE merchant_id=? AND product_id=? AND deleted=0 AND status=1
                     """, Integer.class, merchantId, productId);
             if (skuCount == null || skuCount == 0) {
                 throw BusinessException.conflict("PRODUCT_SKU_REQUIRED", "商品至少需要一个启用的规格才能上架");
@@ -257,8 +258,8 @@ public class ProductManagementService {
             PreparedStatement ps = connection.prepareStatement("""
                     INSERT INTO product_sku
                       (merchant_id, product_id, sku_code, color_name, size_name,
-                       specification_json, image_url, status, sort_order, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(3), NOW(3))
+                       specification_json, image_url, status, sort_order, deleted, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NOW(3), NOW(3))
                     """, Statement.RETURN_GENERATED_KEYS);
             ps.setLong(1, merchantId);
             ps.setLong(2, productId);
@@ -276,13 +277,13 @@ public class ProductManagementService {
 
     @Transactional
     public void updateSku(long merchantId, long skuId, SkuSaveCommand command) {
-        List<Long> productIds = jdbc.query("""
-                SELECT product_id FROM product_sku WHERE merchant_id=? AND id=?
-                """, (rs, rowNum) -> rs.getLong(1), merchantId, skuId);
-        if (productIds.isEmpty()) {
-            throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在");
+        List<long[]> skuRows = jdbc.query("""
+                SELECT product_id, deleted FROM product_sku WHERE merchant_id=? AND id=?
+                """, (rs, rowNum) -> new long[]{rs.getLong(1), rs.getLong(2)}, merchantId, skuId);
+        if (skuRows.isEmpty() || skuRows.get(0)[1] == 1) {
+            throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在或已删除");
         }
-        long productId = productIds.get(0);
+        long productId = skuRows.get(0)[0];
         Integer productStatus = jdbc.queryForObject(
                 "SELECT status FROM product WHERE merchant_id=? AND id=? AND deleted=0 FOR UPDATE",
                 Integer.class, merchantId, productId);
@@ -290,7 +291,7 @@ public class ProductManagementService {
                 && command.status() != null && command.status() == 0) {
             Integer activeSkuCount = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM product_sku
-                    WHERE merchant_id=? AND product_id=? AND status=1
+                    WHERE merchant_id=? AND product_id=? AND deleted=0 AND status=1
                     """, Integer.class, merchantId, productId);
             if (activeSkuCount != null && activeSkuCount <= 1) {
                 throw BusinessException.conflict(
@@ -306,12 +307,68 @@ public class ProductManagementService {
                 UPDATE product_sku
                 SET sku_code=?, color_name=?, size_name=?, specification_json=?,
                     image_url=?, status=?, sort_order=?, updated_at=NOW(3)
-                WHERE merchant_id=? AND id=?
+                WHERE merchant_id=? AND id=? AND deleted=0
                 """,
                 skuCode, trimToNull(command.colorName()), trimToNull(command.sizeName()),
                 trimToNull(command.specificationJson()), trimToNull(command.imageUrl()),
                 command.status() == null ? 1 : command.status(),
                 command.sortOrder() == null ? 0 : command.sortOrder(), merchantId, skuId);
+    }
+
+    /**
+     * Logical delete (V51): the row stays for orders/inventory/history, only
+     * deleted=1 (and status=0 as a second line of defence so any status=1
+     * sellable check also excludes it). Returns the sku_code for the
+     * operation log. The sku_code stays occupied by the unique key.
+     */
+    @Transactional
+    public String deleteSku(long merchantId, long skuId) {
+        List<Long> productIds = jdbc.query("""
+                SELECT product_id FROM product_sku WHERE merchant_id=? AND id=?
+                """, (rs, rowNum) -> rs.getLong(1), merchantId, skuId);
+        if (productIds.isEmpty()) {
+            throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在");
+        }
+        long productId = productIds.get(0);
+        // Lock the product first, same order as updateSku/setProductStatus,
+        // so publish/disable/delete cannot race past the last-active guard.
+        Integer productStatus = jdbc.queryForObject(
+                "SELECT status FROM product WHERE merchant_id=? AND id=? AND deleted=0 FOR UPDATE",
+                Integer.class, merchantId, productId);
+        List<Object[]> rows = jdbc.query("""
+                SELECT sku_code, status, deleted FROM product_sku
+                WHERE merchant_id=? AND id=? FOR UPDATE
+                """, (rs, rowNum) -> new Object[]{
+                        rs.getString(1), rs.getInt(2), rs.getInt(3)}, merchantId, skuId);
+        if (rows.isEmpty()) {
+            throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在");
+        }
+        String skuCode = (String) rows.get(0)[0];
+        int skuStatus = (Integer) rows.get(0)[1];
+        int deleted = (Integer) rows.get(0)[2];
+        if (deleted == 1) {
+            throw BusinessException.conflict("SKU_ALREADY_DELETED", "规格已被删除，不能重复删除");
+        }
+        if (productStatus != null && productStatus == 1 && skuStatus == 1) {
+            Integer activeSkuCount = jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM product_sku
+                    WHERE merchant_id=? AND product_id=? AND deleted=0 AND status=1
+                    """, Integer.class, merchantId, productId);
+            if (activeSkuCount != null && activeSkuCount <= 1) {
+                throw BusinessException.conflict(
+                        "PRODUCT_LAST_ACTIVE_SKU",
+                        "商品已上架，不能删除最后一个启用规格；请先下架商品或启用其他规格");
+            }
+        }
+        int changed = jdbc.update("""
+                UPDATE product_sku
+                SET deleted=1, status=0, updated_at=NOW(3)
+                WHERE merchant_id=? AND id=? AND deleted=0
+                """, merchantId, skuId);
+        if (changed != 1) {
+            throw BusinessException.conflict("SKU_ALREADY_DELETED", "规格已被删除，不能重复删除");
+        }
+        return skuCode;
     }
 
     @Transactional
@@ -498,25 +555,31 @@ public class ProductManagementService {
     }
 
     private void ensureUniqueSkuCode(long merchantId, String code, Long excludedId) {
-        Integer count;
+        // The unique key spans deleted rows too, so a deleted SKU keeps its
+        // code occupied; say so explicitly instead of a bare duplicate error.
+        List<Integer> deletedFlags;
         if (excludedId == null) {
-            count = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM product_sku WHERE merchant_id=? AND sku_code=?
+            deletedFlags = jdbc.queryForList("""
+                    SELECT deleted FROM product_sku WHERE merchant_id=? AND sku_code=?
                     """, Integer.class, merchantId, code);
         } else {
-            count = jdbc.queryForObject("""
-                    SELECT COUNT(*) FROM product_sku WHERE merchant_id=? AND sku_code=? AND id<>?
+            deletedFlags = jdbc.queryForList("""
+                    SELECT deleted FROM product_sku WHERE merchant_id=? AND sku_code=? AND id<>?
                     """, Integer.class, merchantId, code, excludedId);
         }
-        if (count != null && count > 0) {
+        if (deletedFlags.stream().anyMatch(flag -> flag == 0)) {
             throw BusinessException.conflict("PRODUCT_SKU_CODE_EXISTS", "规格编号已存在");
+        }
+        if (!deletedFlags.isEmpty()) {
+            throw BusinessException.conflict("PRODUCT_SKU_CODE_DELETED_EXISTS",
+                    "规格编号已被删除的规格占用，不能重复使用，请换一个编号");
         }
     }
 
     private boolean skuBelongsToProduct(long merchantId, long productId, long skuId) {
         Integer count = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM product_sku
-                WHERE merchant_id=? AND product_id=? AND id=?
+                WHERE merchant_id=? AND product_id=? AND id=? AND deleted=0
                 """, Integer.class, merchantId, productId, skuId);
         return count != null && count > 0;
     }

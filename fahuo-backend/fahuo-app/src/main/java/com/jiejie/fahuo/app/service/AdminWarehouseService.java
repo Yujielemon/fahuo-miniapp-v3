@@ -129,7 +129,7 @@ public class AdminWarehouseService {
         String keyword=rawKeyword==null?"":rawKeyword.trim();
         if(keyword.length()>128)throw BusinessException.badRequest("INVENTORY_SKU_QUERY_INVALID","SKU搜索内容过长");
         String from=" FROM product_sku s JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id";
-        String where=" WHERE s.merchant_id=?";
+        String where=" WHERE s.merchant_id=? AND s.deleted=0";
         List<Object> args=new ArrayList<>();args.add(m);
         if(!keyword.isEmpty()){
             String like="%"+keyword+"%";
@@ -269,7 +269,7 @@ public class AdminWarehouseService {
         lockWarehouse(m,Math.min(source,target),true);lockWarehouse(m,Math.max(source,target),true);
     }
     private void requireSku(long m,long sku){
-        if(jdbc.query("SELECT id FROM product_sku WHERE merchant_id=? AND id=?",r->r.next()?r.getLong(1):null,m,sku)==null)
+        if(jdbc.query("SELECT id FROM product_sku WHERE merchant_id=? AND id=? AND deleted=0",r->r.next()?r.getLong(1):null,m,sku)==null)
             throw BusinessException.notFound("INVENTORY_SKU_NOT_FOUND","SKU不存在");
     }
     private Balance balance(long m,long warehouse,long sku){

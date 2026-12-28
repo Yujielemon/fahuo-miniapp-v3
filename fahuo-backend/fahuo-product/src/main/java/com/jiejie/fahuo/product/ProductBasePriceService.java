@@ -49,7 +49,7 @@ public class ProductBasePriceService {
         validatePrice(basePrice);
         List<Long> rows = jdbc.query("""
                 SELECT id FROM product_sku
-                WHERE merchant_id=? AND id=?
+                WHERE merchant_id=? AND id=? AND deleted=0
                 FOR UPDATE
                 """, (rs, rowNum) -> rs.getLong(1), merchantId, skuId);
         if (rows.isEmpty()) {
@@ -60,7 +60,7 @@ public class ProductBasePriceService {
                 SET base_price=?,
                     price_updated_at=CASE WHEN ? IS NULL THEN NULL ELSE NOW(3) END,
                     updated_at=NOW(3)
-                WHERE merchant_id=? AND id=?
+                WHERE merchant_id=? AND id=? AND deleted=0
                 """, basePrice, basePrice, merchantId, skuId);
     }
 
