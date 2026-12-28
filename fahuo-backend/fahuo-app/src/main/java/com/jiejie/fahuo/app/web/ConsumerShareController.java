@@ -106,6 +106,8 @@ public class ConsumerShareController {
             @DecimalMin(value = "0.01", message = "金额须大于0")
             @Digits(integer = 10, fraction = 2, message = "金额最多两位小数")
             BigDecimal amount,
+            @NotBlank @Size(max = 64) String requestedColor,
+            @NotBlank @Size(max = 64) String requestedSize,
             @Size(max = 500) String remark,
             @NotBlank @Pattern(regexp = "^[A-Za-z0-9._:-]{8,64}$") String idempotencyKey,
             Long addressId,
@@ -119,7 +121,7 @@ public class ConsumerShareController {
             @Size(max = 16) String postalCode
     ) {
         ShareOrderService.SubmitCommand toCommand() {
-            return new ShareOrderService.SubmitCommand(shareCode, amount, remark,
+            return new ShareOrderService.SubmitCommand(shareCode, amount, requestedColor, requestedSize, remark,
                     idempotencyKey, addressId, addressSource, recipientName, phone,
                     province, city, district, detailAddress, postalCode);
         }

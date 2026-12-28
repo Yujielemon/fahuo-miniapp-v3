@@ -43,7 +43,13 @@ async function openDetail(row: ShareOrder) {
   busy.value = true
   try {
     detail.value = await shareOrderApi.get(row.id)
-    review.skuId = detail.value.skus?.length === 1 ? detail.value.skus[0].skuId : null
+    const wantedColor = (detail.value.requestedColor || '').trim().toLowerCase()
+    const wantedSize = (detail.value.requestedSize || '').trim().toUpperCase()
+    const matched = (detail.value.skus || []).filter(sku =>
+      (sku.colorName || '').trim().toLowerCase() === wantedColor &&
+      (sku.sizeName || '').trim().toUpperCase() === wantedSize)
+    review.skuId = matched.length === 1 ? matched[0].skuId
+      : detail.value.skus?.length === 1 ? detail.value.skus[0].skuId : null
     review.amountApproved = String(detail.value.amountApproved ?? detail.value.amountInput)
     review.freight = String(detail.value.freight ?? 0)
     review.remark = ''
@@ -108,7 +114,9 @@ onMounted(load)
       </el-table-column>
       <el-table-column label="自填金额" width="120"><template #default="{ row }">¥{{ Number(row.amountInput).toFixed(2) }}</template></el-table-column>
       <el-table-column label="已付金额" width="120"><template #default="{ row }">{{ row.paidAmount != null ? '¥' + Number(row.paidAmount).toFixed(2) : '未付款' }}</template></el-table-column>
+      <el-table-column label="颜色 / 尺码" min-width="140"><template #default="{ row }">{{ row.requestedColor || '—' }} / {{ row.requestedSize || '—' }}</template></el-table-column>
       <el-table-column prop="remark" label="消费者备注" min-width="160" />
+      <el-table-column label="退款" min-width="140"><template #default="{ row }">{{ row.refundAmount ? '¥' + Number(row.refundAmount).toFixed(2) + '（' + (({ SUCCESS: '已退回', PROCESSING: '处理中', ABNORMAL: '异常' } as Record<string,string>)[row.refundStatus || ''] || row.refundStatus) + '）' : '—' }}</template></el-table-column>
       <el-table-column label="状态" width="130">
         <template #default="{ row }"><el-tag :type="row.status === 'PENDING_REVIEW' ? 'warning' : row.status === 'REJECTED' ? 'danger' : 'info'">{{ shareOrderStatusLabels[row.status] || row.status }}</el-tag></template>
       </el-table-column>
@@ -128,7 +136,9 @@ onMounted(load)
           <el-descriptions-item label="地址">{{ [detail.address?.province, detail.address?.city, detail.address?.district, detail.address?.detailAddress].filter(Boolean).join('') || '—' }}（{{ detail.addressSource || '' }}）</el-descriptions-item>
           <el-descriptions-item label="自填金额">¥{{ Number(detail.amountInput).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="已付金额">{{ detail.paidAmount != null ? '¥' + Number(detail.paidAmount).toFixed(2) + (detail.paidAt ? '（' + detail.paidAt + '）' : '') : '未付款，不能审核' }}</el-descriptions-item>
+          <el-descriptions-item label="消费者填写颜色 / 尺码">{{ detail.requestedColor || '—' }} / {{ detail.requestedSize || '—' }}</el-descriptions-item>
           <el-descriptions-item label="消费者备注">{{ detail.remark || '—' }}</el-descriptions-item>
+          <el-descriptions-item v-if="detail.refundAmount" label="退款">¥{{ Number(detail.refundAmount).toFixed(2) }}（{{ ({ SUCCESS: '已退回', PROCESSING: '处理中', ABNORMAL: '异常，待处理' } as Record<string,string>)[detail.refundStatus || ''] || detail.refundStatus }}）</el-descriptions-item>
           <el-descriptions-item label="状态">{{ shareOrderStatusLabels[detail.status] || detail.status }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.salesOrderNo" label="正式订单号">{{ detail.salesOrderNo }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.reviewRemark" label="审核备注">{{ detail.reviewRemark }}</el-descriptions-item>

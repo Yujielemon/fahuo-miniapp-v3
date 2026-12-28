@@ -223,7 +223,11 @@ public class ShareOrderService {
         if (command == null || command.shareCode() == null || command.shareCode().isBlank()
                 || command.idempotencyKey() == null
                 || !command.idempotencyKey().matches("[A-Za-z0-9._:-]{8,64}")
-                || length(command.remark()) > 500)
+                || length(command.remark()) > 500
+                || command.requestedColor() == null || command.requestedColor().isBlank()
+                || command.requestedColor().trim().length() > 64
+                || command.requestedSize() == null || command.requestedSize().isBlank()
+                || command.requestedSize().trim().length() > 64)
             throw BusinessException.badRequest("SHARE_ORDER_INVALID", "分享单提交参数无效");
         BigDecimal amount = validateAmount(command.amount());
         long merchantId = principal.merchantId();
@@ -278,16 +282,21 @@ public class ShareOrderService {
             jdbc.update("""
                     INSERT INTO share_order
                         (merchant_id, share_link_id, customer_id, product_id, quantity,
+                         requested_color, requested_size,
                          amount_input, remark, address_id, address_source,
                          address_snapshot, status, idempotency_key, payment_deadline_at)
-                    VALUES (?,?,?,?,1,?,?,?,?,?,'PENDING_PAYMENT',?,
+                    VALUES (?,?,?,?,1,?,?,?,?,?,?,?,'PENDING_PAYMENT',?,
                             DATE_ADD(NOW(3), INTERVAL 15 MINUTE))
-                    """, merchantId, linkId, customerId, productId, amount,
+                    """, merchantId, linkId, customerId, productId,
+                    command.requestedColor().trim(), command.requestedSize().trim(), amount,
                     blankToNull(command.remark()), address.addressId(), address.source(),
                     snapshotJson, command.idempotencyKey());
             Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
             ShareOrderHooks.log(jdbc, merchantId, id, linkId, customerId, "CUSTOMER",
                     customerId, "SUBMITTED", "提交分享单待付款 金额" + amount
+                            + " 颜色" + command.requestedColor().trim()
+                            + " 尺码" + command.requestedSize().trim()
+                            + (blankToNull(command.remark()) == null ? "" : " 备注" + command.remark().trim())
                             + " 地址来源" + address.source() + " 客户编号" + customerNo);
             log.info("share order {} submitted merchant {} customer {} amount {}",
                     id, merchantId, customerId, amount);
@@ -506,7 +515,8 @@ public class ShareOrderService {
                                 "审核定价 消费者金额" + row.amountInput()
                                         + " 已付" + row.paidAmount()
                                         + " -> 商品金额" + approved + " 运费" + freight
-                                        + " 应付" + total + " SKU=" + command.skuId()
+                                        + " 应付" + total + " 消费者颜色" + row.requestedColor()
+                                        + " 尺码" + row.requestedSize() + " SKU=" + command.skuId()
                                         + (raised ? " 高于已付，待消费者确认补差"
                                                 : total.compareTo(row.paidAmount()) < 0
                                                         ? " 低于已付，转单并退差额"
@@ -783,17 +793,19 @@ public class ShareOrderService {
     private ShareRow lockShareOrder(long merchantId, long shareOrderId) {
         var row = jdbc.query("""
                 SELECT id, share_link_id, customer_id, product_id, sku_id, quantity,
+                       requested_color, requested_size,
                        amount_input, amount_approved, freight, remark, address_id,
                        CAST(address_snapshot AS CHAR), status, sales_order_id,
                        paid_amount, paid_at, price_confirmed_at
                 FROM share_order WHERE merchant_id=? AND id=? FOR UPDATE
                 """, r -> r.next() ? new ShareRow(r.getLong(1), r.getLong(2), r.getLong(3),
                         r.getLong(4), r.getObject(5, Long.class), r.getInt(6),
-                        r.getBigDecimal(7), r.getBigDecimal(8), r.getBigDecimal(9),
-                        r.getString(10), r.getObject(11, Long.class), r.getString(12),
-                        r.getString(13), r.getObject(14, Long.class),
-                        r.getBigDecimal(15), r.getObject(16, LocalDateTime.class),
-                        r.getObject(17, LocalDateTime.class)) : null,
+                        r.getString(7), r.getString(8),
+                        r.getBigDecimal(9), r.getBigDecimal(10), r.getBigDecimal(11),
+                        r.getString(12), r.getObject(13, Long.class), r.getString(14),
+                        r.getString(15), r.getObject(16, Long.class),
+                        r.getBigDecimal(17), r.getObject(18, LocalDateTime.class),
+                        r.getObject(19, LocalDateTime.class)) : null,
                 merchantId, shareOrderId);
         if (row == null)
             throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
@@ -801,7 +813,8 @@ public class ShareOrderService {
     }
 
     private record ShareRow(long id, long shareLinkId, long customerId, long productId,
-                            Long skuId, int quantity, BigDecimal amountInput,
+                            Long skuId, int quantity, String requestedColor, String requestedSize,
+                            BigDecimal amountInput,
                             BigDecimal amountApproved, BigDecimal freight, String remark,
                             Long addressId, String addressSnapshot, String status,
                             Long salesOrderId, BigDecimal paidAmount, LocalDateTime paidAt,
@@ -899,12 +912,22 @@ public class ShareOrderService {
     }
 
     private static final String CONSUMER_SELECT = """
-            SELECT so.id, so.status, so.amount_input, so.amount_approved, so.freight,
+            SELECT so.id, so.status, so.requested_color, so.requested_size,
+                   so.amount_input, so.amount_approved, so.freight,
                    so.paid_amount, so.paid_at, so.price_confirmed_at,
                    so.remark, so.review_remark, so.sales_order_no,
                    so.payment_deadline_at, so.created_at,
                    l.title, l.image_url, p.product_name, p.cover_image_url,
-                   c.customer_no, c.code_status
+                   c.customer_no, c.code_status,
+                   (SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
+                     WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
+                       AND r.status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')) AS refund_amount,
+                   (SELECT CASE
+                      WHEN SUM(r.status='ABNORMAL')>0 THEN 'ABNORMAL'
+                      WHEN SUM(r.status IN ('PENDING','PROCESSING'))>0 THEN 'PROCESSING'
+                      WHEN SUM(r.status='SUCCESS')>0 THEN 'SUCCESS' ELSE NULL END
+                    FROM share_payment_refund r
+                    WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id) AS refund_status
             FROM share_order so
             JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
             JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id
@@ -927,6 +950,7 @@ public class ShareOrderService {
                 r.getString("title") != null ? r.getString("title") : r.getString("product_name"),
                 r.getString("image_url") != null ? r.getString("image_url")
                         : r.getString("cover_image_url"),
+                r.getString("requested_color"), r.getString("requested_size"),
                 r.getBigDecimal("amount_input"), approved, freight,
                 approved == null ? null : approved.add(freight == null ? BigDecimal.ZERO : freight),
                 r.getBigDecimal("paid_amount"), r.getObject("paid_at", LocalDateTime.class),
@@ -935,6 +959,7 @@ public class ShareOrderService {
                 r.getString("sales_order_no"),
                 r.getObject("payment_deadline_at", LocalDateTime.class),
                 r.getString("customer_no"), r.getString("code_status"),
+                r.getBigDecimal("refund_amount"), r.getString("refund_status"),
                 r.getObject("created_at", LocalDateTime.class));
     }
 
@@ -943,12 +968,22 @@ public class ShareOrderService {
                    so.product_id, p.product_name, p.style_code, p.cover_image_url,
                    p.visibility, so.sku_id, s.sku_code, s.color_name, s.size_name,
                    so.customer_id, c.customer_no, c.code_status, c.display_name,
-                   so.quantity, so.amount_input, so.amount_approved, so.freight,
+                   so.quantity, so.requested_color, so.requested_size,
+                   so.amount_input, so.amount_approved, so.freight,
                    so.paid_amount, so.paid_at,
                    so.remark, so.review_remark, so.address_source,
                    CAST(so.address_snapshot AS CHAR) AS address_snapshot,
                    so.sales_order_id, so.sales_order_no, so.payment_deadline_at,
-                   so.reviewer_id, so.reviewed_at, so.created_at
+                   so.reviewer_id, so.reviewed_at, so.created_at,
+                   (SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
+                     WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
+                       AND r.status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')) AS refund_amount,
+                   (SELECT CASE
+                      WHEN SUM(r.status='ABNORMAL')>0 THEN 'ABNORMAL'
+                      WHEN SUM(r.status IN ('PENDING','PROCESSING'))>0 THEN 'PROCESSING'
+                      WHEN SUM(r.status='SUCCESS')>0 THEN 'SUCCESS' ELSE NULL END
+                    FROM share_payment_refund r
+                    WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id) AS refund_status
             FROM share_order so
             JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
             JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id
@@ -975,7 +1010,8 @@ public class ShareOrderService {
                 r.getString("sku_code"), r.getString("color_name"), r.getString("size_name"),
                 r.getLong("customer_id"), r.getString("customer_no"),
                 r.getString("code_status"), r.getString("display_name"),
-                r.getInt("quantity"), r.getBigDecimal("amount_input"), approved, freight,
+                r.getInt("quantity"), r.getString("requested_color"), r.getString("requested_size"),
+                r.getBigDecimal("amount_input"), approved, freight,
                 approved == null ? null : approved.add(freight == null ? BigDecimal.ZERO : freight),
                 r.getBigDecimal("paid_amount"), r.getObject("paid_at", LocalDateTime.class),
                 r.getString("remark"), r.getString("review_remark"),
@@ -984,6 +1020,7 @@ public class ShareOrderService {
                 r.getObject("payment_deadline_at", LocalDateTime.class),
                 r.getObject("reviewer_id", Long.class),
                 r.getObject("reviewed_at", LocalDateTime.class),
+                r.getBigDecimal("refund_amount"), r.getString("refund_status"),
                 r.getObject("created_at", LocalDateTime.class));
     }
 
@@ -995,21 +1032,24 @@ public class ShareOrderService {
                            long pendingCount, LocalDateTime createdAt) {}
     public record LandingView(String shareCode, String status, String productName,
                               String imageUrl) {}
-    public record SubmitCommand(String shareCode, BigDecimal amount, String remark,
+    public record SubmitCommand(String shareCode, BigDecimal amount,
+                                String requestedColor, String requestedSize, String remark,
                                 String idempotencyKey, Long addressId, String addressSource,
                                 String recipientName, String phone, String province,
                                 String city, String district, String detailAddress,
                                 String postalCode) {}
     public record SubmitResult(ConsumerShareOrderView order, boolean duplicate) {}
     public record ConsumerShareOrderView(long id, String status, String productName,
-                                         String imageUrl, BigDecimal amountInput,
+                                         String imageUrl, String requestedColor, String requestedSize,
+                                         BigDecimal amountInput,
                                          BigDecimal amountApproved, BigDecimal freight,
                                          BigDecimal payableAmount, BigDecimal paidAmount,
                                          LocalDateTime paidAt, LocalDateTime priceConfirmedAt,
                                          String remark,
                                          String reviewRemark, String salesOrderNo,
                                          LocalDateTime paymentDeadlineAt, String customerNo,
-                                         String codeStatus, LocalDateTime createdAt) {}
+                                         String codeStatus, BigDecimal refundAmount,
+                                         String refundStatus, LocalDateTime createdAt) {}
     public record ReviewCommand(String action, Long skuId, BigDecimal amountApproved,
                                 BigDecimal freight, String reviewRemark) {}
     public record SkuOption(long skuId, String skuCode, String colorName, String sizeName,
@@ -1020,12 +1060,14 @@ public class ShareOrderService {
                                       String skuCode, String colorName, String sizeName,
                                       long customerId, String customerNo, String codeStatus,
                                       String customerName, int quantity,
+                                      String requestedColor, String requestedSize,
                                       BigDecimal amountInput, BigDecimal amountApproved,
                                       BigDecimal freight, BigDecimal payableAmount,
                                       BigDecimal paidAmount, LocalDateTime paidAt,
                                       String remark, String reviewRemark, String addressSource,
                                       JsonNode address, Long salesOrderId, String salesOrderNo,
                                       LocalDateTime paymentDeadlineAt, Long reviewerId,
-                                      LocalDateTime reviewedAt, LocalDateTime createdAt) {}
+                                      LocalDateTime reviewedAt, BigDecimal refundAmount,
+                                      String refundStatus, LocalDateTime createdAt) {}
     public record Page<T>(List<T> items, long total) {}
 }
