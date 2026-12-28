@@ -32,7 +32,7 @@ function parseValues(input: string): string[] {
 
 function generate(): void {
   const colors = parseValues(dim1Input.value)
-  const sizes = useDim2.value ? parseValues(dim2Input.value).sort(compareSize) : ['']
+  const sizes = useDim2.value ? [...new Set(parseValues(dim2Input.value).map((v) => v.trim().toUpperCase()))].sort(compareSize) : ['']
   if (!colors.length) { ElMessage.warning(`请先输入${dim1Name.value}，多个值用空格分隔后回车`); return }
   if (useDim2.value && !sizes.filter(Boolean).length) { ElMessage.warning(`请先输入${dim2Name.value}`); return }
   const prefix = (props.styleCode || 'SKU').trim()

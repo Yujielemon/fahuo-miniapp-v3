@@ -360,6 +360,8 @@ async function saveSku(): Promise<void> {
     const { basePrice, ...skuFields } = skuForm
     const payload: SkuSavePayload = {
       ...skuFields,
+      colorName: skuForm.colorName.trim(),
+      sizeName: skuForm.sizeName.trim().toUpperCase(),
       sortOrder: Number(skuForm.sortOrder) || 0,
     }
     let skuId: number
@@ -403,8 +405,8 @@ async function createMatrixSkus(productId: number, matrix: MatrixRow[], existing
     try {
       const skuId = await productApi.createSku(productId, {
         skuCode: row.skuCode.trim(),
-        colorName: row.colorName,
-        sizeName: row.sizeName,
+        colorName: row.colorName.trim(),
+        sizeName: row.sizeName.trim().toUpperCase(),
         specificationJson: row.specificationJson || '{}',
         imageUrl: '',
         status: 1,
@@ -852,7 +854,7 @@ onMounted(async () => {
           <el-input v-model="skuForm.colorName" maxlength="64" />
         </el-form-item>
         <el-form-item label="尺码">
-          <el-input v-model="skuForm.sizeName" maxlength="64" />
+          <el-input v-model="skuForm.sizeName" maxlength="64" @blur="skuForm.sizeName = skuForm.sizeName.trim().toUpperCase()" />
         </el-form-item>
         <el-form-item v-if="canAdjustPrice" label="规格基础价格">
           <el-input v-model="skuForm.basePrice" placeholder="选填，最多两位小数" />

@@ -15,6 +15,9 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.List;
 
 @Service
@@ -253,6 +256,9 @@ public class ProductManagementService {
         ensureProduct(merchantId, productId);
         String skuCode = required(command.skuCode(), "规格编号");
         validateSpecificationJson(command.specificationJson());
+        String colorName = trimToNull(command.colorName());
+        String sizeName = normalizeSizeName(command.sizeName());
+        ensureNoDuplicateSize(merchantId, productId, colorName, sizeName, null);
         RenamedDeletedSku renamed = releaseDeletedSkuCode(merchantId, skuCode, null);
 
         KeyHolder key = new GeneratedKeyHolder();
@@ -266,9 +272,9 @@ public class ProductManagementService {
             ps.setLong(1, merchantId);
             ps.setLong(2, productId);
             ps.setString(3, skuCode);
-            ps.setString(4, trimToNull(command.colorName()));
-            ps.setString(5, trimToNull(command.sizeName()));
-            ps.setString(6, trimToNull(command.specificationJson()));
+            ps.setString(4, colorName);
+            ps.setString(5, sizeName);
+            ps.setString(6, normalizeSpecificationJson(command.specificationJson()));
             ps.setString(7, trimToNull(command.imageUrl()));
             ps.setInt(8, command.status() == null ? 1 : command.status());
             ps.setInt(9, command.sortOrder() == null ? 0 : command.sortOrder());
@@ -303,6 +309,9 @@ public class ProductManagementService {
         }
         String skuCode = required(command.skuCode(), "规格编号");
         validateSpecificationJson(command.specificationJson());
+        String colorName = trimToNull(command.colorName());
+        String sizeName = normalizeSizeName(command.sizeName());
+        ensureNoDuplicateSize(merchantId, productId, colorName, sizeName, skuId);
         RenamedDeletedSku renamed = releaseDeletedSkuCode(merchantId, skuCode, skuId);
 
         jdbc.update("""
@@ -311,8 +320,8 @@ public class ProductManagementService {
                     image_url=?, status=?, sort_order=?, updated_at=NOW(3)
                 WHERE merchant_id=? AND id=? AND deleted=0
                 """,
-                skuCode, trimToNull(command.colorName()), trimToNull(command.sizeName()),
-                trimToNull(command.specificationJson()), trimToNull(command.imageUrl()),
+                skuCode, colorName, sizeName,
+                normalizeSpecificationJson(command.specificationJson()), trimToNull(command.imageUrl()),
                 command.status() == null ? 1 : command.status(),
                 command.sortOrder() == null ? 0 : command.sortOrder(), merchantId, skuId);
         return new SkuSaveResult(skuId, renamed);
@@ -653,6 +662,49 @@ public class ProductManagementService {
                 WHERE merchant_id=? AND product_id=? AND id=? AND deleted=0
                 """, Integer.class, merchantId, productId, skuId);
         return count != null && count > 0;
+    }
+
+
+    /** Size names are stored uppercase without surrounding spaces (m -> M, 3xl -> 3XL). */
+    private static String normalizeSizeName(String value) {
+        String trimmed = trimToNull(value);
+        return trimmed == null ? null : trimmed.toUpperCase(Locale.ROOT);
+    }
+
+    private static final Pattern SPEC_SIZE_VALUE = Pattern.compile(
+            "(\"(?:尺码|size|sizeName)\"\\s*:\\s*\")([^\"]*)(\")", Pattern.CASE_INSENSITIVE);
+
+    /** Keep the size value inside specification_json consistent with size_name. */
+    private static String normalizeSpecificationJson(String json) {
+        String trimmed = trimToNull(json);
+        if (trimmed == null) return null;
+        Matcher matcher = SPEC_SIZE_VALUE.matcher(trimmed);
+        StringBuilder out = new StringBuilder();
+        while (matcher.find()) {
+            String normalized = matcher.group(2).trim().toUpperCase(Locale.ROOT);
+            matcher.appendReplacement(out, Matcher.quoteReplacement(
+                    matcher.group(1) + normalized + matcher.group(3)));
+        }
+        matcher.appendTail(out);
+        return out.toString();
+    }
+
+    /** Duplicate check runs on the normalized (uppercase) size: m and M are the same size. */
+    private void ensureNoDuplicateSize(long merchantId, long productId, String colorName,
+                                       String sizeName, Long excludeSkuId) {
+        if (sizeName == null) return;
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM product_sku
+                WHERE merchant_id=? AND product_id=? AND deleted=0
+                  AND (color_name <=> ?)
+                  AND UPPER(TRIM(size_name))=?
+                  AND (? IS NULL OR id<>?)
+                """, Integer.class, merchantId, productId, colorName, sizeName,
+                excludeSkuId, excludeSkuId);
+        if (count != null && count > 0) {
+            throw BusinessException.conflict("PRODUCT_SKU_SIZE_DUPLICATE",
+                    "该颜色下尺码 " + sizeName + " 已存在，不能重复创建");
+        }
     }
 
     private void validateSpecificationJson(String json) {
