@@ -21,7 +21,7 @@ Page({
   data: {
     code: '', loading: true, submitting: false, paying: false, error: '', invalid: false,
     link: null, existingOrder: null, submittedOrder: null, displayOrder: null,
-    amount: '', remark: '',
+    amount: '', requestedColor: '', requestedSize: '', remark: '',
     addresses: [], selectedAddressId: null, addressSource: 'EXISTING',
     manual: emptyManual(), manualVisible: false,
     merchantWechatId: env.merchantWechatId || '',
@@ -71,6 +71,8 @@ Page({
   },
   inputAmount(e) { this.setData({ amount: e.detail.value }) },
   inputRemark(e) { this.setData({ remark: e.detail.value }) },
+  inputColor(e) { this.setData({ requestedColor: e.detail.value }) },
+  inputSize(e) { this.setData({ requestedSize: e.detail.value }) },
   inputManual(e) {
     const field = e.currentTarget.dataset.field
     this.setData({ ['manual.' + field]: e.detail.value, addressSource: this.data.addressSource === 'WECHAT_IMPORT' ? 'WECHAT_IMPORT' : 'MANUAL' })
@@ -103,6 +105,8 @@ Page({
   async submit() {
     if (this.data.submitting) return
     const checked = validateAmount(this.data.amount)
+    if (!this.data.requestedColor.trim()) { wx.showToast({ title: '请填写颜色', icon: 'none' }); return }
+    if (!this.data.requestedSize.trim()) { wx.showToast({ title: '请填写尺码', icon: 'none' }); return }
     if (!checked.ok) { wx.showToast({ title: checked.message, icon: 'none' }); return }
     const useManual = this.data.manualVisible || !this.data.selectedAddressId
     if (useManual) {
@@ -119,6 +123,8 @@ Page({
       const body = {
         shareCode: this.data.code,
         amount: checked.amount,
+        requestedColor: this.data.requestedColor.trim(),
+        requestedSize: this.data.requestedSize.trim(),
         remark: this.data.remark.trim(),
         idempotencyKey: this._idempotencyKey,
       }

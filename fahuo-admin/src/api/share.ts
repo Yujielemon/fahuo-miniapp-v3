@@ -50,6 +50,10 @@ export interface ShareOrder {
   paidAt?: string | null
   amountApproved: number | null
   freight: number | null
+  requestedColor?: string | null
+  requestedSize?: string | null
+  refundAmount?: number | null
+  refundStatus?: string | null
   remark: string | null
   addressSource?: string
   address?: { recipientName?: string; phone?: string; recipientPhone?: string; province?: string; city?: string; district?: string; detailAddress?: string } | null
