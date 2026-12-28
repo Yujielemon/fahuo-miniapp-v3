@@ -61,3 +61,8 @@
   line-height: 1.2;
   box-sizing: border-box;
 }
+
+/* 选中态弹性与颜色过渡（毛玻璃见上方 .bottom-nav） */
+.nav-item { transition: color 160ms ease; }
+.nav-item.active .nav-icon { animation: fx-chip-pop 240ms ease-out; }
+@media (prefers-reduced-motion: reduce) { .nav-item.active .nav-icon { animation: none; } }

@@ -4,12 +4,14 @@ const {getAccessToken}=require('../../utils/request')
 const {payload,productUrl}=require('../../utils/catalog')
 const {decorateCart}=require('../../utils/cart-safety')
 const {selection,norm}=require('../../utils/product-selection')
+const {currentMotionLevel,shouldAnimate,priceFrames,moneyText}=require('../../utils/motion')
 Page({
- data:{loading:true,mutating:false,error:'',loginRequired:false,cart:null,allSelected:false,editing:false,editLoading:false,editError:'',editItem:null,editSkus:[],editSelection:null,removeActivity:false},
+ data:{loading:true,mutating:false,error:'',loginRequired:false,cart:null,allSelected:false,editing:false,editLoading:false,editError:'',editItem:null,editSkus:[],editSelection:null,removeActivity:false,displayAmount:'',refreshing:false},
+ onLoad(){this._motionLevel=currentMotionLevel()},
  onShow(){this._hidden=false;this.loadCart()},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._editSeq=(this._editSeq||0)+1},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._editSeq=(this._editSeq||0)+1;clearInterval(this._priceTimer)},
  onUnload(){this.onHide()},
- onPullDownRefresh(){this.loadCart().finally(()=>wx.stopPullDownRefresh())},
+ onPullDownRefresh(){this.setData({refreshing:true});this.loadCart().finally(()=>{this.setData({refreshing:false});wx.stopPullDownRefresh()})},
  find(id){return this.data.cart?.items.find(x=>String(x.itemId)===String(id))},
  async loadCart(){
   if(this.data.mutating)return
@@ -25,7 +27,16 @@ Page({
  apply(r,token){
   const cart=decorateCart(payload(r),this._cartToken===token?this.data.cart:null);cart.items=cart.items.map(x=>({...x,specText:[x.colorName,x.sizeName].filter(v=>v&&v!=='null').join(' ')}))
   this._cartToken=token
-  this.setData({cart,allSelected:cart.itemCount>0&&cart.selectedItemCount===cart.itemCount,loading:false,loginRequired:false,error:''})
+  this.setData({cart,allSelected:cart.itemCount>0&&cart.selectedItemCount===cart.itemCount,loading:false,loginRequired:false,error:''});this.animateAmount(cart)
+ },
+ animateAmount(cart){
+  clearInterval(this._priceTimer)
+  if(!cart.selectedPriceAvailable){this._shownAmount=null;this.setData({displayAmount:''});return}
+  const to=Number(cart.selectedAmount),prev=this._shownAmount
+  this._shownAmount=to
+  if(!shouldAnimate(this._motionLevel,'price')||prev==null||Math.abs(to-prev)<0.01){this.setData({displayAmount:moneyText(to)});return}
+  const frames=priceFrames(prev,to,18);let i=0
+  this._priceTimer=setInterval(()=>{if(this._hidden){clearInterval(this._priceTimer);return}this.setData({displayAmount:moneyText(frames[Math.min(i,frames.length-1)])});i++;if(i>=frames.length)clearInterval(this._priceTimer)},20)
  },
  async run(action){
   if(this.data.mutating||this.data.loading||!this.data.cart)return false

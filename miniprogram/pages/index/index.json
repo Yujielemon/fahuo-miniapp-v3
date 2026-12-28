@@ -4,5 +4,7 @@
   "onReachBottomDistance": 100,
   "usingComponents": {
     "bottom-nav": "/components/bottom-nav/index"
-  }
+  },
+  "backgroundColor": "#EFF6FF",
+  "backgroundTextStyle": "dark"
 }

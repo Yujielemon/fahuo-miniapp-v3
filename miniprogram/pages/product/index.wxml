@@ -1,6 +1,6 @@
-<view class="page">
- <view wx:if="{{loading}}" class="state">正在加载商品…</view>
- <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="retry" bindtap="retry">重新加载</button></view>
+<view class="page fx-page">
+ <view wx:if="{{loading}}" class="{{skeletonStatic?'fx-skeleton-static':''}}" aria-label="正在加载商品"><view class="fx-skel product-skel-gallery"></view><view class="card"><view class="fx-skel fx-skel-line price"></view><view class="fx-skel fx-skel-line"></view><view class="fx-skel fx-skel-line short"></view></view></view>
+ <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="retry fx-btn" hover-class="fx-ripple" bindtap="retry">重新加载</button></view>
  <block wx:elif="{{product}}">
   <view class="gallery-wrap">
    <swiper wx:if="{{gallery.length}}" class="gallery" current="{{galleryIndex}}" bindchange="changeGallery" circular="{{gallery.length>1}}" indicator-dots="{{gallery.length>1}}" indicator-active-color="#2563EB">
@@ -12,7 +12,7 @@
   <view class="card summary">
    <view wx:if="{{priceLoading}}" class="hint">正在获取当前规格报价及库存…</view>
    <view wx:if="{{activityNotice}}" class="activity-notice">{{activityNotice}}</view>
-   <view wx:elif="{{priceQuote}}" class="price-row"><text class="price">¥{{priceQuote.unitPriceText}}</text><text class="tag">{{priceQuote.priceSourceLabel}}</text></view>
+   <view wx:elif="{{priceQuote}}" class="price-row"><text class="price">¥{{displayUnitPrice||priceQuote.unitPriceText}}</text><text class="tag">{{priceQuote.priceSourceLabel}}</text></view>
    <view wx:elif="{{priceError}}" class="error">{{priceError}}</view>
    <view wx:else class="hint">请选择具体规格查看价格</view>
    <view class="name">{{product.productName}}</view><view wx:if="{{product.subtitle}}" class="subtitle">{{product.subtitle}}</view>
@@ -24,23 +24,24 @@
    <view wx:if="{{!skus.length}}" class="hint">暂无启用规格，请联系商家</view>
    <block wx:if="{{skus.length}}">
     <view wx:if="{{showColors}}" class="group"><view class="label">颜色</view><view class="chips">
-     <button wx:for="{{colorOptions}}" wx:key="value" class="chip {{selectedColor===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting}}" bindtap="selectColor">{{item.label}}{{item.soldOut?' · 缺货':''}}</button>
+     <button wx:for="{{colorOptions}}" wx:key="value" class="chip fx-chip {{selectedColor===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting}}" bindtap="selectColor">{{item.label}}{{item.soldOut?' · 缺货':''}}</button>
     </view></view>
     <view wx:if="{{showSizes}}" class="group"><view class="label">尺码</view><view class="chips">
-     <button wx:for="{{sizeOptions}}" wx:key="value" class="chip {{selectedSize===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting}}" bindtap="selectSize">{{item.label}}{{item.soldOut?' · 缺货':''}}</button>
+     <button wx:for="{{sizeOptions}}" wx:key="value" class="chip fx-chip {{selectedSize===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{cartSubmitting}}" bindtap="selectSize">{{item.label}}{{item.soldOut?' · 缺货':''}}</button>
     </view></view>
     <view wx:if="{{candidates.length>1||(!showColors&&!showSizes)}}" class="group"><view class="label">具体规格编号</view><view class="chips">
-     <button wx:for="{{candidates}}" wx:key="id" class="chip {{selectedSku&&selectedSku.id===item.id?'active':''}}" data-id="{{item.id}}" disabled="{{cartSubmitting}}" bindtap="selectSku">{{item.skuCode}}{{item.availableQuantity===0?' · 缺货':''}}</button>
+     <button wx:for="{{candidates}}" wx:key="id" class="chip fx-chip {{selectedSku&&selectedSku.id===item.id?'active':''}}" data-id="{{item.id}}" disabled="{{cartSubmitting}}" bindtap="selectSku">{{item.skuCode}}{{item.availableQuantity===0?' · 缺货':''}}</button>
     </view></view>
     <view wx:if="{{selectedSku}}" class="selected"><view class="code-row"><text>已选：{{selectedSku.skuCode}}</text><text class="link" data-code="{{selectedSku.skuCode}}" bindtap="copyCode">复制</text></view><view wx:for="{{extraSpecs}}" wx:key="index" class="detail-row"><text>{{item.label}}</text><text>{{item.value}}</text></view></view>
     <view wx:else class="hint">请选择具体规格编号</view>
     <view wx:if="{{stockError||availableQuantity===0||(availableQuantity!==null&&quantity>availableQuantity)}}" class="stock"><text wx:if="{{stockError}}" class="error">{{stockError}}</text><text wx:elif="{{availableQuantity===0}}" class="error">当前规格缺货</text><text wx:elif="{{quantity>availableQuantity}}" class="error">所选数量超过当前可售数量</text></view>
     <view class="qty-row"><view><view class="label">购买数量</view><view class="hint">以提交订单时库存为准</view></view><view class="stepper"><button data-delta="-1" disabled="{{cartSubmitting||!selectedSku||quantity<=1}}" bindtap="changeQuantity">−</button><text>{{quantity}}</text><button data-delta="1" disabled="{{cartSubmitting||!selectedSku||availableQuantity===null||quantity>=availableQuantity||quantity>=999}}" bindtap="changeQuantity">+</button></view></view>
-    <view wx:if="{{priceQuote}}" class="subtotal">商品小计（不含运费）<text>¥{{priceQuote.lineAmountText}}</text></view>
+    <view wx:if="{{priceQuote}}" class="subtotal">商品小计（不含运费）<text>¥{{displayLineAmount||priceQuote.lineAmountText}}</text></view>
    </block>
   </view>
   <view class="card notice">库存为单仓可售数量参考，非库存锁定。价格、库存及运费以订单确认时后端校验为准。</view>
   <view wx:if="{{product.detailContent||product.images.length}}" class="card detail"><view class="section-title">商品详情</view><rich-text wx:if="{{product.detailContent}}" nodes="{{product.detailContent}}"/><image wx:for="{{product.images}}" wx:key="id" class="detail-photo" src="{{item.imageUrl}}" mode="widthFix" lazy-load="{{true}}" data-url="{{item.imageUrl}}" bindtap="previewImage"/></view>
-  <view class="bottom-actions"><button class="go-cart" disabled="{{cartSubmitting}}" bindtap="goCart">购物车</button><button class="share" open-type="share">分享</button><button class="add" disabled="{{!canBuy||priceLoading||cartSubmitting}}" loading="{{cartSubmitting}}" bindtap="addToCart">加入购物车</button><button class="buy" disabled="{{!canBuy||priceLoading||cartSubmitting}}" bindtap="buyNow">立即购买</button></view>
+  <view wx:if="{{fly}}" class="fx-fly-x" style="{{fly.styleX}}"><view class="fx-fly-y" style="{{fly.styleY}}"><image wx:if="{{fly.img}}" class="fx-fly-img" src="{{fly.img}}" mode="aspectFill"/><view wx:else class="fx-fly-img"></view></view></view>
+  <view class="bottom-actions fx-glass"><button class="go-cart" disabled="{{cartSubmitting}}" bindtap="goCart">购物车<text wx:if="{{cartBadge>0}}" class="cart-badge {{badgeBounce?'fx-badge-bounce':''}}">{{cartBadge>99?'99+':cartBadge}}</text></button><button class="share fx-btn" hover-class="fx-ripple" open-type="share">分享</button><button class="add fx-btn" hover-class="fx-ripple" disabled="{{!canBuy||priceLoading||cartSubmitting}}" loading="{{cartSubmitting}}" bindtap="addToCart">加入购物车</button><button class="buy fx-btn" hover-class="fx-ripple" disabled="{{!canBuy||priceLoading||cartSubmitting}}" bindtap="buyNow">立即购买</button></view>
  </block>
 </view>
