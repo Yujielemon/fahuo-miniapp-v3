@@ -17,4 +17,15 @@ function confirmSharePrice(id) {
 function cancelShareOrder(id) {
   return request({ url: '/consumer/share-orders/' + encodeURIComponent(id) + '/cancel', method: 'POST', skipAuthRefresh: true, data: {} })
 }
-module.exports = { getShareLink, createShareOrder, listMyShareOrders, confirmSharePrice, cancelShareOrder }
+// 先付款后审核：预付自填金额 / 改价补差；结果以 payment-status 服务器状态为准
+function startSharePayment(id) {
+  return request({ url: '/consumer/share-orders/' + encodeURIComponent(id) + '/payments/wechat', method: 'POST', skipAuthRefresh: true, data: {} })
+}
+function getSharePaymentStatus(id) {
+  return request({ url: '/consumer/share-orders/' + encodeURIComponent(id) + '/payment-status', method: 'GET' })
+}
+// 仅测试环境开启模拟支付时存在，正式环境 404
+function mockSharePaySuccess(id) {
+  return request({ url: '/consumer/share-orders/' + encodeURIComponent(id) + '/payments/mock-success', method: 'POST', skipAuthRefresh: true, data: {} })
+}
+module.exports = { getShareLink, createShareOrder, listMyShareOrders, confirmSharePrice, cancelShareOrder, startSharePayment, getSharePaymentStatus, mockSharePaySuccess }

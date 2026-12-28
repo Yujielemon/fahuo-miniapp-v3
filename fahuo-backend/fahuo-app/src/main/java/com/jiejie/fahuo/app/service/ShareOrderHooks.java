@@ -4,7 +4,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.math.BigDecimal;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Lifecycle hooks connecting share orders / temporary customer numbers to the
@@ -116,7 +118,7 @@ final class ShareOrderHooks {
                     """, fresh, merchantId, customerId);
             log(jdbc, merchantId, null, null, customerId, "SYSTEM", null, "CODE_FORMALIZED",
                     "作废编号" + row[0] + "不复用，付款后分配正式编号" + fresh
-                            + "（订单ID=" + salesOrderId + "）");
+                            + (salesOrderId > 0 ? "（订单ID=" + salesOrderId + "）" : "（分享单预付）"));
             log.info("customer {} voided code {} replaced by formal code {} after payment",
                     customerId, row[0], fresh);
         } else {
@@ -126,7 +128,8 @@ final class ShareOrderHooks {
                     WHERE merchant_id=? AND id=? AND code_status='TEMPORARY'
                     """, merchantId, customerId);
             log(jdbc, merchantId, null, null, customerId, "SYSTEM", null, "CODE_FORMALIZED",
-                    "临时编号" + row[0] + "付款转正（订单ID=" + salesOrderId + "）");
+                    "临时编号" + row[0] + "付款转正"
+                            + (salesOrderId > 0 ? "（订单ID=" + salesOrderId + "）" : "（分享单预付）"));
             log.info("customer {} temporary code {} formalised after payment",
                     customerId, row[0]);
         }
@@ -156,7 +159,7 @@ final class ShareOrderHooks {
                       AND (payment_status='PAID' OR order_status='PENDING_PAYMENT'))
                 + (SELECT COUNT(*) FROM share_order
                     WHERE merchant_id=? AND customer_id=?
-                      AND status IN ('PENDING_REVIEW','PRICE_CONFIRMING','APPROVED','PAID'))
+                      AND status IN ('PENDING_PAYMENT','PENDING_REVIEW','PRICE_CONFIRMING','APPROVED','PAID'))
                 """, Integer.class, merchantId, customerId, merchantId, customerId);
         if (keepers != null && keepers > 0) return false;
         jdbc.update("""
@@ -168,6 +171,58 @@ final class ShareOrderHooks {
                 "临时编号" + row[0] + "作废不复用（无已付款订单且无进行中分享单）");
         log.info("customer {} temporary code {} voided", customerId, row[0]);
         return true;
+    }
+
+    /**
+     * V52: queues a refund of {@code amount} against the share order's
+     * successful prepayments (latest payment first, split across payments
+     * when the refund spans the initial prepay and a price-difference
+     * top-up). Runs inside the caller's transaction (review reject /
+     * price lowered / consumer rejects the raised price) so the state
+     * change and the refund obligation commit together; actual WeChat
+     * execution happens outside the transaction in SharePaymentService.
+     * Idempotent per (share order, reason): a replayed transition does
+     * not queue a second refund for the same reason.
+     */
+    static void queueRefund(JdbcTemplate jdbc, long merchantId, long shareOrderId,
+                            Long customerId, BigDecimal amount, String reason) {
+        if (amount == null || amount.signum() <= 0) return;
+        Integer existing = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM share_payment_refund
+                WHERE merchant_id=? AND share_order_id=? AND reason=?
+                  AND status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')
+                """, Integer.class, merchantId, shareOrderId, reason);
+        if (existing != null && existing > 0) return;
+        List<Object[]> payments = jdbc.query("""
+                SELECT p.id, p.amount - COALESCE((
+                    SELECT SUM(r.amount) FROM share_payment_refund r
+                    WHERE r.share_payment_id=p.id
+                      AND r.status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')),0)
+                FROM share_payment_transaction p
+                WHERE p.merchant_id=? AND p.share_order_id=? AND p.status='SUCCESS'
+                ORDER BY p.id DESC FOR UPDATE
+                """, (r, n) -> new Object[]{r.getLong(1), r.getBigDecimal(2)},
+                merchantId, shareOrderId);
+        BigDecimal remaining = amount;
+        for (Object[] payment : payments) {
+            if (remaining.signum() <= 0) break;
+            BigDecimal refundable = (BigDecimal) payment[1];
+            if (refundable.signum() <= 0) continue;
+            BigDecimal part = remaining.min(refundable);
+            String outRefundNo = "SHR" + shareOrderId + "-"
+                    + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+            jdbc.update("""
+                    INSERT INTO share_payment_refund
+                        (merchant_id, share_order_id, share_payment_id, out_refund_no,
+                         amount, reason, status)
+                    VALUES (?,?,?,?,?,?,'PENDING')
+                    """, merchantId, shareOrderId, payment[0], outRefundNo, part, reason);
+            log(jdbc, merchantId, shareOrderId, null, customerId, "SYSTEM", null,
+                    "REFUND_QUEUED", reason + " 退款" + part + " 退款单号" + outRefundNo);
+            remaining = remaining.subtract(part);
+        }
+        if (remaining.signum() > 0)
+            throw new IllegalStateException("分享单可退金额不足，退款排队失败: " + remaining);
     }
 
     /**
@@ -199,3 +254,4 @@ final class ShareOrderHooks {
         return fresh;
     }
 }
+

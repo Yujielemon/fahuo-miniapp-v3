@@ -64,6 +64,10 @@ fahuo:
     public-base-url: ${FAHUO_PUBLIC_FILE_BASE_URL:}
   consumer:
     merchant-code: ${FAHUO_CONSUMER_MERCHANT_CODE:fahuo}
+  share:
+    # Test-environment only: simulate share prepayment success while
+    # WeChat Pay is not integrated. Must stay false in production.
+    mock-payment-enabled: ${FAHUO_SHARE_MOCK_PAYMENT_ENABLED:false}
     # Experimental checkout: keep false until package fulfillment is fully verified.
     multi-warehouse-checkout-enabled: ${FAHUO_MULTI_WAREHOUSE_CHECKOUT_ENABLED:false}
     wechat:

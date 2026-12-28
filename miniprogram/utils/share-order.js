@@ -1,10 +1,11 @@
-// 分享单（自填金额+审核）前端工具：状态文案、金额校验、视图模型。
+// 分享单（先付款后审核）前端工具：状态文案、金额校验、视图模型。
 // 金额无上下限（甲方口径），仅校验 >0 且最多两位小数。
 const STATUS_LABELS = {
-  PENDING_REVIEW: '待审核',
+  PENDING_PAYMENT: '待付款',
+  PENDING_REVIEW: '已付款，待审核',
   PRICE_CONFIRMING: '改价待确认',
   APPROVED: '已通过，待付款',
-  PAID: '已付款',
+  PAID: '已付款，待发货',
   REJECTED: '已驳回',
   EXPIRED: '已过期',
   CANCELLED: '已取消',
@@ -43,9 +44,17 @@ function shareOrderView(raw) {
     customerCode: raw.customerNo || raw.customerCode || '',
     codeStatus: raw.codeStatus || '',
     createdAtText: typeof raw.createdAt === 'string' ? raw.createdAt.replace('T', ' ').slice(0, 16) : '',
-    canConfirmPrice: status === 'PRICE_CONFIRMING',
-    canCancel: status === 'PENDING_REVIEW' || status === 'PRICE_CONFIRMING',
-    canPay: status === 'APPROVED' && !!(raw.salesOrderNo || raw.formalOrderNo),
+    paidAmountText: raw.paidAmount != null ? moneyText(raw.paidAmount) : '',
+    priceConfirmed: !!raw.priceConfirmedAt,
+    // 待付金额：预付=自填金额；补差=审核应付-已付
+    amountDueText: status === 'PENDING_PAYMENT'
+      ? moneyText(raw.amountInput != null ? raw.amountInput : raw.amount)
+      : (status === 'PRICE_CONFIRMING' && payable != null && raw.paidAmount != null
+        ? Math.max(0, payable - Number(raw.paidAmount)).toFixed(2) : ''),
+    canConfirmPrice: status === 'PRICE_CONFIRMING' && !raw.priceConfirmedAt,
+    canCancel: status === 'PENDING_PAYMENT' || status === 'PRICE_CONFIRMING',
+    canPay: status === 'PENDING_PAYMENT'
+      || (status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt),
   }
 }
 function linkView(raw) {

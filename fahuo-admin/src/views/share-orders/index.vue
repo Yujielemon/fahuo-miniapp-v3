@@ -23,7 +23,8 @@ const payable = computed(() => {
   const freight = Number(review.freight)
   return Number.isFinite(amount) && Number.isFinite(freight) ? (amount + freight).toFixed(2) : '—'
 })
-const priceChanged = computed(() => detail.value != null && Number(review.amountApproved) > Number(detail.value.amountInput))
+const priceChanged = computed(() => detail.value != null && Number(payable.value) > Number(detail.value.paidAmount ?? detail.value.amountInput))
+const priceLowered = computed(() => detail.value != null && Number(payable.value) < Number(detail.value.paidAmount ?? detail.value.amountInput))
 
 let seq = 0
 async function load() {
@@ -57,7 +58,7 @@ async function approve() {
   if (!review.skuId) { ElMessage.warning('请选择实际发货规格（SKU）'); return }
   if (!validMoney(review.amountApproved, false)) { ElMessage.warning('审核金额须大于 0 且最多两位小数'); return }
   if (!validMoney(review.freight, true)) { ElMessage.warning('运费须不小于 0 且最多两位小数'); return }
-  if (priceChanged.value && !review.remark.trim()) { ElMessage.warning('金额上调须填写原因，消费者确认后生效'); return }
+  if (priceChanged.value && !review.remark.trim()) { ElMessage.warning('应付高于已付须填写原因，消费者确认并补差后生效'); return }
   busy.value = true
   try {
     const result = await shareOrderApi.review(detail.value.id, {
@@ -65,7 +66,7 @@ async function approve() {
       amountApproved: Number(review.amountApproved), freight: Number(review.freight),
       reviewRemark: review.remark.trim() || undefined,
     })
-    ElMessage.success(result.status === 'PRICE_CONFIRMING' ? '已提交改价，等待消费者确认' : '审核通过，已生成待付款订单')
+    ElMessage.success(result.status === 'PRICE_CONFIRMING' ? '已提交改价，等待消费者确认并补差' : '审核通过，已生成已付款订单待发货')
     detailVisible.value = false
     await load()
   } catch (e) { ElMessage.error(getErrorMessage(e)) } finally { busy.value = false }
@@ -76,7 +77,7 @@ async function reject() {
   busy.value = true
   try {
     await shareOrderApi.review(detail.value.id, { action: 'REJECT', reviewRemark: review.remark.trim() })
-    ElMessage.success('已驳回')
+    ElMessage.success('已驳回，已付金额将原路退回')
     detailVisible.value = false
     await load()
   } catch (e) { ElMessage.error(getErrorMessage(e)) } finally { busy.value = false }
@@ -90,7 +91,7 @@ onMounted(load)
 <template>
   <el-card shadow="never">
     <template #header><strong>分享单审核</strong></template>
-    <el-alert title="消费者自填金额无上下限，以审核为闸门：通过时选定实际发货 SKU 并定金额/运费；金额上调须消费者确认，下调直接生效。" type="info" :closable="false" />
+    <el-alert title="先付款后审核：消费者先按自填金额付款，付款成功才进入待审核（未付款单不在此列表审核）。审核定 SKU/金额/运费：应付高于已付须消费者确认补差，低于已付自动退差额，驳回全额退款。" type="info" :closable="false" />
     <el-form inline style="margin-top: 12px">
       <el-form-item label="状态">
         <el-select v-model="query.status" clearable style="width: 170px">
@@ -106,6 +107,7 @@ onMounted(load)
         <template #default="{ row }">{{ row.customerNo || '—' }}{{ row.codeStatus === 'TEMPORARY' ? '（临时）' : '' }}</template>
       </el-table-column>
       <el-table-column label="自填金额" width="120"><template #default="{ row }">¥{{ Number(row.amountInput).toFixed(2) }}</template></el-table-column>
+      <el-table-column label="已付金额" width="120"><template #default="{ row }">{{ row.paidAmount != null ? '¥' + Number(row.paidAmount).toFixed(2) : '未付款' }}</template></el-table-column>
       <el-table-column prop="remark" label="消费者备注" min-width="160" />
       <el-table-column label="状态" width="130">
         <template #default="{ row }"><el-tag :type="row.status === 'PENDING_REVIEW' ? 'warning' : row.status === 'REJECTED' ? 'danger' : 'info'">{{ shareOrderStatusLabels[row.status] || row.status }}</el-tag></template>
@@ -125,6 +127,7 @@ onMounted(load)
           <el-descriptions-item label="收货人">{{ detail.address?.recipientName || detail.customerName || '—' }} {{ detail.address?.recipientPhone || detail.address?.phone || '' }}</el-descriptions-item>
           <el-descriptions-item label="地址">{{ [detail.address?.province, detail.address?.city, detail.address?.district, detail.address?.detailAddress].filter(Boolean).join('') || '—' }}（{{ detail.addressSource || '' }}）</el-descriptions-item>
           <el-descriptions-item label="自填金额">¥{{ Number(detail.amountInput).toFixed(2) }}</el-descriptions-item>
+          <el-descriptions-item label="已付金额">{{ detail.paidAmount != null ? '¥' + Number(detail.paidAmount).toFixed(2) + (detail.paidAt ? '（' + detail.paidAt + '）' : '') : '未付款，不能审核' }}</el-descriptions-item>
           <el-descriptions-item label="消费者备注">{{ detail.remark || '—' }}</el-descriptions-item>
           <el-descriptions-item label="状态">{{ shareOrderStatusLabels[detail.status] || detail.status }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.salesOrderNo" label="正式订单号">{{ detail.salesOrderNo }}</el-descriptions-item>
@@ -140,8 +143,8 @@ onMounted(load)
           </el-form-item>
           <el-form-item label="审核金额" required><el-input v-model="review.amountApproved" placeholder="商品金额"><template #prepend>¥</template></el-input></el-form-item>
           <el-form-item label="运费" required><el-input v-model="review.freight" placeholder="0 为免运费"><template #prepend>¥</template></el-input></el-form-item>
-          <el-form-item label="应付合计"><strong>¥{{ payable }}</strong><span v-if="priceChanged" style="margin-left: 10px; color: #b45309">金额上调，须消费者确认</span></el-form-item>
-          <el-form-item label="审核备注"><el-input v-model="review.remark" type="textarea" maxlength="500" placeholder="改价上调/驳回时必填原因" /></el-form-item>
+          <el-form-item label="应付合计"><strong>¥{{ payable }}</strong><span v-if="priceChanged" style="margin-left: 10px; color: #b45309">高于已付，须消费者确认并补差</span><span v-else-if="priceLowered" style="margin-left: 10px; color: #047857">低于已付，差额自动退回</span></el-form-item>
+          <el-form-item label="审核备注"><el-input v-model="review.remark" type="textarea" maxlength="500" placeholder="应付高于已付/驳回时必填原因" /></el-form-item>
           <el-form-item>
             <el-button type="primary" :loading="busy" @click="approve">审核通过</el-button>
             <el-button type="danger" plain :loading="busy" @click="reject">驳回</el-button>
