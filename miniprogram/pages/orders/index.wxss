@@ -42,3 +42,5 @@
 .amount { min-height: 36rpx; align-items: center; }
 .actions { min-height: 72rpx; align-items: stretch; }
 .detail-btn, .ghost-btn { height: 72rpx; min-height: 72rpx; line-height: 72rpx; padding: 0; margin: 0; box-sizing: border-box; }
+.share-card .actions { flex-wrap: wrap; }
+.share-card .actions button { flex: 1 1 260rpx; }

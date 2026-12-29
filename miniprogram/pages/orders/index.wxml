@@ -19,6 +19,7 @@
     <view wx:if="{{item.status==='EXPIRED'}}" class="hint">未在时限内付款，本单已过期，如需购买请联系客服重新下单。</view>
     <view wx:if="{{item.customerCode}}" class="hint">客户编号 {{item.customerCode}}{{item.codeStatus==='TEMPORARY'?'（临时，付款后保留）':''}}</view>
     <view class="actions">
+     <button class="ghost-btn" data-id="{{item.id}}" bindtap="openShare">查看详情</button>
      <button wx:if="{{item.canConfirmPrice}}" class="detail-btn" data-id="{{item.id}}" data-accept="true" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">确认新价格</button>
      <button wx:if="{{item.canConfirmPrice}}" class="ghost-btn" data-id="{{item.id}}" data-accept="false" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">拒绝改价</button>
      <button wx:if="{{item.canPay}}" class="detail-btn" data-id="{{item.id}}" disabled="{{shareBusyId!=null}}" bindtap="payShare">去付款 ¥{{item.amountDueText}}</button>

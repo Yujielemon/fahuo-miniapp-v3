@@ -460,3 +460,36 @@ test('P1-4/P1-7/P1-8 already-fixed surfaces stay present',()=>{
  const orderApi=fs.readFileSync(root+'/api/order.js','utf8')
  assert.match(orderApi,/\/cancel/)
 })
+
+test('catalog cards remain visible without observer callbacks',async t=>{
+ const api=require(root+'/api/product')
+ t.mock.method(api,'listProducts',async()=>ok({items:[{id:110},{id:109},{id:108}],hasMore:false}))
+ const p=page('/pages/index/index.js')
+ p.data.cardFx=true
+ await p.refreshCatalog()
+ assert.deepEqual(p.data.products.map(x=>x.id),[110,109,108])
+ const css=require('fs').readFileSync(root+'/styles/motion.wxss','utf8')
+ assert.doesNotMatch(css,/\.fx-card\s*\{[^}]*opacity:\s*0/)
+})
+
+test('share details work before approval and link to the matching formal order',async t=>{
+ storage.set('fahuo_consumer_access_token','share-test')
+ t.after(()=>storage.delete('fahuo_consumer_access_token'))
+ const rows=[{id:1,salesOrderNo:'OTHER'},{id:2,status:'PENDING_REVIEW',amountInput:25}]
+ t.mock.method(require(root+'/api/share-order'),'listMyShareOrders',async()=>ok(rows))
+ const list=page('/pages/orders/index.js')
+ list._token='share-test'
+ await list.loadShareOrders(list._seq)
+ list.openShare({currentTarget:{dataset:{id:2}}})
+ assert.equal(nav,'/pages/share-detail/index?id=2')
+ const detail=page('/pages/share-detail/index.js')
+ detail.onLoad({id:'2'})
+ await detail.onShow()
+ assert.equal(detail.data.order.amountInputText,'25.00')
+ assert.equal(detail.data.order.salesOrderNo,'')
+ detail.onHide()
+ rows[1].salesOrderNo='ORDER-2'
+ await detail.onShow()
+ detail.openOrder()
+ assert.equal(nav,'/pages/order-detail/index?orderNo=ORDER-2')
+})

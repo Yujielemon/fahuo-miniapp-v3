@@ -16,7 +16,7 @@
   </view>
   <view wx:elif="{{loaded && !products.length}}" class="state"><view class="state-title">暂无上架商品</view><view>请稍后刷新，或联系商家。</view></view>
   <view wx:else class="product-grid">
-    <view wx:for="{{products}}" wx:key="id" class="product-card {{cardFx?'fx-card':''}} {{revealed['k'+item.id]?'fx-in':''}}" data-id="{{item.id}}" bindtap="openProduct">
+    <view wx:for="{{products}}" wx:key="id" class="product-card {{cardFx?'fx-card':''}}" data-id="{{item.id}}" bindtap="openProduct">
       <image wx:if="{{item.displayImage && !item.imageFailed}}" class="cover" src="{{item.displayImage}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.id}}" binderror="imageError"/>
       <view wx:else class="cover placeholder">暂无商品图片</view>
       <view class="card-body">

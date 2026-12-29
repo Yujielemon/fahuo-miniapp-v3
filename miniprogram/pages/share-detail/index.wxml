@@ -1,0 +1,30 @@
+<view class="page">
+  <view wx:if="{{error}}" class="state">{{error}}<button class="primary" bindtap="refresh">重新加载</button></view>
+  <view wx:elif="{{!order}}" class="state">正在读取分享单…</view>
+  <block wx:else>
+    <view class="order-card share-card">
+      <view class="header"><text class="share-badge">分享单</text><text class="status">{{order.statusLabel}}</text></view>
+      <view class="name">{{order.productName}}</view>
+      <view wx:if="{{order.requestedColor}}" class="hint">颜色：{{order.requestedColor}}</view>
+      <view wx:if="{{order.requestedSize}}" class="hint">尺码：{{order.requestedSize}}</view>
+      <view wx:if="{{order.remark}}" class="hint">备注：{{order.remark}}</view>
+      <view wx:if="{{order.reviewRemark}}" class="hint">审核说明：{{order.reviewRemark}}</view>
+    </view>
+    <view class="order-card">
+      <view class="amount">填写金额<text>¥{{order.amountInputText}}</text></view>
+      <view wx:if="{{order.amountApprovedText}}" class="amount">审核金额<text>¥{{order.amountApprovedText}}</text></view>
+      <view wx:if="{{order.amountApprovedText}}" class="amount">运费<text>¥{{order.freightText}}</text></view>
+      <view wx:if="{{order.payableText}}" class="amount">应付合计<text>¥{{order.payableText}}</text></view>
+      <view wx:if="{{order.paidAmountText}}" class="amount">已付金额<text>¥{{order.paidAmountText}}</text></view>
+      <view wx:if="{{order.canPay}}" class="amount">待付金额<text class="price">¥{{order.amountDueText}}</text></view>
+      <view wx:if="{{order.refundAmountText}}" class="amount">退款（{{order.refundStatusLabel}}）<text>¥{{order.refundAmountText}}</text></view>
+    </view>
+    <view class="order-card">
+      <view class="hint">分享单号：{{order.shareOrderNo}}</view>
+      <view class="hint">提交时间：{{order.createdAtText}}</view>
+      <view wx:if="{{order.customerCode}}" class="hint">客户编号：{{order.customerCode}}</view>
+      <view wx:if="{{order.salesOrderNo}}" class="hint">正式订单号：{{order.salesOrderNo}}</view>
+      <view wx:if="{{order.salesOrderNo}}" class="actions"><button class="detail-btn" bindtap="openOrder">查看正式订单</button></view>
+    </view>
+  </block>
+</view>
