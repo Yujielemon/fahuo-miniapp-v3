@@ -30,3 +30,15 @@
 .more { background: #FFFFFF; color: #2563EB; border-radius: 12rpx; font-size: 25rpx; }
 
 .share-badge { background: #EFF6FF; color: #2563EB; font-size: 22rpx; font-weight: 700; padding: 4rpx 14rpx; border-radius: 999rpx; margin-left: auto; }
+
+/* 分享单与正式订单卡片统一尺寸对齐 */
+.order-card { box-sizing: border-box; width: 100%; }
+.header { align-items: center; gap: 12rpx; min-height: 40rpx; }
+.header .status { margin-left: auto; white-space: nowrap; }
+.share-badge { margin-left: 0; line-height: 1.4; white-space: nowrap; }
+.goods { min-height: 84rpx; align-items: flex-start; }
+.snapshot-icon { flex: none; box-sizing: border-box; }
+.name, .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amount { min-height: 36rpx; align-items: center; }
+.actions { min-height: 72rpx; align-items: stretch; }
+.detail-btn, .ghost-btn { height: 72rpx; min-height: 72rpx; line-height: 72rpx; padding: 0; margin: 0; box-sizing: border-box; }
