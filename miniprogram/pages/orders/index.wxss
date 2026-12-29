@@ -7,7 +7,6 @@
 .state { margin: 24rpx 0; padding: 52rpx 28rpx; border-radius: 20rpx; background: #FFFFFF; text-align: center; color: #94A3B8; font-size: 26rpx; box-sizing: border-box; }
 .state-title { color: #0F172A; font-size: 30rpx; font-weight: 700; margin-bottom: 22rpx; }
 .primary { background: #2563EB; color: #FFFFFF; border-radius: 14rpx; font-size: 27rpx; display: flex; align-items: center; justify-content: center; line-height: 1; padding: 0; margin: 0 auto; min-width: 320rpx; height: 88rpx; min-height: 88rpx; box-sizing: border-box; text-align: center; }
-.share-heading { color: #0F172A; font-size: 28rpx; font-weight: 700; margin: 6rpx 0 14rpx; }
 .order-card { margin-bottom: 16rpx; padding: 22rpx; border-radius: 20rpx; background: #FFFFFF; }
 .share-card { border: 1rpx solid #BFDBFE; }
 .header { display: flex; justify-content: space-between; margin-bottom: 10rpx; }
@@ -29,3 +28,5 @@
 .footer { padding: 24rpx; text-align: center; color: #94A3B8; font-size: 23rpx; }
 .footer .link { color: #2563EB; }
 .more { background: #FFFFFF; color: #2563EB; border-radius: 12rpx; font-size: 25rpx; }
+
+.share-badge { background: #EFF6FF; color: #2563EB; font-size: 22rpx; font-weight: 700; padding: 4rpx 14rpx; border-radius: 999rpx; margin-left: auto; }
