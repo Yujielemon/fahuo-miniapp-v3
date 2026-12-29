@@ -10,8 +10,8 @@
    <view wx:if="{{gallery.length}}" class="counter">{{galleryIndex+1}} / {{gallery.length}} · 点击放大</view>
   </view>
   <view class="card summary">
-   <view wx:if="{{priceLoading}}" class="hint">正在获取当前规格报价及库存…</view>
    <view wx:if="{{activityNotice}}" class="activity-notice">{{activityNotice}}</view>
+   <view wx:if="{{priceLoading}}" class="hint">正在获取当前规格报价及库存…</view>
    <view wx:elif="{{priceQuote}}" class="price-row"><text class="price">¥{{displayUnitPrice||priceQuote.unitPriceText}}</text><text class="tag">{{priceQuote.priceSourceLabel}}</text></view>
    <view wx:elif="{{priceError}}" class="error">{{priceError}}</view>
    <view wx:else class="hint">请选择具体规格查看价格</view>

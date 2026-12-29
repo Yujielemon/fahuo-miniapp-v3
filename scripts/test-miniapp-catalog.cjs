@@ -612,3 +612,112 @@ test('share-order pay refresh tolerates a non-array mine response',async t=>{
  assert.equal(p.data.error,'')
  assert.equal(p.data.paying,false)
 })
+
+test('product price area: activity notice independent, price states mutually exclusive',()=>{
+ const fs=require('node:fs')
+ const wxml=fs.readFileSync(root+'/pages/product/index.wxml','utf8')
+ const lines=wxml.split('\n').map(s=>s.trim()).filter(s=>
+  s.includes('activityNotice')||s.includes('priceLoading')||s.includes('priceQuote')||s.includes('priceError')||s.includes('请选择具体规格查看价格'))
+ // 活动提示独立 wx:if，价格区是完整的 if/elif/elif/else 互斥链
+ assert.match(lines[0],/wx:if="\{\{activityNotice\}\}"/)
+ assert.match(lines[1],/wx:if="\{\{priceLoading\}\}"/)
+ assert.match(lines[2],/wx:elif="\{\{priceQuote\}\}"/)
+ assert.match(lines[2],/priceSourceLabel/)
+ assert.match(lines[3],/wx:elif="\{\{priceError\}\}"/)
+ assert.match(lines[4],/wx:else/)
+ // 按模板指令语义模拟渲染
+ const render=s=>{
+  const out=[]
+  if(s.activityNotice)out.push('activity')
+  if(s.priceLoading)out.push('loading')
+  else if(s.priceQuote)out.push('price:'+s.priceQuote.priceSourceLabel)
+  else if(s.priceError)out.push('error')
+  else out.push('choose')
+  return out
+ }
+ assert.deepEqual(render({activityNotice:'直播活动价已命中',priceQuote:{priceSourceLabel:'直播活动价'}}),['activity','price:直播活动价'])
+ assert.deepEqual(render({activityNotice:'活动已失效',priceQuote:{priceSourceLabel:'规格价'}}),['activity','price:规格价'])
+ assert.deepEqual(render({activityNotice:'活动提示',priceLoading:true}),['activity','loading'])
+ assert.deepEqual(render({activityNotice:'活动提示',priceError:'报价失败'}),['activity','error'])
+ assert.deepEqual(render({activityNotice:'活动提示'}),['activity','choose'])
+ assert.deepEqual(render({priceLoading:true}),['loading'])
+ assert.deepEqual(render({priceQuote:{priceSourceLabel:'商品统一价'}}),['price:商品统一价'])
+ assert.deepEqual(render({priceError:'报价失败'}),['error'])
+ assert.deepEqual(render({}),['choose'])
+})
+
+test('livestream quote hit, expired fallback, ordinary quote and failure keep price source',async()=>{
+ const api=require(root+'/api/product'),price=require(root+'/api/pricing')
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:5}))
+ const setup=activityId=>{
+  const p=page('/pages/product/index.js')
+  p.data.product={id:1,images:[]}
+  p.data.skus=[{id:5,colorName:'红',sizeName:'M',availableQuantity:5}]
+  p.data.selectedSku=p.data.skus[0]
+  p.data.selectedColor='红';p.data.selectedSize='M'
+  p.data.livestreamActivityId=activityId
+  return p
+ }
+ // 直播命中：活动提示与直播价同时存在
+ price.quotePrices=()=>Promise.resolve(ok({items:[{productId:1,skuId:5,quantity:1,livestreamActivityId:9,livestreamPrice:80,priceAvailable:true,unitPrice:80,lineAmount:80,priceSource:'LIVESTREAM_ACTIVITY'}]}))
+ let p=setup('9');await p.loadPriceQuote(5,1)
+ assert.match(p.data.activityNotice,/直播活动价已命中/)
+ assert.equal(p.data.priceQuote.unitPriceText,'80.00')
+ assert.equal(p.data.priceQuote.priceSourceLabel,'直播活动价')
+ assert.equal(p.data.priceLoading,false)
+ // 活动过期回落：提示失效且按普通价报价
+ let calls=0
+ price.quotePrices=()=>++calls===1
+  ?Promise.reject(Object.assign(new Error('活动不存在'),{code:'LIVESTREAM_ACTIVITY_NOT_FOUND'}))
+  :Promise.resolve(ok({items:[{productId:1,skuId:5,quantity:1,priceAvailable:true,unitPrice:100,lineAmount:100,priceSource:'SKU_BASE'}]}))
+ p=setup('9');await p.loadPriceQuote(5,1)
+ assert.match(p.data.activityNotice,/已失效/)
+ assert.equal(p.data.priceQuote.unitPriceText,'100.00')
+ assert.equal(p.data.priceQuote.priceSourceLabel,'规格价')
+ assert.equal(p.data.livestreamActivityId,'')
+ // 普通报价无活动提示
+ price.quotePrices=()=>Promise.resolve(ok({items:[{productId:1,skuId:5,quantity:1,priceAvailable:true,unitPrice:100,lineAmount:100,priceSource:'PRODUCT_BASE'}]}))
+ p=setup('');await p.loadPriceQuote(5,1)
+ assert.equal(p.data.activityNotice,'')
+ assert.equal(p.data.priceQuote.priceSourceLabel,'商品统一价')
+ // 报价失败：错误态且无价格
+ price.quotePrices=()=>Promise.reject(new Error('报价服务不可用'))
+ p=setup('');await p.loadPriceQuote(5,1)
+ assert.equal(p.data.priceQuote,null)
+ assert.match(p.data.priceError,/报价服务不可用/)
+ assert.equal(p.data.priceLoading,false)
+})
+
+test('share-order privacy rejection never calls chooseAddress and preserves address',()=>{
+ const p=page('/pages/share-order/index.js')
+ const manual={recipientName:'原收货人',phone:'13800138000',province:'浙江',city:'杭州',district:'西湖',detailAddress:'原地址',postalCode:''}
+ p.setData({manual:{...manual},manualVisible:true,addressSource:'MANUAL',selectedAddressId:3})
+ let chooseCalls=0,toasts=[]
+ wx.chooseAddress=()=>{chooseCalls++}
+ wx.showToast=o=>{toasts.push(o.title)}
+ // 拒绝隐私授权：chooseAddress 零次，原地址不变，提示手填
+ wx.requirePrivacyAuthorize=o=>o.fail({errMsg:'requirePrivacyAuthorize:fail'})
+ p.importWechatAddress()
+ assert.equal(chooseCalls,0)
+ assert.deepEqual(p.data.manual,manual)
+ assert.equal(p.data.selectedAddressId,3)
+ assert.match(toasts.join(' '),/未同意隐私协议，可手动填写/)
+ // 同意后只调用一次 chooseAddress，取消选择不覆盖原地址
+ wx.requirePrivacyAuthorize=o=>o.success()
+ wx.chooseAddress=o=>{chooseCalls++;o.fail({errMsg:'chooseAddress:fail cancel'})}
+ p.importWechatAddress()
+ assert.equal(chooseCalls,1)
+ assert.deepEqual(p.data.manual,manual)
+ assert.equal(p.data.selectedAddressId,3)
+ // 同意且选中地址：导入成功
+ wx.chooseAddress=o=>{chooseCalls++;o.success({userName:'新收货人',telNumber:'13900139000',provinceName:'江苏',cityName:'南京',countyName:'鼓楼',detailInfo:'新地址',postalCode:'210000'})}
+ p.importWechatAddress()
+ assert.equal(chooseCalls,2)
+ assert.equal(p.data.manual.recipientName,'新收货人')
+ assert.equal(p.data.addressSource,'WECHAT_IMPORT')
+ delete wx.chooseAddress;delete wx.requirePrivacyAuthorize
+ wx.showToast=()=>{}
+})
+
+// 管理后台竞态守卫契约（C 批 #8/#9/#13），借本作业在 CI 中运行
+require('./test-admin-race-guards.cjs')

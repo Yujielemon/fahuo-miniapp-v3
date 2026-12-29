@@ -86,7 +86,6 @@ Page({
   const token=getAccessToken(),productId=this.data.product.id,activity=this.data.livestreamActivityId
   const item={skuId:Number(skuId),quantity}
   if(activity)item.livestreamActivityId=Number(activity)
-  this.setData({activityNotice:''})
   try{
    let [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
    let quoteActivity=activity

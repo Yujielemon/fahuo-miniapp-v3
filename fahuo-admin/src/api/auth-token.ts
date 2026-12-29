@@ -2,6 +2,21 @@ const REFRESH_TOKEN_KEY = 'fahuo_admin_refresh_token'
 
 let accessToken: string | null = null
 
+// 会话代际：退出登录或重新登录时递增。异步刷新在开始时记下代际，
+// 结果晚到时若代际已变，说明会话已被退出/替换，必须丢弃刷新结果，
+// 不能把已退出的会话重新写回本地。
+let sessionEpoch = 0
+
+export function getSessionEpoch(): number {
+  return sessionEpoch
+}
+
+export function invalidateAuthSession(): void {
+  sessionEpoch += 1
+  accessToken = null
+  setRefreshToken(null)
+}
+
 function getStorage(): Storage | null {
   if (typeof window === 'undefined') return null
 

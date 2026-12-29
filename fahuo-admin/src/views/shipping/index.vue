@@ -44,7 +44,17 @@ const labelPrintReady=computed(()=>{
   return true
 })
 const labels:Record<string,string>={WAITING:'待建任务',PICKING:'拣货中',PACKED:'已打包',SHIPPED:'已发货',CANCELLED:'任务取消',ALL:'全部',PAID:'已付款',PAYMENT_REVIEW:'支付待核实'}
-let seq=0,detailSeq=0
+let seq=0,detailSeq=0,batchSeq=0,busyOwner=0
+const detailOrderNo=ref<string|null>(null)
+// 弹窗异步守卫：序号、订单号、可见状态三者都匹配才允许写入界面
+function isCurrent(n:number,orderNo:string){return n===detailSeq&&visible.value&&detailOrderNo.value===orderNo}
+function beginBusy(n:number){busy.value=true;busyOwner=n}
+function endBusy(n:number){if(busyOwner===n){busy.value=false;busyOwner=0}}
+function resetDetail(){
+  detail.value=null;address.value=null;checks.value={};carrier.value='';tracking.value='';labelUrl.value=null;labelAttempts.value=[]
+  detectNote.value='';etaInfo.value=null;mapTrackInfo.value=null;attachmentFiles.value=[];interceptList.value=[];quoteRows.value=[];printJobList.value=[];logisticsWaybillId.value=null
+}
+function closeDetail(){detailSeq++;detailOrderNo.value=null;resetDetail()}
 async function load(){
   const n=++seq;loading.value=true
   try{const {data}=await http.get<ApiResponse<Page>>(base,{params:{state:state.value,orderNo:no.value||undefined,warehouseId:warehouseId.value,page:page.value,pageSize:20}});if(data.code!=='SUCCESS')throw new Error(data.message);if(n===seq){rows.value=data.data.items;total.value=data.data.total;selected.value=[]}}
@@ -52,63 +62,83 @@ async function load(){
   finally{if(n===seq)loading.value=false}
 }
 function search(){page.value=1;void load()}
-async function loadLabelAttempts(orderNo:string){
+async function loadLabelAttempts(orderNo:string,n=detailSeq){
   try{
     const {data}=await http.get<ApiResponse<LabelOrderSummary[]>>('/v1/admin/logistics/kuaidi100/label-orders',{params:{orderNo}})
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!isCurrent(n,orderNo))return
     labelAttempts.value=data.data||[]
     const latest=labelAttempts.value.find(x=>x.status==='SUCCESS')
     if(latest){carrier.value=latest.carrierCode;tracking.value=latest.trackingNo||tracking.value;labelUrl.value=latest.labelUrl}
-  }catch(e){ElMessage.error(getErrorMessage(e))}
+  }catch(e){if(isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}
 }
 async function open(orderNo:string){
-  const n=++detailSeq;visible.value=true;detail.value=null;address.value=null;checks.value={};carrier.value='';tracking.value='';labelUrl.value=null;labelAttempts.value=[]
-  detectNote.value='';etaInfo.value=null;mapTrackInfo.value=null;attachmentFiles.value=[];interceptList.value=[];quoteRows.value=[];printJobList.value=[];logisticsWaybillId.value=null
-  try{const {data}=await http.get<ApiResponse<Detail>>(base+'/tasks/'+encodeURIComponent(orderNo));if(data.code!=='SUCCESS')throw new Error(data.message);if(n===detailSeq){detail.value=data.data;carrier.value=data.data.order.carrierCode||'';tracking.value=data.data.order.trackingNo||'';await loadLabelAttempts(orderNo);await loadLogisticsWaybill(orderNo);await loadIntercepts();await loadPrintJobs()}}
-  catch(e){if(n===detailSeq)ElMessage.error(getErrorMessage(e))}
+  const n=++detailSeq;visible.value=true;detailOrderNo.value=orderNo;resetDetail()
+  try{
+    const {data}=await http.get<ApiResponse<Detail>>(base+'/tasks/'+encodeURIComponent(orderNo))
+    if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!isCurrent(n,orderNo))return
+    if(data.data.order.orderNo!==orderNo)throw new Error('发货详情与所选订单不一致，已停止载入')
+    detail.value=data.data;carrier.value=data.data.order.carrierCode||'';tracking.value=data.data.order.trackingNo||''
+    await loadLabelAttempts(orderNo,n)
+    if(!isCurrent(n,orderNo))return
+    await loadLogisticsWaybill(orderNo,n)
+    if(!isCurrent(n,orderNo))return
+    await loadIntercepts(n,orderNo)
+    if(!isCurrent(n,orderNo))return
+    await loadPrintJobs(n,orderNo)
+  }catch(e){if(isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}
 }
 async function reveal(){
   const orderNo=detail.value?.order.orderNo;if(!orderNo||busy.value)return
-  const n=detailSeq;busy.value=true
-  try{const {data}=await http.get<ApiResponse<Address>>('/v1/admin/orders/'+encodeURIComponent(orderNo)+'/address');if(data.code!=='SUCCESS')throw new Error(data.message);if(n===detailSeq&&visible.value)address.value=data.data}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const n=detailSeq;beginBusy(n)
+  try{const {data}=await http.get<ApiResponse<Address>>('/v1/admin/orders/'+encodeURIComponent(orderNo)+'/address');if(data.code!=='SUCCESS')throw new Error(data.message);if(isCurrent(n,orderNo))address.value=data.data}
+  catch(e){if(isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}finally{endBusy(n)}
 }
 async function action(kind:'create'|'pack'|'ship'|'cancel'){
   const d=detail.value;if(!d||busy.value)return
-  busy.value=true
+  const n=detailSeq,orderNo=d.order.orderNo
+  // 提交前快照表单，确认框等待期间切单也不能把新单的单号发到旧单上
+  const snapshot={carrierCode:carrier.value,trackingNo:tracking.value,checks:{...checks.value}}
+  beginBusy(n)
   try{
     let payload:unknown=null
     if(kind==='pack'){
-      if(d.items.some(i=>checks.value[i.itemId]!==i.quantity))throw new Error('请逐项核对实际拣货数量')
-      payload=d.items.map(i=>({itemId:i.itemId,quantity:checks.value[i.itemId]}))
+      if(d.items.some(i=>snapshot.checks[i.itemId]!==i.quantity))throw new Error('请逐项核对实际拣货数量')
+      payload=d.items.map(i=>({itemId:i.itemId,quantity:snapshot.checks[i.itemId]}))
     }
     if(kind==='cancel'){const r=await ElMessageBox.prompt('请输入取消原因，取消不会释放已付款库存','取消发货任务',{inputValidator:v=>!!v?.trim()&&v.length<=255||'请输入1至255字'});payload={note:r.value}}
-    if(kind==='ship'){await ElMessageBox.confirm('请核实全部包裹、快递单号与收货信息，确认后不可自行撤销。','确认发货');payload={carrierCode:carrier.value,trackingNo:tracking.value}}
-    const url=base+'/tasks/'+encodeURIComponent(d.order.orderNo)+(kind==='create'?'':'/'+kind)
+    if(kind==='ship'){await ElMessageBox.confirm('请核实全部包裹、快递单号与收货信息，确认后不可自行撤销。','确认发货');payload={carrierCode:snapshot.carrierCode,trackingNo:snapshot.trackingNo}}
+    // 确认框返回后复核弹窗归属，已切单/关闭则中止提交
+    if(!isCurrent(n,orderNo)||detail.value?.order.orderNo!==orderNo){ElMessage.warning('订单已切换，已中止本次操作');return}
+    const url=base+'/tasks/'+encodeURIComponent(orderNo)+(kind==='create'?'':'/'+kind)
     const {data}=await http.post<ApiResponse<Row>>(url,payload);if(data.code!=='SUCCESS')throw new Error(data.message)
-    ElMessage.success('操作成功');await load();if(visible.value&&detail.value?.order.orderNo===d.order.orderNo)await open(d.order.orderNo)
-  }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+    if(data.data.orderNo!==orderNo)throw new Error('操作结果与所选订单不一致，请刷新核实')
+    ElMessage.success('操作成功');await load();if(isCurrent(n,orderNo))await open(orderNo)
+  }catch(e){if(e!=='cancel'&&e!=='close'&&isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(n)}
 }
 async function syncTrack(){
   const orderNo=detail.value?.order.orderNo;if(!orderNo||busy.value)return
-  busy.value=true
+  const n=detailSeq;beginBusy(n)
   try{
     const {data}=await http.post<ApiResponse<{syncStatus:string|null}>>(base+'/tasks/'+encodeURIComponent(orderNo)+'/sync-track')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!isCurrent(n,orderNo))return
     if(data.data.syncStatus==='SUCCESS')ElMessage.success('已同步最新物流轨迹')
     else ElMessage.warning('物流平台暂未返回轨迹，请稍后再试')
     await load()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+  }catch(e){if(isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(n)}
 }
 async function createKuaidi100Label(){
   const orderNo=detail.value?.order.orderNo;if(!orderNo||busy.value)return
-  busy.value=true
+  const n=detailSeq,carrierCode=carrier.value
+  beginBusy(n)
   try{
     let weight:number|null=null
-    if(['JT','jtexpress'].includes(carrier.value)||!carrier.value){
-      const required=['JT','jtexpress'].includes(carrier.value)
+    if(['JT','jtexpress'].includes(carrierCode)||!carrierCode){
+      const required=['JT','jtexpress'].includes(carrierCode)
       const result=await ElMessageBox.prompt(
         required?'极兔电子面单必须填写包裹重量，单位KG，最多3位小数。':'自动选择可能使用极兔；建议填写包裹重量（KG），如果留空且自动选中极兔，系统会提示补充。',
         required?'极兔电子面单重量':'包裹重量（可选）',
@@ -116,153 +146,200 @@ async function createKuaidi100Label(){
       )
       weight=result.value.trim()?Number(result.value):null
     }
-    const payload={orderNo,carrierCode:carrier.value||null,requestKey:newRequestKey(),weight,cargo:'服装',remark:null}
+    if(!isCurrent(n,orderNo)){ElMessage.warning('订单已切换，已中止申请电子面单');return}
+    const payload={orderNo,carrierCode:carrierCode||null,requestKey:newRequestKey(),weight,cargo:'服装',remark:null}
     const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/label-orders',payload)
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.orderNo!==orderNo)throw new Error('电子面单结果与所选订单不一致，请刷新核实')
+    if(!isCurrent(n,orderNo))return
     carrier.value=data.data.carrierCode;tracking.value=data.data.trackingNo;labelUrl.value=data.data.labelUrl
     ElMessage.success('快递100已返回运单号；请先核对面单，再确认发货')
-    await loadLabelAttempts(orderNo);await load()
-  }catch(e){if(e!=='cancel'&&e!=='close'){ElMessage.error(getErrorMessage(e));const orderNo=detail.value?.order.orderNo;if(orderNo)await loadLabelAttempts(orderNo)}}
-  finally{busy.value=false}
+    await loadLabelAttempts(orderNo,n);await load()
+  }catch(e){
+    if(e!=='cancel'&&e!=='close'&&isCurrent(n,orderNo)){ElMessage.error(getErrorMessage(e));await loadLabelAttempts(orderNo,n)}
+  }
+  finally{endBusy(n)}
+}
+// 面单行操作统一守卫：行必须属于当前弹窗订单的面单记录
+function labelRowContext(row:LabelOrderSummary){
+  const orderNo=detail.value?.order.orderNo
+  if(!orderNo||busy.value)return null
+  if(!labelAttempts.value.some(x=>x.id===row.id&&x.waybillId===row.waybillId))return null
+  return {n:detailSeq,orderNo}
 }
 async function confirmProviderPrint(row:LabelOrderSummary){
-  if(busy.value||!row.waybillId)return
+  const ctx=labelRowContext(row);if(!ctx||!row.waybillId)return
   try{
     await ElMessageBox.confirm('请先确认快递网点或快递员已经处理纸质面单，再登记此确认。','确认网点打印')
   }catch{return}
-  busy.value=true
+  if(!isCurrent(ctx.n,ctx.orderNo)){ElMessage.warning('订单已切换，已中止确认');return}
+  beginBusy(ctx.n)
   try{
     const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/waybills/'+row.waybillId+'/confirm-provider-print')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.orderNo!==ctx.orderNo)throw new Error('面单结果与所选订单不一致，请刷新核实')
+    if(!isCurrent(ctx.n,ctx.orderNo))return
     ElMessage.success('已记录快递网点面单处理确认')
-    await loadLabelAttempts(data.data.orderNo)
+    await loadLabelAttempts(ctx.orderNo,ctx.n)
     await load()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+  }catch(e){if(isCurrent(ctx.n,ctx.orderNo))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(ctx.n)}
 }
 async function confirmLocalPrint(row:LabelOrderSummary){
-  if(busy.value||!row.waybillId)return
-  busy.value=true
+  const ctx=labelRowContext(row);if(!ctx||!row.waybillId)return
+  beginBusy(ctx.n)
   try{
     const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/waybills/'+row.waybillId+'/confirm-local-print')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.orderNo!==ctx.orderNo)throw new Error('面单结果与所选订单不一致，请刷新核实')
+    if(!isCurrent(ctx.n,ctx.orderNo))return
     ElMessage.success('已记录本地面单打印确认')
-    await loadLabelAttempts(data.data.orderNo)
+    await loadLabelAttempts(ctx.orderNo,ctx.n)
     await load()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+  }catch(e){if(isCurrent(ctx.n,ctx.orderNo))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(ctx.n)}
 }
 async function reprintLabel(row:LabelOrderSummary){
-  if(busy.value||!row.waybillId)return
-  busy.value=true
+  const ctx=labelRowContext(row);if(!ctx||!row.waybillId)return
+  beginBusy(ctx.n)
   try{
     const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/waybills/'+row.waybillId+'/reprint')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.orderNo!==ctx.orderNo)throw new Error('面单结果与所选订单不一致，请刷新核实')
+    if(!isCurrent(ctx.n,ctx.orderNo))return
     ElMessage.success('已提交快递100复打，请等待打印回调')
-    await loadLabelAttempts(data.data.orderNo)
+    await loadLabelAttempts(ctx.orderNo,ctx.n)
     await load()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+  }catch(e){if(isCurrent(ctx.n,ctx.orderNo))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(ctx.n)}
 }
 async function reconcileLabel(row:LabelOrderSummary){
-  if(busy.value)return
-  busy.value=true
+  const ctx=labelRowContext(row);if(!ctx)return
+  beginBusy(ctx.n)
   try{
     const {data}=await http.post<ApiResponse<LabelView>>('/v1/admin/logistics/kuaidi100/label-orders/'+row.id+'/reconcile')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.orderNo!==ctx.orderNo)throw new Error('面单结果与所选订单不一致，请刷新核实')
+    if(!isCurrent(ctx.n,ctx.orderNo))return
     carrier.value=data.data.carrierCode;tracking.value=data.data.trackingNo;labelUrl.value=data.data.labelUrl
-    await loadLabelAttempts(data.data.orderNo)
+    await loadLabelAttempts(ctx.orderNo,ctx.n)
+    if(!isCurrent(ctx.n,ctx.orderNo))return
     if(data.data.labelUrl)ElMessage.success('已核对原电子面单并刷新面单链接')
     else ElMessage.warning('运单已核对，面单链接仍在生成；可在48小时内稍后再次刷新')
     await load()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+  }catch(e){if(isCurrent(ctx.n,ctx.orderNo))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(ctx.n)}
 }
 function beginBatch(){
   if(!selected.value.length||selected.value.length>20){ElMessage.warning('请选择1至20条已打包任务');return}
+  batchSeq++
   batchRows.value=selected.value.map(r=>({orderNo:r.orderNo,carrierCode:'',trackingNo:''}));batchResults.value=[];batchVisible.value=true
 }
 async function batchShip(){
-  if(busy.value)return;busy.value=true
+  if(busy.value)return
+  const n=++batchSeq,rows=batchRows.value.map(r=>({...r}))
+  beginBusy(-n)
   try{
-    if(batchRows.value.some(r=>!r.carrierCode||!r.trackingNo.trim()))throw new Error('请填写每个订单的物流信息')
+    if(rows.some(r=>!r.carrierCode||!r.trackingNo.trim()))throw new Error('请填写每个订单的物流信息')
     await ElMessageBox.confirm('逐单独立确认，可能部分成功；请按逐单结果核实。','批量发货')
-    const {data}=await http.post<ApiResponse<BatchResult[]>>(base+'/batch-ship',batchRows.value);if(data.code!=='SUCCESS')throw new Error(data.message);batchResults.value=data.data;await load()
-  }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+    if(n!==batchSeq||!batchVisible.value){ElMessage.warning('批量弹窗已关闭或重开，已中止批量发货');return}
+    const {data}=await http.post<ApiResponse<BatchResult[]>>(base+'/batch-ship',rows);if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(n===batchSeq&&batchVisible.value)batchResults.value=data.data
+    await load()
+  }catch(e){if(e!=='cancel'&&e!=='close'&&n===batchSeq)ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(-n)}
 }
-async function loadLogisticsWaybill(orderNo:string){
-  logisticsWaybillId.value=null
+async function loadLogisticsWaybill(orderNo:string,n=detailSeq){
   try{
     const {data}=await http.get<ApiResponse<{items:WaybillRow[]}>>('/v1/admin/logistics/waybills',{params:{orderNo,page:1,pageSize:1}})
     if(data.code!=='SUCCESS')throw new Error(data.message)
-    logisticsWaybillId.value=data.data.items[0]?.id||null
+    if(!isCurrent(n,orderNo))return
+    const row=data.data.items[0]
+    logisticsWaybillId.value=row&&row.orderNo===orderNo?row.id:null
   }catch(e){/* waybill id is best-effort; label attempts already cover KUAIDI100 waybills */}
 }
 async function detectCarrier(){
-  if(carrier.value||!tracking.value||tracking.value.trim().length<5||detail.value?.order.taskStatus==='SHIPPED')return
+  const orderNo=detail.value?.order.orderNo
+  if(!orderNo||carrier.value||!tracking.value||tracking.value.trim().length<5||detail.value?.order.taskStatus==='SHIPPED')return
+  const n=detailSeq,trackingNo=tracking.value.trim()
   detectNote.value=''
   try{
-    const {data}=await http.get<ApiResponse<CarrierCandidate[]>>('/v1/admin/logistics/kuaidi100/detect',{params:{trackingNo:tracking.value.trim()}})
+    const {data}=await http.get<ApiResponse<CarrierCandidate[]>>('/v1/admin/logistics/kuaidi100/detect',{params:{trackingNo}})
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!isCurrent(n,orderNo)||tracking.value.trim()!==trackingNo||carrier.value)return
     const first=data.data?.[0]
     if(first){carrier.value=first.carrierCode;detectNote.value=`由快递100猜测：${first.carrierName||first.kuaidi100Code}，请核对后确认`}
-  }catch(e){ElMessage.warning('单号识别失败：'+getErrorMessage(e))}
+  }catch(e){if(isCurrent(n,orderNo))ElMessage.warning('单号识别失败：'+getErrorMessage(e))}
 }
 const kuaidi100Base='/v1/admin/logistics/kuaidi100'
+// 运单级操作上下文：序号+订单号+运单ID，返回后逐项复核
+function waybillContext(){
+  const orderNo=detail.value?.order.orderNo,id=waybillId.value
+  if(!orderNo||!id||busy.value)return null
+  return {n:detailSeq,orderNo,id}
+}
+function waybillCurrent(ctx:{n:number;orderNo:string;id:number}){
+  return isCurrent(ctx.n,ctx.orderNo)&&waybillId.value===ctx.id
+}
 async function loadEta(){
-  if(!waybillId.value||busy.value)return;busy.value=true
-  try{const {data}=await http.get<ApiResponse<EtaView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/eta');if(data.code!=='SUCCESS')throw new Error(data.message);etaInfo.value=data.data}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
+  try{const {data}=await http.get<ApiResponse<EtaView>>(kuaidi100Base+'/waybills/'+ctx.id+'/eta');if(data.code!=='SUCCESS')throw new Error(data.message);if(waybillCurrent(ctx))etaInfo.value=data.data}
+  catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
 async function loadMapTrack(){
-  if(!waybillId.value||busy.value)return;busy.value=true
-  try{const {data}=await http.get<ApiResponse<MapTrackView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/map-track');if(data.code!=='SUCCESS')throw new Error(data.message);mapTrackInfo.value=data.data}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
+  try{const {data}=await http.get<ApiResponse<MapTrackView>>(kuaidi100Base+'/waybills/'+ctx.id+'/map-track');if(data.code!=='SUCCESS')throw new Error(data.message);if(waybillCurrent(ctx))mapTrackInfo.value=data.data}
+  catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
 async function loadAttachments(){
-  if(!waybillId.value||busy.value)return;busy.value=true
-  try{const {data}=await http.get<ApiResponse<AttachmentFile[]>>(kuaidi100Base+'/waybills/'+waybillId.value+'/attachments');if(data.code!=='SUCCESS')throw new Error(data.message);attachmentFiles.value=data.data||[];if(!attachmentFiles.value.length)ElMessage.info('暂无回单附件')}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
+  try{const {data}=await http.get<ApiResponse<AttachmentFile[]>>(kuaidi100Base+'/waybills/'+ctx.id+'/attachments');if(data.code!=='SUCCESS')throw new Error(data.message);if(waybillCurrent(ctx)){attachmentFiles.value=data.data||[];if(!attachmentFiles.value.length)ElMessage.info('暂无回单附件')}}
+  catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
-async function loadIntercepts(){
-  if(!waybillId.value)return
-  try{const {data}=await http.get<ApiResponse<InterceptView[]>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercepts');if(data.code!=='SUCCESS')throw new Error(data.message);interceptList.value=data.data||[]}
-  catch(e){ElMessage.error(getErrorMessage(e))}
+async function loadIntercepts(n=detailSeq,orderNo=detailOrderNo.value??''){
+  const id=waybillId.value
+  if(!id||!orderNo)return
+  try{const {data}=await http.get<ApiResponse<InterceptView[]>>(kuaidi100Base+'/waybills/'+id+'/intercepts');if(data.code!=='SUCCESS')throw new Error(data.message);if(isCurrent(n,orderNo)&&waybillId.value===id)interceptList.value=(data.data||[]).filter(x=>x.waybillId===id&&x.orderNo===orderNo)}
+  catch(e){if(isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}
 }
 async function submitIntercept(){
-  if(!waybillId.value||busy.value)return;busy.value=true
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
   try{
     const payload:{interceptType:string;reason:string|null;newRecipientName:string|null;newRecipientMobile:string|null;newRecipientAddress:string|null;newRecipientCompany:string|null}={interceptType:interceptType.value,reason:interceptReason.value||null,newRecipientName:null,newRecipientMobile:null,newRecipientAddress:null,newRecipientCompany:null}
     if(interceptType.value==='MODIFY_ADDR'){payload.newRecipientName=newRecName.value;payload.newRecipientMobile=newRecMobile.value;payload.newRecipientAddress=newRecAddr.value}
-    const {data}=await http.post<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercept',payload);if(data.code!=='SUCCESS')throw new Error(data.message)
-    ElMessage.success('拦截申请已受理，最终结果以快递公司回调为准');await loadIntercepts()
-  }catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+    const {data}=await http.post<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+ctx.id+'/intercept',payload);if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.waybillId!==ctx.id||data.data.orderNo!==ctx.orderNo)throw new Error('拦截结果与所选订单不一致，请刷新核实')
+    if(!waybillCurrent(ctx))return
+    ElMessage.success('拦截申请已受理，最终结果以快递公司回调为准');await loadIntercepts(ctx.n,ctx.orderNo)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
 async function refreshInterceptStatus(){
-  if(!waybillId.value||busy.value)return;busy.value=true
-  try{const {data}=await http.get<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercept-status');if(data.code!=='SUCCESS')throw new Error(data.message);await loadIntercepts();ElMessage.success('拦截状态：'+data.data.status)}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
+  try{const {data}=await http.get<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+ctx.id+'/intercept-status');if(data.code!=='SUCCESS')throw new Error(data.message);if(!waybillCurrent(ctx))return;await loadIntercepts(ctx.n,ctx.orderNo);if(waybillCurrent(ctx))ElMessage.success('拦截状态：'+data.data.status)}
+  catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
 async function cancelIntercept(){
-  if(!waybillId.value||busy.value)return;busy.value=true
-  try{const {data}=await http.post<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/intercept-cancel',{note:interceptReason.value||'取消拦截'});if(data.code!=='SUCCESS')throw new Error(data.message);ElMessage.success('拦截已取消');await loadIntercepts()}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
+  const note=interceptReason.value||'取消拦截'
+  try{const {data}=await http.post<ApiResponse<InterceptView>>(kuaidi100Base+'/waybills/'+ctx.id+'/intercept-cancel',{note});if(data.code!=='SUCCESS')throw new Error(data.message);if(!waybillCurrent(ctx))return;ElMessage.success('拦截已取消');await loadIntercepts(ctx.n,ctx.orderNo)}
+  catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
 async function printPackingList(){
-  if(!waybillId.value||busy.value)return;busy.value=true
-  try{const {data}=await http.post<ApiResponse<PrintJobView>>(kuaidi100Base+'/waybills/'+waybillId.value+'/print-packing-list');if(data.code!=='SUCCESS')throw new Error(data.message);ElMessage.success('发货单已提交打印');await loadPrintJobs()}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const ctx=waybillContext();if(!ctx)return;beginBusy(ctx.n)
+  try{const {data}=await http.post<ApiResponse<PrintJobView>>(kuaidi100Base+'/waybills/'+ctx.id+'/print-packing-list');if(data.code!=='SUCCESS')throw new Error(data.message);if(!waybillCurrent(ctx))return;ElMessage.success('发货单已提交打印');await loadPrintJobs(ctx.n,ctx.orderNo)}
+  catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}finally{endBusy(ctx.n)}
 }
-async function loadPrintJobs(){
-  if(!waybillId.value)return
-  try{const {data}=await http.get<ApiResponse<PrintJobView[]>>(kuaidi100Base+'/waybills/'+waybillId.value+'/print-jobs');if(data.code!=='SUCCESS')throw new Error(data.message);printJobList.value=data.data||[]}
+async function loadPrintJobs(n=detailSeq,orderNo=detailOrderNo.value??''){
+  const id=waybillId.value
+  if(!id||!orderNo)return
+  try{const {data}=await http.get<ApiResponse<PrintJobView[]>>(kuaidi100Base+'/waybills/'+id+'/print-jobs');if(data.code!=='SUCCESS')throw new Error(data.message);if(isCurrent(n,orderNo)&&waybillId.value===id)printJobList.value=(data.data||[]).filter(x=>x.waybillId===id&&x.orderNo===orderNo)}
   catch(e){/* print jobs are best-effort */}
 }
 async function loadQuote(){
-  const orderNo=detail.value?.order.orderNo;if(!orderNo||busy.value)return;busy.value=true
-  try{const {data}=await http.post<ApiResponse<QuoteRow[]>>(kuaidi100Base+'/quote',{orderNo});if(data.code!=='SUCCESS')throw new Error(data.message);quoteRows.value=data.data||[]}
-  catch(e){ElMessage.error(getErrorMessage(e))}finally{busy.value=false}
+  const orderNo=detail.value?.order.orderNo;if(!orderNo||busy.value)return
+  const n=detailSeq;beginBusy(n)
+  try{const {data}=await http.post<ApiResponse<QuoteRow[]>>(kuaidi100Base+'/quote',{orderNo});if(data.code!=='SUCCESS')throw new Error(data.message);if(isCurrent(n,orderNo))quoteRows.value=data.data||[]}
+  catch(e){if(isCurrent(n,orderNo))ElMessage.error(getErrorMessage(e))}finally{endBusy(n)}
 }
 onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,string>>>(base+'/carriers');if(data.code!=='SUCCESS')throw new Error(data.message);carriers.value=data.data}catch(e){ElMessage.error(getErrorMessage(e))}await load()})
 </script>
@@ -282,7 +359,7 @@ onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,st
       <el-table-column label="操作" width="95"><template #default="{row}"><el-button link type="primary" @click="open(row.orderNo)">详情</el-button></template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total,prev,pager,next" @current-change="load"/>
-    <el-dialog v-model="visible" title="发货任务详情" width="min(1000px,96vw)" @closed="detailSeq++;detail=null;address=null">
+    <el-dialog v-model="visible" title="发货任务详情" width="min(1000px,96vw)" @closed="closeDetail">
       <template v-if="detail">
         <el-descriptions :column="2" border><el-descriptions-item label="订单">{{detail.order.orderNo}}</el-descriptions-item><el-descriptions-item label="原仓库">{{detail.order.warehouseName}}</el-descriptions-item><el-descriptions-item label="任务状态">{{labels[detail.order.taskStatus||'WAITING']}}</el-descriptions-item><el-descriptions-item label="订单状态">{{labels[detail.order.orderStatus]||detail.order.orderStatus}}</el-descriptions-item></el-descriptions>
         <el-alert v-if="detail.order.reviewReason||detail.fulfillmentBlockReason" :title="detail.order.reviewReason||detail.fulfillmentBlockReason||''" type="error" :closable="false"/>
@@ -315,6 +392,6 @@ onMounted(async()=>{try{const {data}=await http.get<ApiResponse<Record<string,st
         <h3>发货操作记录</h3><el-table :data="detail.events"><el-table-column prop="operatorId" label="操作人"/><el-table-column prop="action" label="动作"/><el-table-column prop="note" label="说明" min-width="180"/><el-table-column prop="createdAt" label="时间" min-width="180"/></el-table>
       </template>
     </el-dialog>
-    <el-dialog v-model="batchVisible" title="批量确认发货（逐单执行）" width="min(900px,96vw)"><el-table :data="batchRows"><el-table-column prop="orderNo" label="订单号" min-width="200"/><el-table-column label="物流公司" min-width="160"><template #default="{row}"><el-select v-model="row.carrierCode" :disabled="!!batchResults.length"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></template></el-table-column><el-table-column label="物流单号" min-width="200"><template #default="{row}"><el-input v-model="row.trackingNo" :disabled="!!batchResults.length" maxlength="64"/></template></el-table-column></el-table><el-table v-if="batchResults.length" :data="batchResults"><el-table-column prop="orderNo" label="订单号"/><el-table-column label="结果"><template #default="{row}">{{row.success?'已发货':'失败，需核实'}}</template></el-table-column><el-table-column prop="code" label="结果代码"/></el-table><template #footer><el-button v-if="!batchResults.length" type="primary" :loading="busy" @click="batchShip">确认全部</el-button></template></el-dialog>
+    <el-dialog v-model="batchVisible" title="批量确认发货（逐单执行）" width="min(900px,96vw)" @closed="batchSeq++;batchRows=[];batchResults=[]"><el-table :data="batchRows"><el-table-column prop="orderNo" label="订单号" min-width="200"/><el-table-column label="物流公司" min-width="160"><template #default="{row}"><el-select v-model="row.carrierCode" :disabled="!!batchResults.length"><el-option v-for="(name,code) in carriers" :key="code" :label="name" :value="code"/></el-select></template></el-table-column><el-table-column label="物流单号" min-width="200"><template #default="{row}"><el-input v-model="row.trackingNo" :disabled="!!batchResults.length" maxlength="64"/></template></el-table-column></el-table><el-table v-if="batchResults.length" :data="batchResults"><el-table-column prop="orderNo" label="订单号"/><el-table-column label="结果"><template #default="{row}">{{row.success?'已发货':'失败，需核实'}}</template></el-table-column><el-table-column prop="code" label="结果代码"/></el-table><template #footer><el-button v-if="!batchResults.length" type="primary" :loading="busy" @click="batchShip">确认全部</el-button></template></el-dialog>
   </el-card>
 </template>

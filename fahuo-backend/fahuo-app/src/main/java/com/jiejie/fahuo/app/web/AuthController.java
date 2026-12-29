@@ -39,7 +39,9 @@ public class AuthController {
     @PostMapping("/logout")
     public ApiResponse<Void> logout(@Valid @RequestBody LogoutRequest request,
                                      @AuthenticationPrincipal StaffPrincipal principal) {
-        authService.logout(request.refreshToken(), principal.staffId());
+        // accessToken 过期时 principal 为空，仍凭 refreshToken 注销整个会话族，
+        // 避免前端为退出先刷新、把后继令牌留在服务端
+        authService.logout(request.refreshToken(), principal == null ? null : principal.staffId());
         return ApiResponse.success();
     }
 
