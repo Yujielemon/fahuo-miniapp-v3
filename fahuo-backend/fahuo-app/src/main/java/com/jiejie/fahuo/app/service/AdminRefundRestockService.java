@@ -27,6 +27,18 @@ public class AdminRefundRestockService {
         SELECT r.id,r.order_id,o.order_no,r.reason,r.status,r.created_by,r.reviewed_by,r.review_note,r.created_at
         FROM refund_restock r JOIN sales_order o ON o.merchant_id=r.merchant_id AND o.id=r.order_id
         """;
+    // V55: a case's refund is fully successful on either channel — the single
+    // payment_refund row, or every live AFTERSALE share leg.
+    private static final String CASE_REFUND_SUCCESS="""
+        (EXISTS (SELECT 1 FROM payment_refund r WHERE r.merchant_id=c.merchant_id
+                   AND r.out_refund_no=c.refund_no AND r.status='SUCCESS')
+         OR (c.refund_channel='SHARE'
+             AND EXISTS (SELECT 1 FROM share_payment_refund sr WHERE sr.merchant_id=c.merchant_id
+                           AND sr.aftersale_case_id=c.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0)
+             AND NOT EXISTS (SELECT 1 FROM share_payment_refund sr WHERE sr.merchant_id=c.merchant_id
+                           AND sr.aftersale_case_id=c.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0
+                           AND sr.status<>'SUCCESS')))
+        """;
     public Page list(long m,String status,int page,int size){
         if(page<1||page>100000||size<1||size>100)bad("RESTOCK_PAGE","分页无效");
         String q=" WHERE r.merchant_id=?";List<Object>a=new ArrayList<>();a.add(m);
@@ -99,16 +111,12 @@ public class AdminRefundRestockService {
         boolean partialRestock=partial||(shipped&&multi
             &&jdbc.query("""
                 SELECT c.id FROM aftersale_case c
-                JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
                 WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='PARTIAL_REFUND'
-                    AND c.status='APPROVED' AND r.status='SUCCESS'
-                """,r->r.next()?r.getLong(1):null,m,o.id())!=null
+                    AND c.status='APPROVED' AND """+CASE_REFUND_SUCCESS,r->r.next()?r.getLong(1):null,m,o.id())!=null
             &&jdbc.query("""
                 SELECT c.id FROM aftersale_case c
-                JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
                 WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND'
-                    AND c.status='APPROVED' AND c.disposition='SELLABLE' AND r.status='SUCCESS'
-                """,r->r.next()?r.getLong(1):null,m,o.id())==null);
+                    AND c.status='APPROVED' AND c.disposition='SELLABLE' AND """+CASE_REFUND_SUCCESS,r->r.next()?r.getLong(1):null,m,o.id())==null);
         if(multi&&!shipped&&!partial){
             List<MultiTask> fulfillmentTasks=jdbc.query("""
                 SELECT id,warehouse_id,status FROM order_fulfillment
@@ -166,16 +174,14 @@ public class AdminRefundRestockService {
         }
         BigDecimal expectedRefund=o.payable();long partialCaseId=0;
         if(shipped&&!partialRestock&&jdbc.query("""
-            SELECT c.id FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
+            SELECT c.id FROM aftersale_case c
             WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='RETURN_REFUND' AND c.status='APPROVED'
-                AND c.disposition='SELLABLE' AND r.status='SUCCESS' FOR UPDATE
-            """,r->r.next()?r.getLong(1):null,m,o.id())==null)bad("RESTOCK_RETURN","已发货订单须完成整单可售退货验收及全额退款");
+                AND c.disposition='SELLABLE' AND """+CASE_REFUND_SUCCESS+" FOR UPDATE OF c",r->r.next()?r.getLong(1):null,m,o.id())==null)bad("RESTOCK_RETURN","已发货订单须完成整单可售退货验收及全额退款");
         if(partialRestock){
             var partialCase=jdbc.query("""
-                SELECT c.id,c.amount FROM aftersale_case c JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
+                SELECT c.id,c.amount FROM aftersale_case c
                 WHERE c.merchant_id=? AND c.order_id=? AND c.case_type='PARTIAL_REFUND' AND c.status='APPROVED'
-                    AND r.status='SUCCESS' FOR UPDATE
-                """,r->r.next()?new Object[]{r.getLong(1),r.getBigDecimal(2)}:null,m,o.id());
+                    AND """+CASE_REFUND_SUCCESS+" FOR UPDATE OF c",r->r.next()?new Object[]{r.getLong(1),r.getBigDecimal(2)}:null,m,o.id());
             if(partialCase==null)bad("RESTOCK_RETURN","部分发货订单须完成未发部分退款审批及退款成功");
             partialCaseId=(Long)partialCase[0];expectedRefund=(BigDecimal)partialCase[1];
             // Unshipped packages must already be cancelled by finance
@@ -189,13 +195,45 @@ public class AdminRefundRestockService {
         }
         var payments=jdbc.query("SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",(r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3)),m,o.id());
         var success=payments.stream().filter(p->"SUCCESS".equals(p.status())).toList();
-        if(success.size()!=1||success.get(0).amount().compareTo(o.payable())!=0||payments.stream().anyMatch(p->!Set.of("SUCCESS","CLOSED","FAILED").contains(p.status())))bad("RESTOCK_PAYMENT","支付存在异常或未知结果");
+        // V55 funding channel, mirroring AdminAftersaleService.validatePayment:
+        // exactly one side may hold SUCCESS money.
+        var shareLegs=jdbc.query("""
+            SELECT p.id,p.status,p.amount FROM share_payment_transaction p
+            JOIN share_order so ON so.merchant_id=p.merchant_id AND so.id=p.share_order_id
+            WHERE p.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
+            ORDER BY p.id FOR UPDATE OF p
+            """,(r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3)),m,o.id());
+        var shareSuccess=shareLegs.stream().filter(p->"SUCCESS".equals(p.status())).toList();
+        if(!success.isEmpty()&&!shareSuccess.isEmpty()){
+            log.error("[{}] restock blocked: both normal and share SUCCESS funding",o.orderNo());
+            bad("RESTOCK_PAYMENT","订单同时存在普通支付与分享预付成功记录，资金来源冲突，须人工核实");
+        }
         BigDecimal refunded=BigDecimal.ZERO;
-        for(Payment p:payments){
-            // Superseded rows are replaced refund attempts kept for audit;
-            // only the live (superseded=0) refund counts toward restock.
-            var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? AND superseded=0 FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
-            for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
+        if(!shareSuccess.isEmpty()){
+            if(shareLegs.stream().anyMatch(p->Set.of("CREATING","PREPAY","UNKNOWN").contains(p.status())))
+                bad("RESTOCK_PAYMENT","分享预付存在未终结支付尝试，须人工核实");
+            BigDecimal gross=shareSuccess.stream().map(Payment::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
+            BigDecimal nonAftersale=BigDecimal.ZERO;
+            for(Payment p:shareLegs){
+                var refunds=jdbc.query("SELECT status,amount,refund_type FROM share_payment_refund WHERE merchant_id=? AND share_payment_id=? AND superseded=0 FOR UPDATE",(r,n)->new Object[]{r.getString(1),r.getBigDecimal(2),r.getString(3)},m,p.id());
+                for(Object[] refund:refunds){
+                    if(!"SUCCESS".equals(refund[0]))bad("RESTOCK_REFUND","存在未经确认退款");
+                    if("AFTERSALE".equals(refund[2]))refunded=refunded.add((BigDecimal)refund[1]);
+                    else nonAftersale=nonAftersale.add((BigDecimal)refund[1]);
+                }
+            }
+            // Gross minus price-difference/reject/duplicate refunds is the
+            // payable the aftersale refund is measured against.
+            if(gross.subtract(nonAftersale).compareTo(o.payable())!=0)
+                bad("RESTOCK_PAYMENT","分享预付净额与订单应付不一致，须人工核实");
+        }else{
+            if(success.size()!=1||success.get(0).amount().compareTo(o.payable())!=0||payments.stream().anyMatch(p->!Set.of("SUCCESS","CLOSED","FAILED").contains(p.status())))bad("RESTOCK_PAYMENT","支付存在异常或未知结果");
+            for(Payment p:payments){
+                // Superseded rows are replaced refund attempts kept for audit;
+                // only the live (superseded=0) refund counts toward restock.
+                var refunds=jdbc.query("SELECT status,amount FROM payment_refund WHERE merchant_id=? AND payment_id=? AND superseded=0 FOR UPDATE",(r,n)->new Refund(r.getString(1),r.getBigDecimal(2)),m,p.id());
+                for(Refund refund:refunds){if(p.id()!=success.get(0).id()||!"SUCCESS".equals(refund.status()))bad("RESTOCK_REFUND","存在未经确认退款");refunded=refunded.add(refund.amount());}
+            }
         }
         if(refunded.compareTo(expectedRefund)!=0)bad("RESTOCK_REFUND",partialRestock?"须已核实未发部分退款成功":"须已核实全额退款成功");
         // A provider order may already exist remotely while its response is still

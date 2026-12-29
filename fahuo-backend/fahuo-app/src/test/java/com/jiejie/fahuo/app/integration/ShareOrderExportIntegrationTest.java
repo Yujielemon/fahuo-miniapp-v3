@@ -183,7 +183,7 @@ class ShareOrderExportIntegrationTest {
     @Test
     void migrationSeedsPermissionsAndTables() {
         Fixture f = fixture();
-        assertEquals(53, f.jdbc().queryForObject(
+        assertEquals(55, f.jdbc().queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(3, f.jdbc().queryForObject("""
                 SELECT COUNT(*) FROM sys_permission
@@ -264,6 +264,107 @@ class ShareOrderExportIntegrationTest {
     }
 
     @Test
+    void consumerDetailFindsOrderBeyondMineLimitAndHidesOthers() {
+        Fixture f = fixture();
+        long linkId = f.jdbc().queryForObject(
+                "SELECT id FROM share_link WHERE share_code=?", Long.class, f.shareCode());
+        // 51 historical orders: mine() (latest 50) no longer contains the
+        // first one, but detail by id must still find it (P2-3).
+        long firstId = -1;
+        for (int i = 1; i <= 51; i++) {
+            f.jdbc().update("""
+                    INSERT INTO share_order
+                        (merchant_id, share_link_id, customer_id, product_id, sku_id,
+                         quantity, requested_color, requested_size, amount_input,
+                         address_source, address_snapshot, status, idempotency_key)
+                    VALUES (?,?,?,?,?,1,'黑色','M',10.00,'MANUAL',
+                            CAST('{"recipientName":"张三"}' AS JSON),'CANCELLED',?)
+                    """, f.merchantId(), linkId, f.principal().customerId(),
+                    f.productId(), f.skuId(), "detail-history-" + i);
+            if (i == 1) firstId = f.jdbc().queryForObject(
+                    "SELECT id FROM share_order WHERE idempotency_key='detail-history-1'",
+                    Long.class);
+        }
+        var mine = f.share().mine(f.principal());
+        assertEquals(50, mine.size());
+        long first = firstId;
+        assertTrue(mine.stream().noneMatch(o -> o.id() == first));
+        assertEquals(first, f.share().detailForConsumer(f.principal(), first).id());
+
+        // Someone else's order and a missing id are the same 404.
+        f.jdbc().update("""
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KH900003', 'detail-other-openid', '第三位客户', 1)
+                """, f.merchantId());
+        long otherId = f.jdbc().queryForObject(
+                "SELECT id FROM customer WHERE wx_openid='detail-other-openid'", Long.class);
+        var other = new ConsumerPrincipal(otherId, f.merchantId(), "第三位客户");
+        var notMine = assertThrows(BusinessException.class,
+                () -> f.share().detailForConsumer(other, first));
+        assertEquals("SHARE_ORDER_NOT_FOUND", notMine.getCode());
+        assertEquals(404, notMine.getHttpStatus());
+        var missing = assertThrows(BusinessException.class,
+                () -> f.share().detailForConsumer(f.principal(), first + 100000));
+        assertEquals("SHARE_ORDER_NOT_FOUND", missing.getCode());
+        assertEquals(404, missing.getHttpStatus());
+    }
+
+    @Test
+    void idempotencyKeyReuseWithDifferentRequestConflicts() {
+        Fixture f = fixture();
+        var first = submit(f, "88.50", "replay-conflict-key");
+        assertFalse(first.duplicate());
+        // Exact replay still returns the original.
+        var replay = submit(f, "88.50", "replay-conflict-key");
+        assertTrue(replay.duplicate());
+        assertEquals(first.order().id(), replay.order().id());
+
+        // Same key against another link (P2-5: the key is not scoped by
+        // share_code, so this must conflict, not create a second order).
+        var otherLink = f.share().createLink(f.merchantId(), f.actorId(),
+                new ShareOrderService.LinkCommand(f.productId(), null, null, null, null, false));
+        var crossLink = assertThrows(BusinessException.class, () -> f.share().submit(
+                f.principal(), new ShareOrderService.SubmitCommand(
+                        otherLink.shareCode(), new BigDecimal("88.50"), f.skuId(), "请尽快发货",
+                        "replay-conflict-key", null, "MANUAL",
+                        "张三", "13800138000", "浙江省", "杭州市", "西湖区", "测试路1号", null)));
+        assertEquals("SHARE_ORDER_REQUEST_CONFLICT", crossLink.getCode());
+        assertEquals(409, crossLink.getHttpStatus());
+
+        // Same key, same link, different amount / remark / address / SKU.
+        var diffAmount = assertThrows(BusinessException.class,
+                () -> submit(f, "99.00", "replay-conflict-key"));
+        assertEquals("SHARE_ORDER_REQUEST_CONFLICT", diffAmount.getCode());
+        assertEquals(409, diffAmount.getHttpStatus());
+        assertEquals("SHARE_ORDER_REQUEST_CONFLICT", assertThrows(BusinessException.class,
+                () -> f.share().submit(f.principal(), new ShareOrderService.SubmitCommand(
+                        f.shareCode(), new BigDecimal("88.50"), f.skuId(), "换个备注",
+                        "replay-conflict-key", null, "MANUAL",
+                        "张三", "13800138000", "浙江省", "杭州市", "西湖区", "测试路1号", null)))
+                .getCode());
+        assertEquals("SHARE_ORDER_REQUEST_CONFLICT", assertThrows(BusinessException.class,
+                () -> f.share().submit(f.principal(), new ShareOrderService.SubmitCommand(
+                        f.shareCode(), new BigDecimal("88.50"), f.skuId(), "请尽快发货",
+                        "replay-conflict-key", null, "MANUAL",
+                        "张三", "13800138000", "浙江省", "杭州市", "西湖区", "测试路2号", null)))
+                .getCode());
+        f.jdbc().update("""
+                INSERT INTO product_sku(merchant_id,product_id,sku_code,color_name,size_name,status)
+                VALUES(?, ?, 'SHARE-SKU-2', '白色', 'L', 1)
+                """, f.merchantId(), f.productId());
+        long sku2 = f.jdbc().queryForObject(
+                "SELECT id FROM product_sku WHERE sku_code='SHARE-SKU-2'", Long.class);
+        assertEquals("SHARE_ORDER_REQUEST_CONFLICT", assertThrows(BusinessException.class,
+                () -> f.share().submit(f.principal(), new ShareOrderService.SubmitCommand(
+                        f.shareCode(), new BigDecimal("88.50"), sku2, "请尽快发货",
+                        "replay-conflict-key", null, "MANUAL",
+                        "张三", "13800138000", "浙江省", "杭州市", "西湖区", "测试路1号", null)))
+                .getCode());
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_order", Integer.class));
+    }
+
+    @Test
     void checksSelectedStockAtSubmissionAndPayment() {
         Fixture f = fixture();
         f.jdbc().update("UPDATE inventory SET on_hand_qty=0 WHERE sku_id=?", f.skuId());
@@ -271,9 +372,13 @@ class ShareOrderExportIntegrationTest {
         assertThrows(BusinessException.class, () -> submit(f, "12.00", "no-stock-1"));
         f.jdbc().update("UPDATE inventory SET on_hand_qty=1 WHERE sku_id=?", f.skuId());
         long id = submit(f, "12.00", "has-stock-1").order().id();
-        f.jdbc().update("UPDATE inventory SET on_hand_qty=0 WHERE sku_id=?", f.skuId());
-        assertThrows(BusinessException.class, () -> f.sharePayments().mockPaySuccess(f.principal(), id));
-        assertEquals("PENDING_PAYMENT", shareStatus(f, id));
+        // V54: submission reserved the only unit, so sellable quantity is
+        // now zero for everyone else but payment for this order proceeds.
+        assertEquals(1L, f.jdbc().queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE sku_id=?", Long.class, f.skuId()));
+        assertFalse(f.share().landing(f.principal(), f.shareCode()).variants().getFirst().available());
+        payShare(f, id);
+        assertEquals("PENDING_REVIEW", shareStatus(f, id));
     }
 
     @Test
@@ -430,7 +535,10 @@ class ShareOrderExportIntegrationTest {
                 f.merchantId(), f.actorId(), id,
                 new ShareOrderService.ReviewCommand("APPROVE", null,
                         new BigDecimal("100.00"), BigDecimal.ZERO, null)));
-        f.jdbc().update("UPDATE inventory SET on_hand_qty=0 WHERE merchant_id=? AND sku_id=?",
+        // Simulate a historical order with no reservation and no stock:
+        // review must still roll back to PENDING_REVIEW with a todo.
+        f.jdbc().update("DELETE FROM share_order_reservation WHERE share_order_id=?", id);
+        f.jdbc().update("UPDATE inventory SET on_hand_qty=0, reserved_qty=0 WHERE merchant_id=? AND sku_id=?",
                 f.merchantId(), f.skuId());
         BusinessException e = assertThrows(BusinessException.class, () -> f.share().review(
                 f.merchantId(), f.actorId(), id,

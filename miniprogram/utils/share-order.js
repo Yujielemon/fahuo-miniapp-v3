@@ -46,7 +46,12 @@ function shareOrderView(raw) {
     requestedSize: raw.requestedSize || '',
     refundAmountText: raw.refundAmount != null && Number(raw.refundAmount) > 0 ? moneyText(raw.refundAmount) : '',
     refundStatus: raw.refundStatus || '',
-    refundStatusLabel: raw.refundStatus === 'SUCCESS' ? '已退回' : raw.refundStatus === 'ABNORMAL' ? '退款异常，商家处理中' : raw.refundStatus ? '退款处理中' : '',
+    refundStatusLabel: raw.refundStatus === 'SUCCESS' ? '已退回'
+      : raw.refundStatus === 'PENDING' ? '退款待执行'
+      : raw.refundStatus === 'PROCESSING' ? '退款处理中'
+      : raw.refundStatus === 'CLOSED' ? '退款关闭，商家处理中'
+      : raw.refundStatus === 'ABNORMAL' ? '退款异常，商家处理中'
+      : raw.refundStatus ? '退款处理中' : '',
     remark: raw.remark || '',
     reviewRemark: raw.reviewRemark || raw.rejectReason || '',
     salesOrderNo: raw.salesOrderNo || raw.formalOrderNo || '',

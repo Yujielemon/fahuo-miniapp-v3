@@ -19,16 +19,25 @@ public class AdminAnalyticsService {
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.tx.setReadOnly(true);this.logs=logs;
     }
     // Only normal, singly settled orders, including subsequent refunds. Do not attribute abnormal receipts to merchandise.
+    // Share-converted orders settle through share_payment_transaction instead:
+    // the approved total (amount+freight) is the sales order payable, the
+    // consumer prepaid at least that (any excess came back as a price-diff
+    // refund, a shortfall was topped up), and no normal payment exists.
     private static final String NORMAL="""
         o.payment_status='PAID' AND o.order_status IN ('PAID','SHIPPED','REFUNDED','COMPLETED')
         AND o.payment_review_reason IS NULL AND o.paid_amount=o.payable_amount AND o.payable_amount>0
-        AND (SELECT COUNT(*) FROM payment_transaction p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='SUCCESS')=1
-        AND EXISTS(SELECT 1 FROM payment_transaction p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='SUCCESS' AND p.amount=o.payable_amount AND p.currency='CNY')
+        AND ((SELECT COUNT(*) FROM payment_transaction p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='SUCCESS')=1
+            AND EXISTS(SELECT 1 FROM payment_transaction p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='SUCCESS' AND p.amount=o.payable_amount AND p.currency='CNY')
+          OR EXISTS(SELECT 1 FROM share_order so WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id AND so.status='PAID'
+            AND so.amount_approved+so.freight=o.payable_amount AND so.paid_amount>=o.payable_amount
+            AND NOT EXISTS(SELECT 1 FROM payment_transaction p WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND p.status='SUCCESS')))
         """;
     private static final String WINDOW=" o.merchant_id=? AND o.paid_at>=? AND o.paid_at<? AND "+NORMAL;
     private static final String REFUND="""
         COALESCE((SELECT SUM(r.amount) FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
             WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND r.status='SUCCESS'),0)
+        +COALESCE((SELECT SUM(sr.amount) FROM share_payment_refund sr JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id
+            WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id AND sr.status='SUCCESS' AND sr.refund_type='AFTERSALE'),0)
         """;
     private LocalDateTime now(){return LocalDateTime.now(ZoneId.of("Asia/Shanghai"));}
     private void dates(LocalDate from,LocalDate to){
@@ -52,7 +61,7 @@ public class AdminAnalyticsService {
                 WHERE t.merchant_id=? AND t.shipped_at>=? AND t.shipped_at<? AND t.status='SHIPPED' AND o.paid_at IS NOT NULL AND t.shipped_at>=o.paid_at
                 """,r->{r.next();return new ShippingStats(r.getLong(1),r.getBigDecimal(2));},a);
             long waiting=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.payment_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED')",m);
-            long blocked=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') AND (EXISTS(SELECT 1 FROM aftersale_case c WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id AND c.active_order_id IS NOT NULL) OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id))",m);
+            long blocked=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') AND (EXISTS(SELECT 1 FROM aftersale_case c WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id AND c.active_order_id IS NOT NULL) OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) OR EXISTS(SELECT 1 FROM share_payment_refund sr JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id AND sr.refund_type='AFTERSALE' AND sr.status<>'CLOSED'))",m);
             InventoryStats stock=jdbc.query("""
                 SELECT COUNT(*),COALESCE(SUM(i.on_hand_qty),0),COALESCE(SUM(i.reserved_qty),0),
                 COALESCE(SUM(CASE WHEN i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty THEN 1 ELSE 0 END),0),
@@ -65,7 +74,8 @@ public class AdminAnalyticsService {
                     SELECT 1 FROM sales_order_item si JOIN sales_order o ON o.merchant_id=si.merchant_id AND o.id=si.order_id
                     WHERE si.merchant_id=i.merchant_id AND si.sku_id=i.sku_id AND o.warehouse_id=i.warehouse_id AND o.paid_at>=? AND o.paid_at<? AND
                 """+NORMAL+")",a);
-            long pendingRefunds=count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL')",m);
+            long pendingRefunds=count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL') AND superseded=0",m)
+                +count("SELECT COUNT(*) FROM share_payment_refund WHERE merchant_id=? AND status IN ('PENDING','PROCESSING','ABNORMAL') AND superseded=0",m);
             long paymentReview=count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW'",m);
             return new Dashboard(from,to,now(),daily,created,paidCreated,normalPaid,transactions,receipts,orderPaid,refunds,refundedOrders,shipped,shipping,customers,stock,inactiveStock,waiting,blocked,pendingRefunds,paymentReview,received,returned);
         });
@@ -80,8 +90,18 @@ public class AdminAnalyticsService {
             """,(org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.created=r.getLong(2);d.paidCreated=r.getLong(3);},a);
         jdbc.query("SELECT DATE(o.paid_at),COUNT(*),SUM(o.paid_amount),SUM("+REFUND+"),SUM(CASE WHEN "+REFUND+">0 THEN 1 ELSE 0 END) FROM sales_order o WHERE "+WINDOW+" GROUP BY DATE(o.paid_at)",
             (org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.normalPaid=r.getLong(2);d.orderPaid=r.getBigDecimal(3);d.refunds=r.getBigDecimal(4);d.refundedOrders=r.getLong(5);},a);
-        jdbc.query("SELECT DATE(success_time),COUNT(*),SUM(amount) FROM payment_transaction WHERE merchant_id=? AND status='SUCCESS' AND success_time>=? AND success_time<? GROUP BY DATE(success_time)",
-            (org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.transactions=r.getLong(2);d.receipts=r.getBigDecimal(3);},a);
+        // Cash receipts span both payment tables; mock share payments are not cash.
+        jdbc.query("""
+            SELECT day,COUNT(*),SUM(amount) FROM (
+                SELECT DATE(success_time) AS day,amount FROM payment_transaction
+                WHERE merchant_id=? AND status='SUCCESS' AND success_time>=? AND success_time<?
+                UNION ALL
+                SELECT DATE(success_time),amount FROM share_payment_transaction
+                WHERE merchant_id=? AND status='SUCCESS' AND payment_channel='WECHAT' AND success_time>=? AND success_time<?
+            ) cash GROUP BY day
+            """,
+            (org.springframework.jdbc.core.RowCallbackHandler)r->{var d=rows.get(r.getObject(1,LocalDate.class));d.transactions=r.getLong(2);d.receipts=r.getBigDecimal(3);},
+            m,from.atStartOfDay(),to.plusDays(1).atStartOfDay(),m,from.atStartOfDay(),to.plusDays(1).atStartOfDay());
         jdbc.query("SELECT DATE(shipped_at),COUNT(*) FROM shipping_task WHERE merchant_id=? AND status='SHIPPED' AND shipped_at>=? AND shipped_at<? GROUP BY DATE(shipped_at)",
             (org.springframework.jdbc.core.RowCallbackHandler)r->rows.get(r.getObject(1,LocalDate.class)).shipped=r.getLong(2),a);
         jdbc.query("""

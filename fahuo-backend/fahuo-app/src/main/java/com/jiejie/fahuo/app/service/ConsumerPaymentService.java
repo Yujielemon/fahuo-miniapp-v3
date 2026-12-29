@@ -924,7 +924,8 @@ public class ConsumerPaymentService {
      * allocation that can be deducted, otherwise a short failure reason and
      * the stale reservations are left untouched. Before any write it also
      * verifies the stock ledger: for every warehouse/SKU touched,
-     * reserved_qty must equal the sum of all RESERVED rows, so a gap caused
+     * reserved_qty must equal the sum of all RESERVED rows (sales and
+     * share orders, V54), so a gap caused
      * by a manual edit or another order fails to manual handling instead of
      * being guessed. Throws (rolling the whole settlement back) only when a
      * write that already passed planning fails, e.g. a concurrent stock change. Lock order follows the existing
@@ -1019,7 +1020,8 @@ public class ConsumerPaymentService {
         if ("SINGLE".equals(scope.mode()) && !plan.singleWarehouse()) return "单仓订单需整单同一仓库满足，当前须跨仓";
 
         // Ledger soundness: for every warehouse/SKU the repair will touch,
-        // reserved_qty must equal the sum of all RESERVED rows. A gap means
+        // reserved_qty must equal the sum of all RESERVED rows (sales +
+        // share, V54). A gap means
         // stock was moved by hand or another order's ledger is broken; the
         // gap cannot be attributed to this order, so guessing could corrupt
         // other orders and the repair must fail to manual handling.
@@ -1028,10 +1030,17 @@ public class ConsumerPaymentService {
         for (WarehouseAllocationPlanner.Allocation allocation : plan.allocations())
             touched.add(new WarehouseStockLocks.StockKey(allocation.warehouseId(), allocation.skuId()));
         for (WarehouseStockLocks.StockKey key : touched) {
+            // V54: share orders hold stock in the same reserved_qty pool,
+            // so the ledger sum covers both detail tables.
             Long rowSum = jdbc.queryForObject("""
-                    SELECT COALESCE(SUM(quantity),0) FROM sales_order_item_reservation
-                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=? AND status='RESERVED'
-                    """, Long.class, merchantId, key.warehouse(), key.sku());
+                    SELECT COALESCE((SELECT SUM(quantity) FROM sales_order_item_reservation
+                                     WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                                       AND status='RESERVED'),0)
+                         + COALESCE((SELECT SUM(quantity) FROM share_order_reservation
+                                     WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                                       AND status='RESERVED'),0)
+                    """, Long.class, merchantId, key.warehouse(), key.sku(),
+                    merchantId, key.warehouse(), key.sku());
             Long reservedQty = WarehouseStockLocks.stock(jdbc, merchantId, key.warehouse(), key.sku(),
                     "reserved_qty", r -> r.next() ? r.getLong(1) : null);
             if (reservedQty == null || rowSum == null || reservedQty.longValue() != rowSum.longValue())

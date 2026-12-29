@@ -173,18 +173,39 @@ final class ShareOrderHooks {
         return true;
     }
 
-    static void enqueuePaymentRefund(JdbcTemplate jdbc, long merchantId, long shareOrderId,
-                                     Long customerId, long paymentId, BigDecimal part, String reason) {
+    static String enqueuePaymentRefund(JdbcTemplate jdbc, long merchantId, long shareOrderId,
+                                     Long customerId, long paymentId, BigDecimal part, String reason,
+                                     String refundType) {
+        return enqueueRefundRow(jdbc, merchantId, shareOrderId, customerId, paymentId, part,
+                reason, refundType, null, null, null);
+    }
+
+    /** Aftersale refund leg against one original share payment (V55). */
+    static String enqueueAftersaleRefund(JdbcTemplate jdbc, long merchantId, long shareOrderId,
+                                         Long customerId, long paymentId, BigDecimal part,
+                                         String reason, long aftersaleCaseId, long operatorId,
+                                         String idempotencyKey) {
+        return enqueueRefundRow(jdbc, merchantId, shareOrderId, customerId, paymentId, part,
+                reason, "AFTERSALE", aftersaleCaseId, operatorId, idempotencyKey);
+    }
+
+    private static String enqueueRefundRow(JdbcTemplate jdbc, long merchantId, long shareOrderId,
+                                           Long customerId, long paymentId, BigDecimal part,
+                                           String reason, String refundType, Long aftersaleCaseId,
+                                           Long operatorId, String idempotencyKey) {
         String outRefundNo = "SHR" + shareOrderId + "-"
                 + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
         jdbc.update("""
                 INSERT INTO share_payment_refund
                     (merchant_id, share_order_id, share_payment_id, out_refund_no,
-                     amount, reason, status)
-                VALUES (?,?,?,?,?,?,'PENDING')
-                """, merchantId, shareOrderId, paymentId, outRefundNo, part, reason);
+                     amount, reason, refund_type, aftersale_case_id, operator_id,
+                     idempotency_key, status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING')
+                """, merchantId, shareOrderId, paymentId, outRefundNo, part, reason,
+                refundType, aftersaleCaseId, operatorId, idempotencyKey);
         log(jdbc, merchantId, shareOrderId, null, customerId, "SYSTEM", null,
                 "REFUND_QUEUED", reason + " 退款" + part + " 退款单号" + outRefundNo);
+        return outRefundNo;
     }
 
     static boolean hasOpenAttempt(JdbcTemplate jdbc, long merchantId, long id) {
@@ -207,19 +228,28 @@ final class ShareOrderHooks {
      * not queue a second refund for the same reason.
      */
     static void queueRefund(JdbcTemplate jdbc, long merchantId, long shareOrderId,
-                            Long customerId, BigDecimal amount, String reason) {
+                            Long customerId, BigDecimal amount, String reason, String refundType) {
         if (amount == null || amount.signum() <= 0) return;
-        Integer existing = jdbc.queryForObject("""
-                SELECT COUNT(*) FROM share_payment_refund
-                WHERE merchant_id=? AND share_order_id=? AND reason=?
-                  AND status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')
-                """, Integer.class, merchantId, shareOrderId, reason);
-        if (existing != null && existing > 0) return;
+        // reason is the refund-obligation identity (stable constant, never
+        // embed amounts/notes). Reconcile totals instead of silently
+        // returning: equal = replay, less = queue only the shortfall
+        // (e.g. part CLOSED), more = data inconsistency, fail loudly.
+        // ABNORMAL/CLOSED rows keep occupying quota until superseded by a
+        // verified rebuild, so an unverified state can never double-refund.
+        BigDecimal existing = jdbc.queryForObject("""
+                SELECT COALESCE(SUM(amount),0) FROM share_payment_refund
+                WHERE merchant_id=? AND share_order_id=? AND reason=? AND superseded=0
+                """, BigDecimal.class, merchantId, shareOrderId, reason);
+        if (existing == null) existing = BigDecimal.ZERO;
+        if (existing.compareTo(amount) == 0) return;
+        if (existing.compareTo(amount) > 0)
+            throw new IllegalStateException("分享单已排队退款超过应退金额: 已排队"
+                    + existing + " 应退" + amount + " 原因" + reason);
+        amount = amount.subtract(existing);
         List<Object[]> payments = jdbc.query("""
                 SELECT p.id, p.amount - COALESCE((
                     SELECT SUM(r.amount) FROM share_payment_refund r
-                    WHERE r.share_payment_id=p.id
-                      AND r.status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')),0)
+                    WHERE r.share_payment_id=p.id AND r.superseded=0),0)
                 FROM share_payment_transaction p
                 WHERE p.merchant_id=? AND p.share_order_id=? AND p.status='SUCCESS'
                 ORDER BY p.id DESC FOR UPDATE
@@ -231,7 +261,7 @@ final class ShareOrderHooks {
             BigDecimal refundable = (BigDecimal) payment[1];
             if (refundable.signum() <= 0) continue;
             BigDecimal part = remaining.min(refundable);
-            enqueuePaymentRefund(jdbc, merchantId, shareOrderId, customerId, (Long) payment[0], part, reason);
+            enqueuePaymentRefund(jdbc, merchantId, shareOrderId, customerId, (Long) payment[0], part, reason, refundType);
             remaining = remaining.subtract(part);
         }
         if (remaining.signum() > 0)

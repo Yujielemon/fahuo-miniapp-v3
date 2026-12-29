@@ -25,21 +25,53 @@ public class AdminRefundService {
     private final WechatRefundGateway gateway;
     private final TransactionTemplate tx;
     private final com.jiejie.fahuo.system.service.OperationLogService logs;
+    // V55: share-channel refunds execute in SharePaymentService; this service
+    // dispatches by refund number / case channel. Null only in legacy tests
+    // that construct the service manually and never touch share rows.
+    private final SharePaymentService sharePayments;
     public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager) {
-        this(jdbc,gateway,manager,null);
+        this(jdbc,gateway,manager,null,null);
+    }
+    public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager,
+            com.jiejie.fahuo.system.service.OperationLogService logs) {
+        this(jdbc,gateway,manager,logs,null);
     }
     @org.springframework.beans.factory.annotation.Autowired
     public AdminRefundService(JdbcTemplate jdbc, WechatRefundGateway gateway, PlatformTransactionManager manager,
-            com.jiejie.fahuo.system.service.OperationLogService logs) {
+            com.jiejie.fahuo.system.service.OperationLogService logs, SharePaymentService sharePayments) {
         this.jdbc = jdbc; this.gateway = gateway; this.tx = new TransactionTemplate(manager);
         this.tx.setIsolationLevel(org.springframework.transaction.TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.logs = logs;
+        this.sharePayments = sharePayments;
+    }
+    private SharePaymentService shareEngine(){
+        if(sharePayments==null)throw BusinessException.conflict("REFUND_SHARE_ENGINE_UNAVAILABLE","分享退款引擎未装配");
+        return sharePayments;
+    }
+    private boolean isShareRefund(long merchantId,String no){
+        if(no==null)return false;
+        Integer count=jdbc.queryForObject("SELECT COUNT(*) FROM share_payment_refund WHERE merchant_id=? AND out_refund_no=?",Integer.class,merchantId,no);
+        return count!=null&&count>0;
     }
     private void opLog(long m,long actor,String action,String desc){
         if(logs!=null&&actor>0)logs.record(m,actor,"REFUND",action,"PAYMENT_REFUND",null,desc,null,null);
     }
 
     public RefundView create(long merchantId, long operatorId, String tradeNo, BigDecimal amount, String reason, String key) {
+        // V55: a share prepayment can never be refunded by direct creation;
+        // it goes through aftersale approval (or the share review flow).
+        // Checked before format/enabled gates: share out_trade_no values do
+        // not match the normal 32-char shape.
+        if (tradeNo != null && tradeNo.length() <= 32) {
+            Integer shareTrade = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM share_payment_transaction WHERE merchant_id=? AND out_trade_no=?",
+                    Integer.class, merchantId, tradeNo);
+            if (shareTrade != null && shareTrade > 0) {
+                log.warn("refund create blocked: share payment {} must go through aftersale approval", tradeNo);
+                throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED",
+                        "分享预付订单退款须走售后审批，不能直接创建退款");
+            }
+        }
         if (!gateway.refundCreationEnabled()) throw BusinessException.conflict("REFUND_DISABLED","微信退款尚未启用");
         if (tradeNo == null || !tradeNo.matches("[A-Za-z0-9]{32}") || amount == null || amount.signum() <= 0
                 || amount.scale() > 2 || amount.compareTo(new BigDecimal("9999999999.99")) > 0
@@ -185,6 +217,32 @@ public class AdminRefundService {
         });
         return execute(row);
     }
+    /** Aggregate leg status: ABNORMAL > CLOSED > PROCESSING/PENDING > SUCCESS. */
+    private RefundView aggregateView(List<RefundView> legs){
+        if(legs.isEmpty())throw BusinessException.conflict("REFUND_NOT_FOUND","退款记录缺失");
+        String status;
+        if(legs.stream().anyMatch(v->"ABNORMAL".equals(v.status())))status="ABNORMAL";
+        else if(legs.stream().anyMatch(v->"CLOSED".equals(v.status())))status="CLOSED";
+        else if(legs.stream().anyMatch(v->Set.of("PENDING","PROCESSING").contains(v.status())))status="PROCESSING";
+        else if(legs.stream().allMatch(v->"SUCCESS".equals(v.status())))status="SUCCESS";
+        else status=legs.get(0).status();
+        RefundView first=legs.get(0);
+        BigDecimal total=legs.stream().map(RefundView::amount).reduce(BigDecimal.ZERO,BigDecimal::add);
+        return new RefundView(first.outRefundNo(),first.outTradeNo(),first.refundId(),total,first.reason(),status);
+    }
+    /** Syncs every live leg of an approved case (either channel). */
+    public RefundView syncApproved(long m,long caseId){
+        String[] approved=jdbc.query("SELECT refund_no,refund_channel,status FROM aftersale_case WHERE merchant_id=? AND id=?",r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3)}:null,m,caseId);
+        if(approved==null)throw BusinessException.notFound("AFTERSALE_NOT_FOUND","售后单不存在");
+        if(!"APPROVED".equals(approved[2]))throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+        if("SHARE".equals(approved[1])){
+            List<String> legs=jdbc.query("SELECT out_refund_no FROM share_payment_refund WHERE merchant_id=? AND aftersale_case_id=? AND refund_type='AFTERSALE' AND superseded=0 ORDER BY id",(r,n)->r.getString(1),m,caseId);
+            if(legs.isEmpty())throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+            return aggregateView(legs.stream().map(no->shareEngine().syncShareRefund(m,no)).toList());
+        }
+        if(approved[0]==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+        return sync(m,approved[0]);
+    }
     public RefundView executeApproved(long m,long caseId){
         RefundRow row=tx.execute(s->{
             Long oid=jdbc.query("SELECT order_id FROM aftersale_case WHERE merchant_id=? AND id=?",r->r.next()?r.getLong(1):null,m,caseId);
@@ -192,7 +250,20 @@ public class AdminRefundService {
             String[] orderState=SalesOrderLock.byId(jdbc,m,oid,"order_status,fulfillment_status,fulfillment_mode,order_no",
                 r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3),r.getString(4)}:null);
             String state=orderState==null?null:orderState[0];
-            String no=jdbc.query("SELECT refund_no FROM aftersale_case WHERE merchant_id=? AND id=? AND order_id=? AND status='APPROVED' FOR UPDATE",r->r.next()?r.getString(1):null,m,caseId,oid);
+            String[] approved=jdbc.query("SELECT refund_no,refund_channel FROM aftersale_case WHERE merchant_id=? AND id=? AND order_id=? AND status='APPROVED' FOR UPDATE",r->r.next()?new String[]{r.getString(1),r.getString(2)}:null,m,caseId,oid);
+            if(approved==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+            if("SHARE".equals(approved[1])){
+                String shareCaseType=jdbc.query("SELECT case_type FROM aftersale_case WHERE merchant_id=? AND id=?",
+                    x->x.next()?x.getString(1):null,m,caseId);
+                if("REFUND_ONLY".equals(shareCaseType)&&orderState!=null&&"MULTI".equals(orderState[2])
+                        &&Set.of("PARTIALLY_SHIPPED","SHIPPED","SIGNED").contains(orderState[1])) {
+                    log.error("[{}] approved SHARE REFUND_ONLY execution blocked: MULTI order fulfillment={}",
+                            orderState[3],orderState[1]);
+                    throw BusinessException.conflict("REFUND_PARTIAL_SHIPMENT","多仓订单已有包裹发货，不能执行未发货整单退款；请走退货退款审批");
+                }
+                return null; // dispatched below, outside this tx
+            }
+            String no=approved[0];
             if(no==null)throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED","尚未批准退款");
             Long paymentId=jdbc.query("SELECT payment_id FROM payment_refund WHERE merchant_id=? AND out_refund_no=?",
                     r->r.next()?r.getLong(1):null,m,no);
@@ -215,6 +286,12 @@ public class AdminRefundService {
             }
             return r;
         });
+        if(row==null){
+            // V55 SHARE channel: execute every live leg; report the aggregate
+            // status on the first leg so single-view callers stay truthful.
+            List<RefundView> legs=shareEngine().executeApprovedShareRefunds(m,caseId);
+            return aggregateView(legs);
+        }
         return execute(row);
     }
     private RefundView execute(RefundRow row){
@@ -235,15 +312,26 @@ public class AdminRefundService {
         return get(row.merchantId(),row.no());
     }
 
-    public RefundView get(long merchantId,String no) { return view(require(merchantId,no)); }
+    public RefundView get(long merchantId,String no) {
+        if(isShareRefund(merchantId,no))return shareEngine().shareRefundView(merchantId,no);
+        return view(require(merchantId,no));
+    }
     public List<RefundView> list(long merchantId, String tradeNo, int limit) {
         if (limit<1 || limit>200 || (tradeNo!=null && tradeNo.length()>32))
             throw BusinessException.badRequest("REFUND_QUERY_INVALID","退款查询参数无效");
         String sql=SELECT+" WHERE r.merchant_id=?"+(tradeNo==null||tradeNo.isBlank()?"":" AND p.out_trade_no=?")+" ORDER BY r.id DESC LIMIT ?";
-        return (tradeNo==null||tradeNo.isBlank()?jdbc.query(sql,(rs,n)->map(rs),merchantId,limit):
-                jdbc.query(sql,(rs,n)->map(rs),merchantId,tradeNo,limit)).stream().map(this::view).toList();
+        List<RefundView> out=new java.util.ArrayList<>((tradeNo==null||tradeNo.isBlank()?jdbc.query(sql,(rs,n)->map(rs),merchantId,limit):
+                jdbc.query(sql,(rs,n)->map(rs),merchantId,tradeNo,limit)).stream().map(this::view).toList());
+        // V55: merge share-channel refunds (same view shape). A share trade
+        // number matches only share rows and vice versa.
+        if(sharePayments!=null){
+            out.addAll(sharePayments.listShareRefunds(merchantId,tradeNo,limit));
+            if(out.size()>limit)out=new java.util.ArrayList<>(out.subList(0,limit));
+        }
+        return out;
     }
     public RefundView sync(long merchantId,String no) {
+        if(isShareRefund(merchantId,no))return shareEngine().syncShareRefund(merchantId,no);
         require(merchantId,no);
         try {
             apply(merchantId,no,gateway.queryRefund(no));
@@ -261,7 +349,13 @@ public class AdminRefundService {
     public void verifiedNotification(String no) {
         Long merchantId=jdbc.query("SELECT merchant_id FROM payment_refund WHERE out_refund_no=?",
                 rs->rs.next()?rs.getLong(1):null,no);
-        if (merchantId==null) throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
+        if (merchantId==null) {
+            // V55: share-channel refund notifications route to the share engine.
+            Long shareMerchant=sharePayments==null?null:sharePayments.shareRefundMerchantId(no);
+            if (shareMerchant==null) throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
+            shareEngine().syncShareRefund(shareMerchant,no);
+            return;
+        }
         // Re-query through the signed SDK, rather than trusting callback fields as settlement data.
         sync(merchantId,no);
     }
@@ -389,6 +483,11 @@ public class AdminRefundService {
     }
     /** Staff-confirmed rebuild of an ABNORMAL refund flagged manual. */
     public RefundView confirmRebuild(long merchantId,long operatorId,String no) {
+        if(isShareRefund(merchantId,no)){
+            RefundView fresh=shareEngine().confirmRebuildShareRefund(merchantId,operatorId,no);
+            opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建分享ABNORMAL退款 "+no+" 新单号"+fresh.outRefundNo());
+            return fresh;
+        }
         RefundRow r=find(merchantId,no,false);
         if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
         if(!"ABNORMAL".equals(r.status())||r.superseded())

@@ -55,6 +55,14 @@ public class ConsumerShareController {
         return ApiResponse.success(share.mine(principal));
     }
 
+    /** Own order by id; mine() only carries the latest 50 (P2-3). */
+    @GetMapping("/share-orders/{id}")
+    public ApiResponse<ShareOrderService.ConsumerShareOrderView> detail(
+            @PathVariable long id,
+            @AuthenticationPrincipal ConsumerPrincipal principal) {
+        return ApiResponse.success(share.detailForConsumer(principal, id));
+    }
+
     @PostMapping("/share-orders/{id}/confirm-price")
     public ApiResponse<ShareOrderService.ConsumerShareOrderView> confirmPrice(
             @PathVariable long id,

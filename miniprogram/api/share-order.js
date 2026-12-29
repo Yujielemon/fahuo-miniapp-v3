@@ -10,6 +10,10 @@ function createShareOrder(data) {
 function listMyShareOrders() {
   return request({ url: '/consumer/share-orders/mine', method: 'GET' })
 }
+// 按 id 查自己的一单（mine 只回最近 50 单，详情页不能在列表里找）
+function getShareOrder(id) {
+  return request({ url: '/consumer/share-orders/' + encodeURIComponent(id), method: 'GET' })
+}
 // 后端 confirm-price 无请求体（确认改价）；拒绝改价走 cancel
 function confirmSharePrice(id) {
   return request({ url: '/consumer/share-orders/' + encodeURIComponent(id) + '/confirm-price', method: 'POST', skipAuthRefresh: true, data: {} })
@@ -28,4 +32,4 @@ function getSharePaymentStatus(id) {
 function mockSharePaySuccess(id) {
   return request({ url: '/consumer/share-orders/' + encodeURIComponent(id) + '/payments/mock-success', method: 'POST', skipAuthRefresh: true, data: {} })
 }
-module.exports = { getShareLink, createShareOrder, listMyShareOrders, confirmSharePrice, cancelShareOrder, startSharePayment, getSharePaymentStatus, mockSharePaySuccess }
+module.exports = { getShareLink, createShareOrder, listMyShareOrders, getShareOrder, confirmSharePrice, cancelShareOrder, startSharePayment, getSharePaymentStatus, mockSharePaySuccess }
