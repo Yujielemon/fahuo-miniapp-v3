@@ -20,15 +20,19 @@ public class AdminShippingService {
     private final AdminOrderService orders;
     private final Kuaidi100LogisticsGateway kuaidi100;
     private final Kuaidi100SmsService smsService;
+    private final WechatSubscribeMessageService subscribeNotify;
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders){
         this(jdbc,manager,orders,null);
     }
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100){
         this(jdbc,manager,orders,kuaidi100,null);
     }
-    @Autowired
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100,Kuaidi100SmsService smsService){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;this.smsService=smsService;
+        this(jdbc,manager,orders,kuaidi100,smsService,null);
+    }
+    @Autowired
+    public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100,Kuaidi100SmsService smsService,WechatSubscribeMessageService subscribeNotify){
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;this.smsService=smsService;this.subscribeNotify=subscribeNotify;
     }
     public Map<String,String> carriers(){
         return jdbc.query("""
@@ -269,6 +273,8 @@ public class AdminShippingService {
                 return new ShipOutcome(row(m,no),true);
             });
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
+        if(outcome.newlyShipped()&&subscribeNotify!=null)
+            subscribeNotify.notifyShipped(m,no,carrierCode,tracking);
         return outcome.row();
     }
     /**

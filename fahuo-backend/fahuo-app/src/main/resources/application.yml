@@ -74,7 +74,12 @@ fahuo:
     # WeChat Pay is not integrated. Must stay false in production.
     mock-payment-enabled: ${FAHUO_SHARE_MOCK_PAYMENT_ENABLED:false}
   subscribe:
-    # Share-order reject subscribe message; empty = log only, no push.
+    # Share-order subscribe messages, one push per event; empty = log only, no push.
+    paid-template-id: ${WECHAT_SUBSCRIBE_PAID_TEMPLATE_ID:}
+    approved-template-id: ${WECHAT_SUBSCRIBE_APPROVED_TEMPLATE_ID:}
+    price-diff-template-id: ${WECHAT_SUBSCRIBE_PRICE_DIFF_TEMPLATE_ID:}
+    refund-template-id: ${WECHAT_SUBSCRIBE_REFUND_TEMPLATE_ID:}
+    shipped-template-id: ${WECHAT_SUBSCRIBE_SHIPPED_TEMPLATE_ID:}
     reject-template-id: ${WECHAT_SUBSCRIBE_REJECT_TEMPLATE_ID:}
   aftersale:
     # V51 return P0 defaults, pending user confirmation.
