@@ -20,6 +20,9 @@ public class AdminCustomerService {
     public AdminCustomerService(JdbcTemplate jdbc,PlatformTransactionManager manager,OperationLogService logs){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;
     }
+    // gross_paid/refunded span both payment tables in full (share prepay,
+    // top-up and price-diff/reject/aftersale refunds included); mock share
+    // payments are not real money and stay out, matching the finance center.
     private static final String SELECT="""
         SELECT c.id,c.customer_no,c.code_status,c.display_name,c.merchant_alias,c.customer_level,c.merchant_remark,CAST(c.tags AS CHAR) AS tags,c.status,
         c.wx_openid IS NOT NULL AND c.wx_openid<>'' AS wechat_bound,
@@ -27,9 +30,15 @@ public class AdminCustomerService {
         c.created_at,c.last_login_at,
         (SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=c.merchant_id AND o.customer_id=c.id) AS order_count,
         (SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=c.merchant_id AND o.customer_id=c.id AND o.payment_status='PAID') AS paid_order_count,
-        (SELECT COALESCE(SUM(p.amount),0) FROM payment_transaction p WHERE p.merchant_id=c.merchant_id AND p.customer_id=c.id AND p.status='SUCCESS') AS gross_paid,
+        (SELECT COALESCE(SUM(p.amount),0) FROM payment_transaction p WHERE p.merchant_id=c.merchant_id AND p.customer_id=c.id AND p.status='SUCCESS')
+        +(SELECT COALESCE(SUM(sp.amount),0) FROM share_payment_transaction sp WHERE sp.merchant_id=c.merchant_id AND sp.customer_id=c.id
+          AND sp.status='SUCCESS' AND sp.payment_channel='WECHAT') AS gross_paid,
         (SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
-          WHERE p.merchant_id=c.merchant_id AND p.customer_id=c.id AND r.status='SUCCESS') AS refunded,
+          WHERE p.merchant_id=c.merchant_id AND p.customer_id=c.id AND r.status='SUCCESS')
+        +(SELECT COALESCE(SUM(sr.amount),0) FROM share_payment_refund sr
+          JOIN share_payment_transaction sp ON sp.id=sr.share_payment_id AND sp.merchant_id=sr.merchant_id
+          WHERE sp.merchant_id=c.merchant_id AND sp.customer_id=c.id AND sr.status='SUCCESS'
+          AND sp.payment_channel<>'MOCK') AS refunded,
         (SELECT COUNT(*) FROM customer_product_price cp WHERE cp.merchant_id=c.merchant_id AND cp.customer_id=c.id AND cp.status=1
           AND (cp.effective_from IS NULL OR cp.effective_from<=NOW(3)) AND (cp.effective_to IS NULL OR cp.effective_to>NOW(3))) AS active_price_count
         FROM customer c

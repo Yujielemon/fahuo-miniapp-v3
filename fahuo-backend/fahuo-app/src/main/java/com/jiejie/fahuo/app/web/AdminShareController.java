@@ -102,8 +102,9 @@ public class AdminShareController {
                 new ShareOrderService.ReviewCommand(body.action(), body.skuId(),
                         body.amountApproved(), body.freight(), body.reviewRemark()));
         // Reject / lowered total queued a refund inside the review
-        // transaction; execute it now (scheduled sweep retries).
-        sharePayments.executePendingRefunds();
+        // transaction; execute just this order's refunds off-thread
+        // (the scheduled sweep retries anything dropped).
+        sharePayments.triggerPendingRefunds(p.merchantId(), id);
         return ApiResponse.success(result);
     }
 

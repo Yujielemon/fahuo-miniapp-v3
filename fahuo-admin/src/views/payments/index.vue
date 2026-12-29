@@ -21,6 +21,8 @@ interface PaymentRow {
   failureCode: string | null
   createdAt: string
   successTime: string | null
+  source: string
+  paymentChannel: string
 }
 interface PaymentPage { items: PaymentRow[]; total: number; page: number; pageSize: number }
 const rows = ref<PaymentRow[]>([])
@@ -70,6 +72,8 @@ onMounted(load)
     </el-form>
     <el-table v-loading="loading" :data="rows" row-key="outTradeNo" stripe>
       <el-table-column prop="orderNo" label="订单号" min-width="190" />
+      <el-table-column label="来源" width="100"><template #default="{ row }">{{ row.source === 'SHARE' ? '分享单' : '普通订单' }}</template></el-table-column>
+      <el-table-column label="渠道" width="110"><template #default="{ row }">{{ row.paymentChannel === 'MOCK' ? '模拟支付' : '微信支付' }}</template></el-table-column>
       <el-table-column prop="attemptNo" label="尝试序号" width="90" />
       <el-table-column prop="status" label="支付尝试状态" width="140" />
       <el-table-column prop="orderStatus" label="订单状态" width="170" />

@@ -457,6 +457,48 @@ public class SharePaymentService {
         return done;
     }
 
+    // Review/cancel only queue refunds; executing them must not ride the
+    // HTTP thread nor sweep other merchants' refunds. A small bounded pool
+    // runs just this share order's pending rows right away, and anything it
+    // drops (queue full, process restart) is picked up by the scheduled
+    // executePendingRefunds sweep within two minutes.
+    private static final java.util.concurrent.ExecutorService REFUND_TRIGGER_POOL =
+            new java.util.concurrent.ThreadPoolExecutor(1, 2, 60, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(200),
+                    runnable -> {
+                        Thread thread = new Thread(runnable, "share-refund-trigger");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
+    /** Fire-and-forget execution of one share order's queued refunds. */
+    public void triggerPendingRefunds(long merchantId, long shareOrderId) {
+        REFUND_TRIGGER_POOL.execute(() -> {
+            List<String> pending;
+            try {
+                pending = jdbc.query("""
+                        SELECT out_refund_no FROM share_payment_refund
+                        WHERE merchant_id=? AND share_order_id=? AND status='PENDING'
+                          AND superseded=0 AND manual_required=0
+                        ORDER BY id LIMIT 10
+                        """, (r, n) -> r.getString(1), merchantId, shareOrderId);
+            } catch (RuntimeException e) {
+                log.warn("share refund trigger lookup deferred merchant={} shareOrder={}: {}",
+                        merchantId, shareOrderId, e.getMessage());
+                return;
+            }
+            for (String no : pending) {
+                try {
+                    processShareRefund(merchantId, no, false);
+                } catch (RuntimeException e) {
+                    // The scheduled sweep retries with backoff.
+                    log.warn("share refund {} trigger deferred: {}", no, e.getMessage());
+                }
+            }
+        });
+    }
+
     /** Staff sync (查单) for one share refund; dispatches from AdminRefundService. */
     public AdminRefundService.RefundView syncShareRefund(long merchantId, String no) {
         ShareRefundRow row = requireShareRefund(merchantId, no);

@@ -164,7 +164,8 @@ Page({
     } finally {
       try {
         const rows = payload(await listMyShareOrders())
-        const latest = rows.find(row => String(row.id) === String(order.id))
+        const latest = Array.isArray(rows)
+          ? rows.find(row => row && String(row.id) === String(order.id)) : null
         if (latest) this.setData({ displayOrder: shareOrderView(latest) })
         else await this.load()
       } catch (_) {

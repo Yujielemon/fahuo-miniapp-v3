@@ -77,7 +77,9 @@ public class ConsumerShareController {
         // A paid attempt settles instead of being cancelled underneath.
         sharePayments.verifyBeforeCancel(principal, id);
         var result = share.cancel(principal, id);
-        sharePayments.executePendingRefunds();
+        // Refund of any paid amount was queued by cancel; run just this
+        // order's refunds off-thread instead of sweeping every merchant.
+        sharePayments.triggerPendingRefunds(principal.merchantId(), id);
         return ApiResponse.success(result);
     }
 

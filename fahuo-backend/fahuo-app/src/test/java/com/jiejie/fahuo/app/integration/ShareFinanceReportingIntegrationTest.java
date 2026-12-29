@@ -2,6 +2,8 @@ package com.jiejie.fahuo.app.integration;
 
 import com.jiejie.fahuo.app.service.AdminAnalyticsService;
 import com.jiejie.fahuo.app.service.AdminCostService;
+import com.jiejie.fahuo.app.service.AdminCustomerService;
+import com.jiejie.fahuo.app.service.AdminPaymentQueryService;
 import com.jiejie.fahuo.app.service.AdminFinanceCenterService;
 import com.jiejie.fahuo.app.service.PaymentReconciliationService;
 import com.jiejie.fahuo.app.service.TradeBillFixtures;
@@ -118,6 +120,31 @@ class ShareFinanceReportingIntegrationTest {
                 .findFirst().orElseThrow().refunded());
         assertMoney("0.00", orders.stream().filter(o -> o.orderNo().equals("SF-ORDER-B"))
                 .findFirst().orElseThrow().refunded());
+
+        // --- Customer totals span both payment tables, mock excluded. ---
+        var customer = new AdminCustomerService(jdbc, manager, logs).get(merchantId, customerId);
+        assertMoney("310.00", customer.grossPaid()); // 260 share WECHAT + 50 normal; mock 70 out
+        assertMoney("100.00", customer.refunded()); // 10+30+60 share; mock reject 70 out
+        assertMoney("210.00", customer.netPaid());
+
+        // --- Payment query lists share attempts alongside normal ones. ---
+        var payments = new AdminPaymentQueryService(jdbc);
+        var all = payments.list(merchantId, null, null, false, 1, 20);
+        assertEquals(6, all.total()); // 1 normal + 5 share (incl. mock, flagged)
+        assertEquals(5, all.items().stream().filter(i -> i.source().equals("SHARE")).count());
+        assertEquals(1, all.items().stream().filter(i -> i.source().equals("NORMAL")).count());
+        var mockRow = all.items().stream().filter(i -> i.outTradeNo().equals("SF-M-PAY"))
+                .findFirst().orElseThrow();
+        assertEquals("MOCK", mockRow.paymentChannel());
+        assertTrue(mockRow.orderNo().startsWith("SHARE-"), mockRow::orderNo); // never converted
+        // Converted share orders are findable by their sales order number.
+        var byOrder = payments.list(merchantId, "SF-ORDER-A", null, false, 1, 20);
+        assertEquals(1, byOrder.total());
+        assertEquals("SHARE", byOrder.items().get(0).source());
+        assertMoney("100.00", byOrder.items().get(0).amount());
+        // reviewOnly keeps meaning PAYMENT_REVIEW sales orders only.
+        assertEquals(0, payments.list(merchantId, null, null, true, 1, 20).total());
+        assertEquals(6, payments.list(merchantId, null, "SUCCESS", false, 1, 20).total());
 
         // --- Reconciliation against yesterday's synthetic WeChat bill. ---
         var bill = new AtomicReference<>(TradeBillFixtures.verified(billText(true)));
