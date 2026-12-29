@@ -54,7 +54,7 @@ interface TodoCard {
 const cardDefs: TodoCard[] = [
   { key: 'waitingShipment', label: '待发货订单', hint: '已付款未发货（含已打包）', path: '/shipping', permission: 'SHIPPING_READ', tone: 'info' },
   { key: 'aftersalePending', label: '待审核售后', hint: '消费者已申请、待商家审核', path: '/aftersale-cases', permission: 'AFTERSALE_CASE_READ', tone: 'info' },
-  { key: 'refundManual', label: '退款异常 / 转人工', hint: '退款异常或重试耗尽需人工处理', path: '/aftersale-cases', permission: 'AFTERSALE_CASE_READ', tone: 'danger' },
+  { key: 'refundManual', label: '退款异常 / 转人工', hint: '退款异常或重试耗尽需人工处理', path: '/refund-exceptions', permission: 'REFUND_READ', tone: 'danger' },
   { key: 'paymentReview', label: '付款异常订单', hint: 'PAYMENT_REVIEW 待核实处理', path: '/payment-exceptions', permission: 'PAYMENT_EXCEPTION_READ', tone: 'danger' },
   { key: 'lowStock', label: '库存预警', hint: '可用库存低于预警值的仓库 SKU', path: '/warehouse', permission: 'WAREHOUSE_READ', tone: 'warning' },
   { key: 'labelUnknown', label: '面单结果未知', hint: '电子面单申请结果 UNKNOWN 待核对', path: '/logistics', permission: 'LOGISTICS_READ', tone: 'warning' },

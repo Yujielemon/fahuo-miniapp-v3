@@ -261,14 +261,34 @@ public class AdminRefundRestockService {
         for(Item i:items)byId.put(i.id(),i);
         for(Reservation r:reservations){Item i=byId.get(r.itemId());if(i==null||i.sku()!=r.sku()||(!multi&&r.warehouse()!=o.warehouseId())||!"DEDUCTED".equals(r.status()))bad("RESTOCK_ITEMS","库存扣减记录异常");counts.merge(r.itemId(),r.qty(),Math::addExact);quantities.merge(new StockKey(r.warehouse(),r.sku()),r.qty(),Math::addExact);}
         for(Item i:items){if(counts.getOrDefault(i.id(),0L)!=i.qty())bad("RESTOCK_ITEMS","库存扣减数量不匹配");}
+        // Legacy prepaid share conversion (pre-reservation) deducted on-hand
+        // only: DEDUCT on_hand=-q, reserved=0, remark below. Accept that shape
+        // ONLY with full share provenance (converted PAID share order, SUCCESS
+        // share payment, SHARE_ORDER_REVIEW items) — normal orders keep the
+        // strict on_hand==reserved rule. Sellable acceptance and successful
+        // refund are already enforced above (physicalChecked + refunded sum).
+        boolean legacyShareDeduction=jdbc.query("""
+            SELECT so.id FROM share_order so
+            JOIN share_payment_transaction sp ON sp.merchant_id=so.merchant_id
+              AND sp.share_order_id=so.id AND sp.status='SUCCESS'
+            WHERE so.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
+              AND NOT EXISTS (SELECT 1 FROM sales_order_item i
+                              WHERE i.merchant_id=so.merchant_id AND i.order_id=so.sales_order_id
+                                AND i.price_source_snapshot<>'SHARE_ORDER_REVIEW')
+            LIMIT 1
+            """,r->r.next()?r.getLong(1):null,m,o.id())!=null;
         var deductions=jdbc.query("""
-            SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta FROM inventory_txn
+            SELECT warehouse_id,sku_id,on_hand_delta,reserved_delta,remark FROM inventory_txn
             WHERE merchant_id=? AND reference_type='SALES_ORDER' AND reference_id=? AND txn_type='DEDUCT'
             ORDER BY warehouse_id,sku_id
-            """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4)),m,o.id());
+            """,(r,n)->new Deduction(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),r.getString(5)),m,o.id());
         Map<StockKey,Long> deducted=new HashMap<>();
         for(Deduction d:deductions){
-            if((!multi&&d.warehouse()!=o.warehouseId())||d.onHand()>=0||d.onHand()!=d.reserved()||deducted.putIfAbsent(new StockKey(d.warehouse(),d.sku()),-d.onHand())!=null)bad("RESTOCK_DEDUCTION","原库存扣减流水异常");
+            boolean legacyShape=legacyShareDeduction&&d.reserved()==0
+                &&"分享单已预付，审核转单库存实物扣减".equals(d.remark());
+            if((!multi&&d.warehouse()!=o.warehouseId())||d.onHand()>=0
+                    ||(d.onHand()!=d.reserved()&&!legacyShape)
+                    ||deducted.putIfAbsent(new StockKey(d.warehouse(),d.sku()),-d.onHand())!=null)bad("RESTOCK_DEDUCTION","原库存扣减流水异常");
         }
         if(partialRestock){
             // B batch #2: only the packages structurally linked to this
@@ -408,7 +428,7 @@ public class AdminRefundRestockService {
     private record StockKey(long warehouseId,long skuId){}
     private record Payment(long id,String status,BigDecimal amount){}
     private record Refund(String status,BigDecimal amount){}
-    private record Deduction(long warehouse,long sku,long onHand,long reserved){}
+    private record Deduction(long warehouse,long sku,long onHand,long reserved,String remark){}
     private record Task(long id,String status){}
     private record MultiTask(long id,long warehouseId,String status){}
     private record PackageState(long id,String status){}

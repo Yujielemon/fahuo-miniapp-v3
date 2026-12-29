@@ -37,6 +37,13 @@ public class AdminRefundController {
             @RequestParam(required=false) String outTradeNo,@RequestParam(defaultValue="50") int limit){
         return ApiResponse.success(refunds.list(staff.merchantId(),outTradeNo,limit));
     }
+    @GetMapping("/exceptions")
+    @PreAuthorize("hasAuthority('REFUND_READ')")
+    public ApiResponse<AdminRefundService.ExceptionPage> exceptions(@AuthenticationPrincipal StaffPrincipal staff,
+            @RequestParam(required=false) String keyword,@RequestParam(required=false) String status,
+            @RequestParam(defaultValue="1") int page,@RequestParam(defaultValue="20") int size){
+        return ApiResponse.success(refunds.exceptions(staff.merchantId(),keyword,status,page,size));
+    }
     @GetMapping("/{no}")
     @PreAuthorize("hasAuthority('REFUND_READ')")
     public ApiResponse<AdminRefundService.RefundView> get(@AuthenticationPrincipal StaffPrincipal staff,@PathVariable String no){
