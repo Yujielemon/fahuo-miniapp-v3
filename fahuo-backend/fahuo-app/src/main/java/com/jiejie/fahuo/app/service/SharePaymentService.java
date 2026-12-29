@@ -431,7 +431,7 @@ public class SharePaymentService {
         // left to staff; superseded rows only move via sync/notification.
         List<Object[]> pending = jdbc.query("""
                 SELECT merchant_id, out_refund_no FROM share_payment_refund
-                WHERE superseded=0 AND manual_required=0 AND (
+                WHERE superseded=0 AND (manual_required=0 OR status='ABNORMAL') AND (
                     status='PENDING'
                     OR (status IN ('PROCESSING','ABNORMAL','CLOSED')
                         AND updated_at < DATE_SUB(NOW(3),
@@ -513,9 +513,17 @@ public class SharePaymentService {
                                                                    long operatorId,
                                                                    String no) {
         ShareRefundRow row = requireShareRefund(merchantId, no);
-        if (!"ABNORMAL".equals(row.status()) || row.superseded())
+        if (row.superseded() || !List.of("ABNORMAL","CLOSED").contains(row.status()))
             throw BusinessException.conflict("REFUND_NOT_ABNORMAL",
-                    "仅ABNORMAL退款可人工确认重建");
+                    "仅ABNORMAL/CLOSED退款可人工确认重建");
+        // Verify original first; sync of CLOSED may itself rebuild once
+        // WeChat confirms CLOSED, in which case return that fresh row.
+        AdminRefundService.RefundView verified = syncShareRefund(merchantId, no);
+        if (!no.equals(verified.outRefundNo())) return verified;
+        if (!List.of("ABNORMAL","CLOSED").contains(verified.status()))
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED",
+                    "原退款微信状态为" + verified.status() + "，禁止重建防重复退款");
+        row = requireShareRefund(merchantId, no);
         log.info("share refund {} ABNORMAL rebuild confirmed by operator={} amount={}",
                 no, operatorId, row.amount());
         String fresh = rebuildShareRefund(merchantId, no, true);

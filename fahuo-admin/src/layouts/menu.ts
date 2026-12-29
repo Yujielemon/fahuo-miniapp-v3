@@ -115,6 +115,7 @@ export const menuGroups: MenuGroupConfig[] = [
     icon: RefreshLeft,
     items: [
       { path: '/aftersale-cases', icon: Stamp, badge: 'pendingRefunds' },
+      { path: '/refund-exceptions', icon: Warning },
       { path: '/aftersale', icon: Refresh },
     ],
   },

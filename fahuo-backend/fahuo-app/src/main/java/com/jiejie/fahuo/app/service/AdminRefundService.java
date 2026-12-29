@@ -330,6 +330,61 @@ public class AdminRefundService {
         }
         return out;
     }
+    /** Unified abnormal-refund inbox: normal + share, with or without an
+     * aftersale case. Includes superseded rows flagged manual (possible
+     * double refund) which the old todo count hid. */
+    public ExceptionPage exceptions(long merchantId,String keyword,String status,int page,int size){
+        if(page<1||page>100000||size<1||size>100)throw BusinessException.badRequest("REFUND_PAGE","分页无效");
+        String kw=keyword==null?"":keyword.trim();
+        if(kw.length()>64)throw BusinessException.badRequest("REFUND_KEYWORD","关键字过长");
+        String st=status==null?"":status.trim().toUpperCase();
+        if(!st.isEmpty()&&!Set.of("ABNORMAL","CLOSED","PROCESSING","SUCCESS","PENDING","CREATING","UNKNOWN").contains(st))
+            throw BusinessException.badRequest("REFUND_STATUS","退款状态无效");
+        String like="%"+kw+"%";
+        String union="""
+            SELECT 'PAYMENT' source,r.out_refund_no,r.refund_id,p.out_trade_no,p.transaction_id,
+              r.amount,r.reason,NULL refund_type,r.status,r.manual_required,r.superseded,r.retry_count,
+              NULL failure_message,p.customer_id,c.customer_no,c.display_name customer_name,
+              p.order_id,o.order_no,NULL share_order_id,
+              (SELECT ac.id FROM aftersale_case ac WHERE ac.merchant_id=r.merchant_id AND ac.refund_no=r.out_refund_no LIMIT 1) aftersale_case_id,
+              r.created_at,r.updated_at
+            FROM payment_refund r
+            JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+            JOIN sales_order o ON o.id=p.order_id AND o.merchant_id=r.merchant_id
+            LEFT JOIN customer c ON c.id=p.customer_id AND c.merchant_id=r.merchant_id
+            WHERE r.merchant_id=? AND (r.manual_required=1 OR r.status IN ('ABNORMAL','CLOSED'))
+            UNION ALL
+            SELECT 'SHARE',r.out_refund_no,r.refund_id,p.out_trade_no,p.transaction_id,
+              r.amount,r.reason,r.refund_type,r.status,r.manual_required,r.superseded,r.retry_count,
+              r.failure_message,p.customer_id,c.customer_no,c.display_name,
+              so.sales_order_id,so.sales_order_no,r.share_order_id,r.aftersale_case_id,
+              r.created_at,r.updated_at
+            FROM share_payment_refund r
+            JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id
+            JOIN share_order so ON so.id=r.share_order_id AND so.merchant_id=r.merchant_id
+            LEFT JOIN customer c ON c.id=p.customer_id AND c.merchant_id=r.merchant_id
+            WHERE r.merchant_id=? AND (r.manual_required=1 OR r.status IN ('ABNORMAL','CLOSED'))
+            """;
+        String where=" WHERE (?='' OR status=?) AND (?='' OR out_refund_no LIKE ? OR out_trade_no LIKE ? OR order_no LIKE ? OR customer_no LIKE ?)";
+        Object[] args={merchantId,merchantId,st,st,kw,like,like,like,like};
+        Long total=jdbc.queryForObject("SELECT COUNT(*) FROM ("+union+") x"+where,Long.class,args);
+        Object[] pageArgs=java.util.Arrays.copyOf(args,args.length+2);
+        pageArgs[args.length]=size;pageArgs[args.length+1]=(long)(page-1)*size;
+        List<ExceptionView> items=jdbc.query("SELECT * FROM ("+union+") x"+where+" ORDER BY updated_at DESC,out_refund_no DESC LIMIT ? OFFSET ?",
+          (rs,n)->new ExceptionView(rs.getString("source"),rs.getString("out_refund_no"),rs.getString("refund_id"),
+            rs.getString("out_trade_no"),rs.getString("transaction_id"),rs.getBigDecimal("amount"),rs.getString("reason"),
+            rs.getString("refund_type"),rs.getString("status"),rs.getInt("manual_required")==1,rs.getInt("superseded")==1,
+            rs.getInt("retry_count"),rs.getString("failure_message"),rs.getObject("customer_id",Long.class),
+            rs.getString("customer_no"),rs.getString("customer_name"),rs.getObject("order_id",Long.class),
+            rs.getString("order_no"),rs.getObject("share_order_id",Long.class),rs.getObject("aftersale_case_id",Long.class),
+            rs.getObject("created_at",java.time.LocalDateTime.class),rs.getObject("updated_at",java.time.LocalDateTime.class)),pageArgs);
+        return new ExceptionPage(items,total==null?0:total);
+    }
+    public record ExceptionView(String source,String outRefundNo,String refundId,String outTradeNo,String transactionId,
+        BigDecimal amount,String reason,String refundType,String status,boolean manualRequired,boolean superseded,
+        int retryCount,String failureMessage,Long customerId,String customerNo,String customerName,Long orderId,
+        String orderNo,Long shareOrderId,Long aftersaleCaseId,java.time.LocalDateTime createdAt,java.time.LocalDateTime updatedAt){}
+    public record ExceptionPage(List<ExceptionView> items,long total){}
     public RefundView sync(long merchantId,String no) {
         if(isShareRefund(merchantId,no))return shareEngine().syncShareRefund(merchantId,no);
         require(merchantId,no);
@@ -364,8 +419,9 @@ public class AdminRefundService {
         if (!gateway.isEnabled()) return;
         List<Pending> rows=jdbc.query("""
                 SELECT merchant_id,out_refund_no FROM payment_refund
-                WHERE status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL')
+                WHERE status IN ('CREATING','UNKNOWN','PROCESSING')
                   AND manual_required=0
+                   OR (status='ABNORMAL' AND superseded=0)
                   AND updated_at < DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
                 ORDER BY updated_at,id LIMIT 30
                 """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
@@ -490,8 +546,14 @@ public class AdminRefundService {
         }
         RefundRow r=find(merchantId,no,false);
         if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
-        if(!"ABNORMAL".equals(r.status())||r.superseded())
-            throw BusinessException.conflict("REFUND_NOT_ABNORMAL","仅ABNORMAL退款可人工确认重建");
+        if(r.superseded()||!Set.of("ABNORMAL","CLOSED").contains(r.status()))
+            throw BusinessException.conflict("REFUND_NOT_ABNORMAL","仅ABNORMAL/CLOSED退款可人工确认重建");
+        // Verify the original at WeChat before creating a new number:
+        // SUCCESS/PROCESSING there means rebuilding would double-refund.
+        RefundView verified=sync(merchantId,no);
+        if(!Set.of("ABNORMAL","CLOSED").contains(verified.status()))
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","原退款微信状态为"+verified.status()+"，禁止重建防重复退款");
+        r=find(merchantId,no,false);
         log.info("refund {} ABNORMAL rebuild confirmed by operator={} amount={}",no,operatorId,r.amount());
         opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建ABNORMAL退款 "+no+" 金额"+r.amount());
         String fresh=rebuildOne(merchantId,no,true);
@@ -612,8 +674,8 @@ public class AdminRefundService {
             // count, otherwise PROCESSING would reset it and the
             // 3-rebuilds-then-manual cap could never be reached.
             boolean rebuilt=r.idempotencyKey()!=null&&r.idempotencyKey().startsWith("retry-");
-            jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,retry_count=IF(? IN ('PROCESSING','SUCCESS') AND ?=0,0,retry_count),updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
-                    remote.status(),remote.refundId(),remote.status(),rebuilt?1:0,merchantId,no);
+            jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,manual_required=CASE WHEN ?='ABNORMAL' THEN 1 WHEN ?='SUCCESS' THEN 0 ELSE manual_required END,retry_count=IF(? IN ('PROCESSING','SUCCESS') AND ?=0,0,retry_count),updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                    remote.status(),remote.refundId(),remote.status(),remote.status(),remote.status(),rebuilt?1:0,merchantId,no);
             // V46: only once a PAYMENT_REVIEW refund is confirmed SUCCESS may
             // the order's still-RESERVED reservations be released. Stock is
             // never released on refund creation, PROCESSING, or failure.

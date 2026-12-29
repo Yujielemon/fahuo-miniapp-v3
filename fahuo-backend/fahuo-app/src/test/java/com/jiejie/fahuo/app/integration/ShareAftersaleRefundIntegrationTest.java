@@ -354,6 +354,9 @@ class ShareAftersaleRefundIntegrationTest {
         assertEquals(1L, todos.refundManual());
 
         f.gateway().createStatus = "SUCCESS";
+        f.gateway().queryStatus = "ABNORMAL";
+        f.gateway().queryRefundFen = 10000;
+        f.gateway().queryTotalFen = 10000;
         var fresh = f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo);
         assertNotEquals(legNo, fresh.outRefundNo());
         assertEquals("SUCCESS", fresh.status());
@@ -426,5 +429,47 @@ class ShareAftersaleRefundIntegrationTest {
                 f.aftersale().detail(f.merchantId(), approved.id()).refundStatus());
         // Sync dispatch is a no-op success afterwards.
         assertEquals("SUCCESS", f.refunds().sync(f.merchantId(), legNo).status());
+    }
+
+    @Test
+    void abnormalPriceDiffWithoutAftersaleIsFindableAndRebuildVerifiesOriginal() {
+        Fixture f = fixture();
+        convert(f, "100.00", "80.00", "10.00", "diff-abn-key-1");
+        makeWechatLeg(f, "WX-TXN-DIFF-ABN");
+        f.gateway().createStatus = "ABNORMAL";
+        f.sharePayments().executePendingRefunds();
+        String legNo = f.jdbc().queryForObject(
+                "SELECT out_refund_no FROM share_payment_refund WHERE refund_type='PRICE_DIFF'",
+                String.class);
+        assertEquals("ABNORMAL", legStatus(f, legNo));
+        assertNull(f.jdbc().queryForObject(
+                "SELECT aftersale_case_id FROM share_payment_refund WHERE out_refund_no=?",
+                Long.class, legNo));
+        // Unified inbox finds it without any aftersale case, with context.
+        var page = f.refunds().exceptions(f.merchantId(), legNo, "ABNORMAL", 1, 20);
+        assertEquals(1, page.total());
+        var row = page.items().get(0);
+        assertEquals("SHARE", row.source());
+        assertEquals("PRICE_DIFF", row.refundType());
+        assertEquals("KH900001", row.customerNo());
+        assertNotNull(row.shareOrderId());
+        assertNull(row.aftersaleCaseId());
+        assertTrue(row.manualRequired());
+        // Rebuild is blocked when WeChat says the original already succeeded.
+        f.gateway().queryStatus = "SUCCESS";
+        f.gateway().queryRefundFen = 1000;
+        f.gateway().queryTotalFen = 10000;
+        BusinessException blocked = assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo));
+        assertEquals("REFUND_REBUILD_BLOCKED", blocked.getCode());
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_payment_refund", Integer.class));
+        // Duplicate success notification is idempotent.
+        f.refunds().verifiedNotification(legNo);
+        f.refunds().verifiedNotification(legNo);
+        assertEquals("SUCCESS", legStatus(f, legNo));
+        assertEquals(0, f.jdbc().queryForObject(
+                "SELECT manual_required FROM share_payment_refund WHERE out_refund_no=?",
+                Integer.class, legNo));
     }
 }
