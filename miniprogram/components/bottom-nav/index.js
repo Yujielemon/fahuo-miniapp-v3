@@ -1,6 +1,7 @@
 const { getCart } = require('../../api/cart')
 const { getAccessToken } = require('../../utils/request')
 const { payload } = require('../../utils/catalog')
+const { currentMotionLevel, shouldAnimate } = require('../../utils/motion')
 
 Component({
   properties: {
@@ -11,6 +12,7 @@ Component({
   },
   data: {
     cartCount: 0,
+    badgeBounce: false,
     items: [
       { key: 'home', label: '首页', icon: '⌂', path: '/pages/index/index' },
       { key: 'cart', label: '购物车', icon: '▱', path: '/pages/cart/index' },
@@ -55,7 +57,10 @@ Component({
       try {
         const cart = payload(await getCart())
         if (seq === this._badgeSeq && token === getAccessToken()) {
-          this.setData({ cartCount: Number(cart.totalQuantity) || 0 })
+          const count = Number(cart.totalQuantity) || 0
+          const bounce = count > this.data.cartCount && shouldAnimate(currentMotionLevel(), 'elastic')
+          this.setData({ cartCount: count, badgeBounce: bounce })
+          if (bounce) setTimeout(() => this.setData({ badgeBounce: false }), 460)
         }
       } catch (_) {
         if (seq === this._badgeSeq) this.setData({ cartCount: 0 })

@@ -1,8 +1,9 @@
-<view class="page">
+<view class="page fx-page">
+ <view wx:if="{{refreshing}}" class="fx-refresh"><view class="fx-refresh-dot"></view><view class="fx-refresh-dot d2"></view><view class="fx-refresh-dot d3"></view><text>正在刷新购物车…</text></view>
  <view wx:if="{{loading}}" class="state-card">正在读取购物车…</view>
- <view wx:elif="{{loginRequired}}" class="state-card"><view class="state-title">登录后查看购物车</view><view class="state-desc">购物车与微信客户身份绑定</view><button class="primary-button" bindtap="goLogin">微信登录</button></view>
- <view wx:elif="{{!cart}}" class="state-card"><view class="state-title">购物车暂时无法打开</view><view class="state-desc">{{error}}</view><button class="primary-button" bindtap="loadCart">重新加载</button></view>
- <view wx:elif="{{!cart.itemCount}}" class="state-card"><view class="state-title">购物车还是空的</view><view class="state-desc">去首页挑选喜欢的商品吧</view><button class="primary-button" bindtap="goHome">继续选购</button></view>
+ <view wx:elif="{{loginRequired}}" class="state-card"><view class="state-title">登录后查看购物车</view><view class="state-desc">购物车与微信客户身份绑定</view><button class="primary-button fx-btn" hover-class="fx-ripple" bindtap="goLogin">微信登录</button></view>
+ <view wx:elif="{{!cart}}" class="state-card"><view class="state-title">购物车暂时无法打开</view><view class="state-desc">{{error}}</view><button class="primary-button fx-btn" hover-class="fx-ripple" bindtap="loadCart">重新加载</button></view>
+ <view wx:elif="{{!cart.itemCount}}" class="state-card"><view class="state-title">购物车还是空的</view><view class="state-desc">去首页挑选喜欢的商品吧</view><button class="primary-button fx-btn" hover-class="fx-ripple" bindtap="goHome">继续选购</button></view>
  <block wx:else>
   <view class="toolbar"><view class="select-all" bindtap="toggleAll"><view class="check {{allSelected?'checked':''}}">{{allSelected?'✓':''}}</view>全选（{{cart.itemCount}}种）</view><view class="tools"><button size="mini" disabled="{{mutating||!cart.selectedItemCount}}" bindtap="removeSelected">删除已选</button><button size="mini" disabled="{{mutating}}" bindtap="clear">清空</button></view></view>
   <view wx:for="{{cart.items}}" wx:key="itemId" class="cart-item">
@@ -20,19 +21,19 @@
    </view>
   </view>
   <view wx:if="{{cart.selectedItemCount&&!cart.selectedStockAvailable}}" class="inline-error">已选商品无法由同一仓库满足库存，请减少数量或分开下单。</view>
-  <view class="bottom-bar"><view class="total-area"><view class="total-label">已选 {{cart.selectedItemCount}} 种 · {{cart.selectedQuantity}} 件</view><view wx:if="{{cart.selectedPriceAvailable}}" class="total-price">合计 ¥{{cart.amountText}}</view><view wx:else class="total-unavailable">部分商品价格不可用</view><view class="total-label">不含运费</view></view><button class="checkout-button" loading="{{mutating}}" disabled="{{mutating||loading||!cart.canCheckout}}" bindtap="checkout">去结算</button></view>
+  <view class="bottom-bar fx-glass"><view class="total-area"><view class="total-label">已选 {{cart.selectedItemCount}} 种 · {{cart.selectedQuantity}} 件</view><view wx:if="{{cart.selectedPriceAvailable}}" class="total-price">合计 ¥{{displayAmount||cart.amountText}}</view><view wx:else class="total-unavailable">部分商品价格不可用</view><view class="total-label">不含运费</view></view><button class="checkout-button fx-btn" hover-class="fx-ripple" loading="{{mutating}}" disabled="{{mutating||loading||!cart.canCheckout}}" bindtap="checkout">去结算</button></view>
  </block>
  <view wx:if="{{editing}}" class="edit-mask"><view class="edit-panel"><view class="edit-header"><text>修改商品规格</text><button size="mini" disabled="{{mutating}}" bindtap="closeEdit">关闭</button></view>
   <scroll-view scroll-y="{{true}}" class="edit-scroll"><view wx:if="{{editLoading}}">正在读取规格…</view><view wx:elif="{{editError}}" class="inline-error">{{editError}}</view>
    <block wx:elif="{{editSelection}}">
     <view class="item-spec">保持原数量 {{editItem.quantity}} 件，不自动合并购物车其他记录。</view>
-    <view wx:if="{{editSelection.showColors}}" class="edit-label">颜色</view><view wx:if="{{editSelection.showColors}}" class="edit-chips"><button wx:for="{{editSelection.colorOptions}}" wx:key="value" class="chip {{editSelection.selectedColor===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{mutating}}" bindtap="editColor">{{item.label}}{{item.soldOut?' · 缺货':''}}</button></view>
-    <view wx:if="{{editSelection.showSizes}}" class="edit-label">尺码</view><view wx:if="{{editSelection.showSizes}}" class="edit-chips"><button wx:for="{{editSelection.sizeOptions}}" wx:key="value" class="chip {{editSelection.selectedSize===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{mutating}}" bindtap="editSize">{{item.label}}{{item.soldOut?' · 缺货':''}}</button></view>
-    <view class="edit-label">规格编号</view><view class="edit-chips"><button wx:for="{{editSelection.candidates}}" wx:key="id" class="chip {{editSelection.selectedSku&&editSelection.selectedSku.id===item.id?'active':''}}" data-id="{{item.id}}" disabled="{{mutating}}" bindtap="editSku">{{item.skuCode}}</button></view>
+    <view wx:if="{{editSelection.showColors}}" class="edit-label">颜色</view><view wx:if="{{editSelection.showColors}}" class="edit-chips"><button wx:for="{{editSelection.colorOptions}}" wx:key="value" class="chip fx-chip {{editSelection.selectedColor===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{mutating}}" bindtap="editColor">{{item.label}}{{item.soldOut?' · 缺货':''}}</button></view>
+    <view wx:if="{{editSelection.showSizes}}" class="edit-label">尺码</view><view wx:if="{{editSelection.showSizes}}" class="edit-chips"><button wx:for="{{editSelection.sizeOptions}}" wx:key="value" class="chip fx-chip {{editSelection.selectedSize===item.value?'active':''}}" data-value="{{item.value}}" disabled="{{mutating}}" bindtap="editSize">{{item.label}}{{item.soldOut?' · 缺货':''}}</button></view>
+    <view class="edit-label">规格编号</view><view class="edit-chips"><button wx:for="{{editSelection.candidates}}" wx:key="id" class="chip fx-chip {{editSelection.selectedSku&&editSelection.selectedSku.id===item.id?'active':''}}" data-id="{{item.id}}" disabled="{{mutating}}" bindtap="editSku">{{item.skuCode}}</button></view>
     <view wx:if="{{editSelection.selectedSku}}" class="item-spec">可售 {{editSelection.selectedSku.availableQuantity}} 件，保存后重新核价</view>
     <view wx:if="{{editItem.livestreamActivityId}}" class="spec-row"><text>取消原直播活动，按当前非活动价重新报价</text><switch checked="{{removeActivity}}" disabled="{{mutating}}" bindchange="toggleActivity" color="#2563EB"/></view>
    </block>
-  </scroll-view><button class="primary-button" disabled="{{mutating||editLoading||!editSelection||!editSelection.selectedSku||editSelection.selectedSku.availableQuantity<editItem.quantity}}" bindtap="saveEdit">确认修改</button>
+  </scroll-view><button class="primary-button fx-btn" hover-class="fx-ripple" disabled="{{mutating||editLoading||!editSelection||!editSelection.selectedSku||editSelection.selectedSku.availableQuantity<editItem.quantity}}" bindtap="saveEdit">确认修改</button>
  </view></view>
  <bottom-nav current="cart" />
 </view>

@@ -2,12 +2,13 @@ const api=require('../../api/order')
 const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {readPending,getOrCreatePending,clearPending,decorate}=require('../../utils/checkout-safety')
+const {currentMotionLevel,shouldAnimate}=require('../../utils/motion')
 const messages={CART_EMPTY:'购物车没有已选商品',SKU_UNAVAILABLE:'商品已下架或规格停用',PRICE_UNAVAILABLE:'部分商品没有有效价格',ORDER_STOCK_NOT_ENOUGH:'没有一个仓库能满足全部商品库存',ADDRESS_REQUIRED:'请选择收货地址',SHIPPING_FEE_NOT_CONFIGURED:'商家尚未配置运费'}
 Page({
- data:{loading:true,submitting:false,recovering:false,error:'',notice:'',confirmation:null,selectedAddressId:null,remark:'',blockingMessages:[],pendingKey:'',pendingUnknown:false,retryReady:false,orderNo:''},
- onLoad(o){if(o&&o.addressId)this.setData({selectedAddressId:Number(o.addressId)})},
+ data:{loading:true,submitting:false,recovering:false,error:'',notice:'',confirmation:null,selectedAddressId:null,remark:'',blockingMessages:[],pendingKey:'',pendingUnknown:false,retryReady:false,orderNo:'',showSuccess:false},
+ onLoad(o){this._motionLevel=currentMotionLevel();if(o&&o.addressId)this.setData({selectedAddressId:Number(o.addressId)})},
  onShow(){this._hidden=false;if(!this.data.submitting)this.loadConfirmation()},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;clearTimeout(this._successTimer);if(this.data.showSuccess)this.setData({showSuccess:false})},
  onUnload(){this.onHide()},
  onPullDownRefresh(){this.loadConfirmation().finally(()=>wx.stopPullDownRefresh())},
  async loadConfirmation(){
@@ -59,7 +60,11 @@ Page({
   if(!order||typeof order.orderNo!=='string'||!order.orderNo)throw Error('订单返回信息无效')
   this.setData({orderNo:order.orderNo,pendingUnknown:false,retryReady:false,error:'',notice:'已找到订单，不会再次提交'})
   this._created={owner,key,orderNo:order.orderNo}
-  this.openOrder()
+  if(shouldAnimate(this._motionLevel,'check')&&!this._hidden){
+   this.setData({showSuccess:true})
+   clearTimeout(this._successTimer)
+   this._successTimer=setTimeout(()=>{this.setData({showSuccess:false});this.openOrder()},this._motionLevel==='full'?980:650)
+  }else this.openOrder()
  },
  openOrder(){
   const created=this._created;if(!created)return
