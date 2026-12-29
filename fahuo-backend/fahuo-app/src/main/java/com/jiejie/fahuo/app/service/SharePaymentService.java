@@ -372,7 +372,6 @@ public class SharePaymentService {
             if (Boolean.TRUE.equals(done))
                 notifyRefund(merchantId, shareOrderId, amount, reason, refundRowId);
             return Boolean.TRUE.equals(done);
-            });
         }
         if (!refunds.isEnabled() || !refunds.refundCreationEnabled()) {
             log.warn("share refund {} pending: WeChat refund not enabled", outRefundNo);

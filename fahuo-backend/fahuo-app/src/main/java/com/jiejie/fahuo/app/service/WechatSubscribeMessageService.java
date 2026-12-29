@@ -76,7 +76,7 @@ public class WechatSubscribeMessageService {
                 "REJECTED", trim(rejectTemplateId)));
     }
 
-    WechatSubscribeMessageService(JdbcTemplate jdbc, String appId, String appSecret,
+    public WechatSubscribeMessageService(JdbcTemplate jdbc, String appId, String appSecret,
                                   Map<String, String> templates) {
         this.jdbc = jdbc;
         this.appId = trim(appId);

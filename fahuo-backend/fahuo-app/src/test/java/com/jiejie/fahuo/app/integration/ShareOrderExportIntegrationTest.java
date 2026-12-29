@@ -9,6 +9,7 @@ import com.jiejie.fahuo.app.service.ConsumerPaymentService;
 import com.jiejie.fahuo.app.service.OrderExportService;
 import com.jiejie.fahuo.app.service.ShareOrderService;
 import com.jiejie.fahuo.app.service.SharePaymentService;
+import com.jiejie.fahuo.app.service.WechatSubscribeMessageService;
 import com.jiejie.fahuo.app.wechat.WechatRefundGateway;
 import com.jiejie.fahuo.app.wechat.WechatPayGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
@@ -117,7 +118,7 @@ class ShareOrderExportIntegrationTest {
                 addresses, "share-test");
         OperationLogService logs = new OperationLogService(jdbc);
         ShareOrderService share = new ShareOrderService(jdbc, manager, orders, logs,
-                new WechatSubscribeMessageService(jdbc, "", "", java.util.Map.of()));
+                new WechatSubscribeMessageService(jdbc, "", "", java.util.Map.<String, String>of()));
         // V52 pay-first with mock payment (WeChat gateway disabled).
         SharePaymentService sharePayments = new SharePaymentService(jdbc,
                 new WechatPayGateway() {
@@ -144,7 +145,7 @@ class ShareOrderExportIntegrationTest {
                         throw new UnsupportedOperationException();
                     }
                 },
-                share, new WechatSubscribeMessageService(jdbc, "", "", java.util.Map.of()),
+                share, new WechatSubscribeMessageService(jdbc, "", "", java.util.Map.<String, String>of()),
                 new ObjectMapper(), manager, "share-test", true);
         AdminOrderService adminOrders = new AdminOrderService(jdbc, manager, orders, logs);
         AdminShippingService shipping = new AdminShippingService(jdbc, manager, adminOrders);
