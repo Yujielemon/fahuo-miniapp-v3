@@ -33,12 +33,14 @@ function currentMotionLevel() {
 
 // kind: 'fly' | 'price' | 'entrance' | 'skeleton' | 'elastic' | 'page' | 'ripple' | 'check' | 'refresh'
 function shouldAnimate(level, kind) {
-  if (level === 'off') return false
   if (level === 'reduced') {
     // 低端机只保留几乎零成本的短淡入/选中反馈，其余直接到位。
     return kind === 'page' || kind === 'elastic' || kind === 'check'
   }
-  return true
+  // 只有明确判定的 'full' 才开全部动画。'off' 与未知等级（页面 onLoad
+  // 尚未设置 _motionLevel，如静态测试直接调用页面方法）一律直接到位，
+  // 避免成功对勾等动画把跳转/清提交编号延迟到定时器里。
+  return level === 'full'
 }
 
 // 卡片入场判定：进入视口（intersectionRatio>0）且未入场过才触发，一次性。
