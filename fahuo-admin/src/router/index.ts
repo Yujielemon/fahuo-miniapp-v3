@@ -158,6 +158,12 @@ const router = createRouter({
           meta: { title: '售后及退款审批', permission: 'AFTERSALE_CASE_READ' },
         },
         {
+          path: 'refund-exceptions',
+          name: 'refund-exceptions',
+          component: () => import('../views/refund-exceptions/index.vue'),
+          meta: { title: '异常退款处理', permission: 'REFUND_READ' },
+        },
+        {
           path: 'aftersale',
           name: 'aftersale',
           component: () => import('../views/aftersale/index.vue'),
