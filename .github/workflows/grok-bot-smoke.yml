@@ -1,0 +1,21 @@
+name: grok-bot smoke
+on: workflow_dispatch
+jobs:
+  smoke:
+    runs-on: [self-hosted, grok-bot]
+    steps:
+      - name: Report environment
+        run: |
+          echo "runner_name=$RUNNER_NAME"
+          echo "runner_os=$RUNNER_OS"
+          echo "runner_arch=$RUNNER_ARCH"
+          echo "runner_environment=$RUNNER_ENVIRONMENT"
+          echo "hostname=$(hostname)"
+          echo "user=$(whoami)"
+          echo "pwd=$(pwd)"
+          uname -a
+          cat /etc/os-release 2>/dev/null | head -5 || true
+          command -v node >/dev/null && node --version || echo "node: not found"
+          command -v python3 >/dev/null && python3 --version || echo "python3: not found"
+          command -v git >/dev/null && git --version || echo "git: not found"
+          df -h . | tail -1
