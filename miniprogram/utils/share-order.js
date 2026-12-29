@@ -1,5 +1,5 @@
 // 分享单（先付款后审核）前端工具：状态文案、金额校验、视图模型。
-// 金额无上下限（甲方口径），仅校验 >0 且最多两位小数。
+// 支付网关以整数分传递金额。
 const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
   PENDING_REVIEW: '已付款，待审核',
@@ -15,6 +15,7 @@ function validateAmount(value) {
   if (!/^\d+(\.\d{1,2})?$/.test(text)) return { ok: false, message: '请输入金额，最多两位小数' }
   const amount = Number(text)
   if (!(amount > 0)) return { ok: false, message: '金额必须大于 0' }
+  if (amount > 21474836.47) return { ok: false, message: '金额超出支付范围' }
   return { ok: true, amount: amount.toFixed(2) }
 }
 function moneyText(value) {
@@ -27,13 +28,16 @@ function shareOrderView(raw) {
   const amountApproved = raw.amountApproved != null ? raw.amountApproved : raw.approvedAmount
   const freight = raw.freight != null ? raw.freight : 0
   const payable = raw.payableAmount != null ? Number(raw.payableAmount) : (amountApproved != null ? Number(amountApproved) + Number(freight || 0) : null)
+  const converting = status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt
+    && payable != null && raw.paidAmount != null && Number(raw.paidAmount) >= payable
   return {
+    converting,
     id: raw.id,
     shareOrderNo: raw.shareOrderNo || raw.orderNo || (raw.id != null ? String(raw.id) : ''),
     productName: raw.productName || '分享商品',
     coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
     status,
-    statusLabel: STATUS_LABELS[status] || status || '处理中',
+    statusLabel: converting ? '已付款，正在生成订单' : STATUS_LABELS[status] || status || '处理中',
     amountInputText: moneyText(raw.amountInput != null ? raw.amountInput : raw.amount),
     amountApprovedText: amountApproved != null ? moneyText(amountApproved) : '',
     freightText: moneyText(freight),
@@ -57,9 +61,9 @@ function shareOrderView(raw) {
       : (status === 'PRICE_CONFIRMING' && payable != null && raw.paidAmount != null
         ? Math.max(0, payable - Number(raw.paidAmount)).toFixed(2) : ''),
     canConfirmPrice: status === 'PRICE_CONFIRMING' && !raw.priceConfirmedAt,
-    canCancel: status === 'PENDING_PAYMENT' || status === 'PRICE_CONFIRMING',
+    canCancel: status === 'PENDING_PAYMENT' || (status === 'PRICE_CONFIRMING' && !converting),
     canPay: status === 'PENDING_PAYMENT'
-      || (status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt),
+      || (status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt && payable > Number(raw.paidAmount)),
   }
 }
 function linkView(raw) {
@@ -67,6 +71,10 @@ function linkView(raw) {
   const status = raw.status || (raw.valid === false ? 'DISABLED' : 'ENABLED')
   const valid = raw.valid != null ? !!raw.valid : status === 'ENABLED' || status === 'ACTIVE'
   return {
+    variants: (Array.isArray(raw.variants) ? raw.variants : []).map(v => ({
+      skuId: v.skuId, available: v.available === true,
+      label: [v.colorName, v.sizeName].filter(Boolean).join(' / ') || '默认规格',
+    })),
     valid,
     status,
     productName: raw.productName || raw.title || '',

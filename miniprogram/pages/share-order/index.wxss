@@ -30,3 +30,8 @@
 .ghost { flex: 1; background: #FFFFFF; color: #2563EB; border: 1rpx solid #BFDBFE; border-radius: 12rpx; font-size: 25rpx; }
 .ghost.share { width: 100%; margin-top: 16rpx; height: 80rpx; line-height: 80rpx; }
 .refresh { margin-top: 16rpx; background: #EFF6FF; color: #2563EB; border-radius: 12rpx; font-size: 25rpx; }
+
+.variants { display: flex; flex-wrap: wrap; gap: 16rpx; }
+.variants .variant { background: #f1f5f9; color: #475569; margin: 0; padding: 16rpx 24rpx; line-height: 1.5; font-size: 26rpx; border-radius: 12rpx; }
+.variants .selected { background: #2563eb; color: #FFFFFF; }
+.variants .variant[disabled] { color: #94a3b8; background: #F1F5F9; }

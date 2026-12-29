@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { shareOrderApi, shareOrderStatusLabels, type ShareOrder } from '../../api/share'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
@@ -23,6 +23,9 @@ const payable = computed(() => {
   const freight = Number(review.freight)
   return Number.isFinite(amount) && Number.isFinite(freight) ? (amount + freight).toFixed(2) : '—'
 })
+const selectedSku = computed(() => detail.value?.skus?.find(s => s.skuId === review.skuId))
+const reference = computed(() => Number(selectedSku.value?.referencePrice || 0))
+const difference = computed(() => (Number(payable.value) - Number(detail.value?.paidAmount)).toFixed(2))
 const priceChanged = computed(() => detail.value != null && Number(payable.value) > Number(detail.value.paidAmount ?? detail.value.amountInput))
 const priceLowered = computed(() => detail.value != null && Number(payable.value) < Number(detail.value.paidAmount ?? detail.value.amountInput))
 
@@ -43,14 +46,8 @@ async function openDetail(row: ShareOrder) {
   busy.value = true
   try {
     detail.value = await shareOrderApi.get(row.id)
-    const wantedColor = (detail.value.requestedColor || '').trim().toLowerCase()
-    const wantedSize = (detail.value.requestedSize || '').trim().toUpperCase()
-    const matched = (detail.value.skus || []).filter(sku =>
-      (sku.colorName || '').trim().toLowerCase() === wantedColor &&
-      (sku.sizeName || '').trim().toUpperCase() === wantedSize)
-    review.skuId = matched.length === 1 ? matched[0].skuId
-      : detail.value.skus?.length === 1 ? detail.value.skus[0].skuId : null
-    review.amountApproved = String(detail.value.amountApproved ?? detail.value.amountInput)
+    review.skuId = detail.value.skuId ?? null
+    review.amountApproved = ''
     review.freight = String(detail.value.freight ?? 0)
     review.remark = ''
     detailVisible.value = true
@@ -61,13 +58,27 @@ function validMoney(text: string, allowZero: boolean): boolean {
 }
 async function approve() {
   if (!detail.value) return
-  if (!review.skuId) { ElMessage.warning('请选择实际发货规格（SKU）'); return }
+  if (busy.value) return
+  if (!review.skuId || !selectedSku.value) { ElMessage.warning('请选择实际发货规格（SKU）'); return }
+  if (!selectedSku.value.availableQuantity || selectedSku.value.availableQuantity < 1) { ElMessage.warning('规格缺货，请补货或驳回退款'); return }
+  if (Number(payable.value) > 21474836.47) { ElMessage.warning('应付金额超出支付范围'); return }
   if (!validMoney(review.amountApproved, false)) { ElMessage.warning('审核金额须大于 0 且最多两位小数'); return }
   if (!validMoney(review.freight, true)) { ElMessage.warning('运费须不小于 0 且最多两位小数'); return }
   if (priceChanged.value && !review.remark.trim()) { ElMessage.warning('应付高于已付须填写原因，消费者确认并补差后生效'); return }
   busy.value = true
   try {
-    const result = await shareOrderApi.review(detail.value.id, {
+    const id = detail.value.id
+    if (reference.value <= 0 || Number(review.amountApproved) !== reference.value ||
+        priceChanged.value || priceLowered.value || !detail.value.skuId) {
+      const base = reference.value > 0 ? '参考价 ¥' + reference.value.toFixed(2) : '未设置参考价'
+      const message = [skuLabel(selectedSku.value), base, '已付 ¥' + detail.value.paidAmount,
+        '含运费应付 ¥' + payable.value, '差额 ¥' + difference.value].join('，')
+      const confirmed = await ElMessageBox.confirm(message, '核对发货规格与金额', {
+        type: 'warning', confirmButtonText: '确认审核', cancelButtonText: '返回检查',
+      }).then(() => true, () => false)
+      if (!confirmed || detail.value?.id !== id) return
+    }
+    const result = await shareOrderApi.review(id, {
       action: 'APPROVE', skuId: review.skuId,
       amountApproved: Number(review.amountApproved), freight: Number(review.freight),
       reviewRemark: review.remark.trim() || undefined,
@@ -136,7 +147,7 @@ onMounted(load)
           <el-descriptions-item label="地址">{{ [detail.address?.province, detail.address?.city, detail.address?.district, detail.address?.detailAddress].filter(Boolean).join('') || '—' }}（{{ detail.addressSource || '' }}）</el-descriptions-item>
           <el-descriptions-item label="自填金额">¥{{ Number(detail.amountInput).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="已付金额">{{ detail.paidAmount != null ? '¥' + Number(detail.paidAmount).toFixed(2) + (detail.paidAt ? '（' + detail.paidAt + '）' : '') : '未付款，不能审核' }}</el-descriptions-item>
-          <el-descriptions-item label="消费者填写颜色 / 尺码">{{ detail.requestedColor || '—' }} / {{ detail.requestedSize || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="消费者选择规格">{{ detail.requestedColor || '—' }} / {{ detail.requestedSize || '—' }}</el-descriptions-item>
           <el-descriptions-item label="消费者备注">{{ detail.remark || '—' }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.refundAmount" label="退款">¥{{ Number(detail.refundAmount).toFixed(2) }}（{{ ({ SUCCESS: '已退回', PROCESSING: '处理中', ABNORMAL: '异常，待处理' } as Record<string,string>)[detail.refundStatus || ''] || detail.refundStatus }}）</el-descriptions-item>
           <el-descriptions-item label="状态">{{ shareOrderStatusLabels[detail.status] || detail.status }}</el-descriptions-item>
@@ -146,14 +157,15 @@ onMounted(load)
 
         <el-form v-if="detail.status === 'PENDING_REVIEW' && auth.hasPermission('SHARE_ORDER_REVIEW')" label-width="110px" style="margin-top: 18px">
           <el-form-item label="发货规格" required>
-            <el-select v-model="review.skuId" placeholder="选择实际发货 SKU" style="width: 100%">
-              <el-option v-for="sku in detail.skus || []"  :key="sku.skuId" :value="sku.skuId" :label="skuLabel(sku)" />
+            <el-select v-model="review.skuId" :disabled="detail.skuId != null" placeholder="选择实际发货 SKU" style="width: 100%">
+              <el-option v-for="sku in detail.skus || []"  :key="sku.skuId" :value="sku.skuId" :label="skuLabel(sku)" :disabled="!sku.availableQuantity || sku.availableQuantity < 1" />
             </el-select>
             <el-alert v-if="!(detail.skus || []).length" title="该商品尚无 SKU，须先补齐规格映射后才能审核通过" type="warning" :closable="false" style="margin-top: 8px" />
           </el-form-item>
+          <el-form-item label="基础参考价">{{ reference > 0 ? '¥' + reference.toFixed(2) : '未设置，请人工核价' }}</el-form-item>
           <el-form-item label="审核金额" required><el-input v-model="review.amountApproved" placeholder="商品金额"><template #prepend>¥</template></el-input></el-form-item>
           <el-form-item label="运费" required><el-input v-model="review.freight" placeholder="0 为免运费"><template #prepend>¥</template></el-input></el-form-item>
-          <el-form-item label="应付合计"><strong>¥{{ payable }}</strong><span v-if="priceChanged" style="margin-left: 10px; color: #b45309">高于已付，须消费者确认并补差</span><span v-else-if="priceLowered" style="margin-left: 10px; color: #047857">低于已付，差额自动退回</span></el-form-item>
+          <el-form-item label="应付合计"><strong>¥{{ payable }}</strong><span v-if="review.amountApproved">（与已付差额 ¥{{ difference }}）</span><span v-if="priceChanged" style="margin-left: 10px; color: #b45309">高于已付，须消费者确认并补差</span><span v-else-if="priceLowered" style="margin-left: 10px; color: #047857">低于已付，差额自动退回</span></el-form-item>
           <el-form-item label="审核备注"><el-input v-model="review.remark" type="textarea" maxlength="500" placeholder="应付高于已付/驳回时必填原因" /></el-form-item>
           <el-form-item>
             <el-button type="primary" :loading="busy" @click="approve">审核通过</el-button>
