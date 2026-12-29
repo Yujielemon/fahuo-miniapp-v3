@@ -4,8 +4,10 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { shareOrderApi, shareOrderStatusLabels, type ShareOrder } from '../../api/share'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
+import { useRouter } from 'vue-router'
 
 const auth = useAuthStore()
+const router = useRouter()
 const rows = ref<ShareOrder[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -149,7 +151,7 @@ onMounted(load)
           <el-descriptions-item label="已付金额">{{ detail.paidAmount != null ? '¥' + Number(detail.paidAmount).toFixed(2) + (detail.paidAt ? '（' + detail.paidAt + '）' : '') : '未付款，不能审核' }}</el-descriptions-item>
           <el-descriptions-item label="消费者选择规格">{{ detail.requestedColor || '—' }} / {{ detail.requestedSize || '—' }}</el-descriptions-item>
           <el-descriptions-item label="消费者备注">{{ detail.remark || '—' }}</el-descriptions-item>
-          <el-descriptions-item v-if="detail.refundAmount" label="退款">¥{{ Number(detail.refundAmount).toFixed(2) }}（{{ ({ SUCCESS: '已退回', PENDING: '待执行', PROCESSING: '处理中', CLOSED: '关闭待处理', ABNORMAL: '异常，待人工处理' } as Record<string,string>)[detail.refundStatus || ''] || detail.refundStatus }}）</el-descriptions-item>
+          <el-descriptions-item v-if="detail.refundAmount" label="退款">¥{{ Number(detail.refundAmount).toFixed(2) }}（{{ ({ SUCCESS: '已退回', PENDING: '待执行', PROCESSING: '处理中', CLOSED: '关闭待处理', ABNORMAL: '异常，待人工处理' } as Record<string,string>)[detail.refundStatus || ''] || detail.refundStatus }}）<el-button v-if="auth.hasPermission('REFUND_READ')" link type="primary" @click="router.push({ path: '/refund-exceptions', query: { no: String(detail.id) } })">在异常退款页逐笔查单</el-button></el-descriptions-item>
           <el-descriptions-item label="状态">{{ shareOrderStatusLabels[detail.status] || detail.status }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.salesOrderNo" label="正式订单号">{{ detail.salesOrderNo }}</el-descriptions-item>
           <el-descriptions-item v-if="detail.reviewRemark" label="审核备注">{{ detail.reviewRemark }}</el-descriptions-item>

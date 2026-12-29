@@ -303,7 +303,7 @@ class V51ReturnP1IntegrationTest {
     }
 
     @Test
-    void abnormalRefundManualConfirmRebuildsThreeTimesThenManual() {
+    void closedRefundManualConfirmRebuildsThreeTimesThenManual() {
         var order = createOrder(2); // payable 110
         settle(order);
         String oldNo = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -470,7 +470,7 @@ class V51ReturnP1IntegrationTest {
         }
         @Override public RefundResult queryRefund(String outRefundNo) {
             return new RefundResult(outRefundNo, tradeNo, transactionId,
-                    "rf-" + outRefundNo, "ABNORMAL", 11000L, 11000L, "CNY");
+                    "rf-" + outRefundNo, "CLOSED", 11000L, 11000L, "CNY");
         }
         @Override public String parseRefundNotification(String serial, String nonce,
                 String signature, String timestamp, String signType, String body) {
