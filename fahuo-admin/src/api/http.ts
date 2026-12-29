@@ -7,6 +7,7 @@ import {
   clearAuthTokens,
   getAccessToken,
   getRefreshToken,
+  getSessionEpoch,
   setAccessToken,
   setRefreshToken,
 } from './auth-token'
@@ -40,15 +41,23 @@ type RetryConfig = InternalAxiosRequestConfig & {
 }
 
 let refreshPromise: Promise<string> | null = null
+let refreshPromiseEpoch = -1
+let refreshPromiseToken: string | null = null
 
 function isAuthEndpoint(url?: string): boolean {
+  // logout 绝不能走 401 自动刷新：刷新会签发后继令牌，
+  // 再拿旧请求体（旧 refreshToken）配新 accessToken 重放退出，
+  // 后继令牌会留在服务端继续有效。退出凭 refreshToken 本身注销整个会话族。
   return Boolean(
     url?.includes('/v1/auth/login') ||
-    url?.includes('/v1/auth/refresh')
+    url?.includes('/v1/auth/refresh') ||
+    url?.includes('/v1/auth/logout')
   )
 }
 
-function redirectToLogin(): void {
+function redirectToLogin(epoch?: number): void {
+  // 旧会话的刷新失败晚到时，若用户已重新登录（代际已变），不能清掉新会话
+  if (epoch !== undefined && epoch !== getSessionEpoch()) return
   clearAuthTokens()
 
   if (
@@ -101,19 +110,49 @@ http.interceptors.response.use(
       return Promise.reject(error)
     }
 
+    const epoch = getSessionEpoch()
+    const failedAuthorization = originalRequest.headers?.get?.('Authorization')
+    const failedAccessToken =
+      typeof failedAuthorization === 'string'
+        ? failedAuthorization.replace(/^Bearer\s+/i, '')
+        : undefined
+    const currentAccessToken = getAccessToken()
+
+    // 并发 401：本请求发出后已有其他请求完成刷新，直接用新令牌重发，
+    // 不再拿后继 refreshToken 做无意义的二次轮换
+    if (
+      currentAccessToken &&
+      failedAccessToken &&
+      currentAccessToken !== failedAccessToken
+    ) {
+      originalRequest._retry = true
+      originalRequest.headers.set(
+        'Authorization',
+        `Bearer ${currentAccessToken}`
+      )
+      return http(originalRequest)
+    }
+
     const oldRefreshToken = getRefreshToken()
 
     if (!oldRefreshToken) {
-      redirectToLogin()
+      redirectToLogin(epoch)
       return Promise.reject(error)
     }
 
     originalRequest._retry = true
 
     try {
-      // 多个请求同时过期时，只执行一次刷新
-      if (!refreshPromise) {
-        refreshPromise = refreshClient
+      // 多个请求同时过期时，只执行一次刷新；但退出/重新登录后
+      // 旧会话的在途刷新不能被新会话复用
+      if (
+        !refreshPromise ||
+        refreshPromiseEpoch !== epoch ||
+        refreshPromiseToken !== oldRefreshToken
+      ) {
+        refreshPromiseEpoch = epoch
+        refreshPromiseToken = oldRefreshToken
+        const promise: Promise<string> = refreshClient
           .post<ApiResponse<AuthTokenResponse>>(
             '/v1/auth/refresh',
             { refreshToken: oldRefreshToken }
@@ -129,6 +168,12 @@ http.interceptors.response.use(
 
             const result = data.data
 
+            // 刷新期间已退出登录或重新登录：丢弃晚到的刷新结果，
+            // 不把后继令牌写回本地（服务端由退出注销整个会话族兜底）
+            if (epoch !== getSessionEpoch()) {
+              throw new Error('会话已退出，丢弃晚到的刷新结果')
+            }
+
             // 后端采用 Refresh Token 轮换机制
             setAccessToken(result.accessToken)
             setRefreshToken(result.refreshToken)
@@ -142,8 +187,12 @@ http.interceptors.response.use(
             return result.accessToken
           })
           .finally(() => {
-            refreshPromise = null
+            if (refreshPromise === promise) {
+              refreshPromise = null
+              refreshPromiseToken = null
+            }
           })
+        refreshPromise = promise
       }
 
       const newToken = await refreshPromise
@@ -153,9 +202,13 @@ http.interceptors.response.use(
         `Bearer ${newToken}`
       )
 
+      if (epoch !== getSessionEpoch()) {
+        return Promise.reject(error)
+      }
+
       return http(originalRequest)
     } catch (refreshError) {
-      redirectToLogin()
+      redirectToLogin(epoch)
       return Promise.reject(refreshError)
     }
   }

@@ -132,11 +132,29 @@ function errorText(error: unknown): string {
   return getErrorMessage(error)
 }
 
+// 弹窗/抽屉异步守卫序号：打开、关闭、切换对象时递增，
+// 晚到响应（成功、错误、finally）只在序号仍匹配时写入界面
+let listSeq = 0
+let productListSeq = 0
+let productSeq = 0
+let skuDrawerSeq = 0
+let skuDialogSeq = 0
+let categorySeq = 0
+let matrixSeq = 0
+let productSavingOwner = 0
+let skuSavingOwner = 0
+let batchBusyOwner = 0
+let matrixSavingOwner = 0
+let categorySavingOwner = 0
+
 async function loadCategories(): Promise<void> {
-  categories.value = await productApi.categories()
+  const seq = ++listSeq
+  const result = await productApi.categories()
+  if (seq === listSeq) categories.value = result
 }
 
 async function loadProducts(): Promise<void> {
+  const seq = ++productListSeq
   loading.value = true
   try {
     const result: ProductPage = await productApi.list({
@@ -146,12 +164,13 @@ async function loadProducts(): Promise<void> {
       page: page.value,
       pageSize: pageSize.value,
     })
+    if (seq !== productListSeq) return
     rows.value = result.items
     total.value = result.total
   } catch (error) {
-    ElMessage.error(errorText(error))
+    if (seq === productListSeq) ElMessage.error(errorText(error))
   } finally {
-    loading.value = false
+    if (seq === productListSeq) loading.value = false
   }
 }
 
@@ -184,6 +203,7 @@ function resetProductForm(): void {
 }
 
 function openCreateProduct(): void {
+  productSeq++
   editingProductId.value = null
   previewSkus.value = []
   matrixRows.value = []
@@ -192,9 +212,13 @@ function openCreateProduct(): void {
 }
 
 async function openEditProduct(row: ProductListItem): Promise<void> {
+  const seq = ++productSeq
+  const productId = row.id
   try {
-    const detail = await productApi.get(row.id)
-    editingProductId.value = row.id
+    const detail = await productApi.get(productId)
+    if (seq !== productSeq) return
+    if (detail.id !== productId) throw new Error('商品详情与所选商品不一致，已停止载入')
+    editingProductId.value = productId
     Object.assign(productForm, {
       productName: detail.productName,
       styleCode: detail.styleCode,
@@ -213,34 +237,50 @@ async function openEditProduct(row: ProductListItem): Promise<void> {
       .map((image) => image.imageUrl)
     productDialogVisible.value = true
   } catch (error) {
-    ElMessage.error(errorText(error))
+    if (seq === productSeq) ElMessage.error(errorText(error))
   }
 }
 
+function closeProductDialog(): void {
+  productSeq++
+}
+
+
 async function saveProduct(): Promise<void> {
-  if (!productFormRef.value) return
+  if (!productFormRef.value || productSaving.value) return
+  const seq = productSeq
+  const editingId = editingProductId.value
   try {
     await productFormRef.value.validate()
   } catch {
     return
   }
+  // 校验期间弹窗已关闭/切换商品，中止提交
+  if (seq !== productSeq || editingProductId.value !== editingId || !productDialogVisible.value) return
 
-  const imageUrls = detailImageUrls.value
+  // 提交快照：后续步骤只用快照与已确定的商品 ID，不读可能已切换的表单
+  const imageUrls = [...detailImageUrls.value]
+  const matrixSnapshot = [...matrixRows.value]
+  const existingCodes = previewSkus.value.map((sku) => sku.skuCode)
+  const { basePrice, ...productFields } = productForm
+  const payload: ProductSavePayload = {
+    ...productFields,
+    categoryId: productForm.categoryId || null,
+    sortOrder: Number(productForm.sortOrder) || 0,
+  }
+  const current = () => seq === productSeq && productDialogVisible.value
 
   productSaving.value = true
+  productSavingOwner = seq
   try {
-    const { basePrice, ...productFields } = productForm
-    const payload: ProductSavePayload = {
-      ...productFields,
-      categoryId: productForm.categoryId || null,
-      sortOrder: Number(productForm.sortOrder) || 0,
-    }
     let productId: number
-    if (editingProductId.value) {
-      productId = editingProductId.value
+    if (editingId) {
+      productId = editingId
       await productApi.update(productId, payload)
     } else {
       productId = await productApi.create(payload)
+      // 创建成功立即回填 ID：价格/图片步骤失败后重试保存不会重复创建
+      if (current() && editingProductId.value === null) editingProductId.value = productId
     }
 
     if (canAdjustPrice.value) {
@@ -255,23 +295,28 @@ async function saveProduct(): Promise<void> {
       }))
     )
 
-    if (matrixRows.value.length) {
-      const failed = await createMatrixSkus(productId, matrixRows.value, previewSkus.value.map((sku) => sku.skuCode))
-      matrixRows.value = failed
+    if (matrixSnapshot.length) {
+      const failed = await createMatrixSkus(productId, matrixSnapshot, existingCodes)
       if (failed.length) {
-        editingProductId.value = productId
-        ElMessage.warning('商品已保存，失败的规格保留在弹窗里，改好后再保存')
+        if (current()) {
+          matrixRows.value = failed
+          editingProductId.value = productId
+          ElMessage.warning('商品已保存，失败的规格保留在弹窗里，改好后再保存')
+        }
         await loadProducts()
         return
       }
+      if (current()) matrixRows.value = []
     }
-    ElMessage.success(editingProductId.value ? '商品资料已更新' : '商品已创建')
-    productDialogVisible.value = false
+    if (current()) {
+      ElMessage.success(editingId ? '商品资料已更新' : '商品已创建')
+      productDialogVisible.value = false
+    }
     await Promise.all([loadProducts(), loadCategories()])
   } catch (error) {
-    ElMessage.error(errorText(error))
+    if (current()) ElMessage.error(errorText(error))
   } finally {
-    productSaving.value = false
+    if (productSavingOwner === seq) productSaving.value = false
   }
 }
 
@@ -296,21 +341,41 @@ async function togglePublish(row: ProductListItem): Promise<void> {
   }
 }
 
+
 async function openSkuManager(row: ProductListItem): Promise<void> {
+  const seq = ++skuDrawerSeq
+  const productId = row.id
   skuDrawerVisible.value = true
   skuLoading.value = true
+  // 切换商品先清空旧规格，避免旧数据在新商品抽屉里被操作
+  currentProduct.value = null
+  skuRows.value = []
+  selectedSkus.value = []
+  drawerMatrixRows.value = []
   try {
-    currentProduct.value = await productApi.get(row.id)
-    skuRows.value = sortSkusByColor(currentProduct.value.skus)
+    const detail = await productApi.get(productId)
+    if (seq !== skuDrawerSeq || !skuDrawerVisible.value) return
+    if (detail.id !== productId) throw new Error('商品详情与所选商品不一致，已停止载入')
+    currentProduct.value = detail
+    skuRows.value = sortSkusByColor(detail.skus)
   } catch (error) {
-    ElMessage.error(errorText(error))
+    if (seq === skuDrawerSeq && skuDrawerVisible.value) ElMessage.error(errorText(error))
   } finally {
-    skuLoading.value = false
+    if (seq === skuDrawerSeq) skuLoading.value = false
   }
+}
+
+function closeSkuDrawer(): void {
+  skuDrawerSeq++
+  skuDialogSeq++
+  currentProduct.value = null
+  skuRows.value = []
+  selectedSkus.value = []
 }
 
 function openCreateSku(): void {
   if (!currentProduct.value) return
+  skuDialogSeq++
   editingSkuId.value = null
   Object.assign(skuForm, {
     skuCode: '',
@@ -326,6 +391,11 @@ function openCreateSku(): void {
 }
 
 function openEditSku(row: ProductSku): void {
+  if (!currentProduct.value || !skuRows.value.some((sku) => sku.id === row.id)) {
+    ElMessage.warning('规格不属于当前商品，已停止打开')
+    return
+  }
+  skuDialogSeq++
   editingSkuId.value = row.id
   Object.assign(skuForm, {
     skuCode: row.skuCode,
@@ -340,13 +410,28 @@ function openEditSku(row: ProductSku): void {
   skuDialogVisible.value = true
 }
 
+
 async function saveSku(): Promise<void> {
-  if (!skuFormRef.value || !currentProduct.value) return
+  if (!skuFormRef.value || !currentProduct.value || skuSaving.value) return
+  const drawerSeq = skuDrawerSeq
+  const dialogSeq = skuDialogSeq
+  const productId = currentProduct.value.id
+  const editingId = editingSkuId.value
+  if (editingId && !skuRows.value.some((sku) => sku.id === editingId)) {
+    ElMessage.warning('规格不属于当前商品，已停止保存')
+    return
+  }
   try {
     await skuFormRef.value.validate()
   } catch {
     return
   }
+  const current = () =>
+    drawerSeq === skuDrawerSeq &&
+    dialogSeq === skuDialogSeq &&
+    skuDialogVisible.value &&
+    currentProduct.value?.id === productId
+  if (!current() || editingSkuId.value !== editingId) return
 
   try {
     JSON.parse(skuForm.specificationJson || '{}')
@@ -355,37 +440,43 @@ async function saveSku(): Promise<void> {
     return
   }
 
+  const { basePrice, ...skuFields } = skuForm
+  const payload: SkuSavePayload = {
+    ...skuFields,
+    colorName: skuForm.colorName.trim(),
+    sizeName: skuForm.sizeName.trim().toUpperCase(),
+    sortOrder: Number(skuForm.sortOrder) || 0,
+  }
+
   skuSaving.value = true
+  skuSavingOwner = dialogSeq
   try {
-    const { basePrice, ...skuFields } = skuForm
-    const payload: SkuSavePayload = {
-      ...skuFields,
-      colorName: skuForm.colorName.trim(),
-      sizeName: skuForm.sizeName.trim().toUpperCase(),
-      sortOrder: Number(skuForm.sortOrder) || 0,
-    }
     let skuId: number
-    if (editingSkuId.value) {
-      skuId = editingSkuId.value
+    if (editingId) {
+      skuId = editingId
       await productApi.updateSku(skuId, payload)
     } else {
-      skuId = await productApi.createSku(currentProduct.value.id, payload)
+      skuId = await productApi.createSku(productId, payload)
+      // 创建成功立即回填 ID，价格步骤失败后重试不会重复创建规格
+      if (current() && editingSkuId.value === null) editingSkuId.value = skuId
     }
     if (canAdjustPrice.value) {
       await productApi.setSkuBasePrice(skuId, basePrice.trim() || null)
     }
-    currentProduct.value = await productApi.get(currentProduct.value.id)
-    skuRows.value = sortSkusByColor(currentProduct.value.skus)
-    skuDialogVisible.value = false
-    ElMessage.success('规格资料已保存')
+    if (current()) {
+      await refreshSkuRows(productId, drawerSeq)
+      if (current()) {
+        skuDialogVisible.value = false
+        ElMessage.success('规格资料已保存')
+      }
+    }
     await loadProducts()
   } catch (error) {
-    ElMessage.error(errorText(error))
+    if (current()) ElMessage.error(errorText(error))
   } finally {
-    skuSaving.value = false
+    if (skuSavingOwner === dialogSeq) skuSaving.value = false
   }
 }
-
 
 async function createMatrixSkus(productId: number, matrix: MatrixRow[], existingCodes: string[]): Promise<MatrixRow[]> {
   const seen = new Set(existingCodes)
@@ -426,28 +517,38 @@ async function createMatrixSkus(productId: number, matrix: MatrixRow[], existing
   return failed
 }
 
-async function refreshSkuRows(): Promise<void> {
-  if (!currentProduct.value) return
-  currentProduct.value = await productApi.get(currentProduct.value.id)
-  skuRows.value = sortSkusByColor(currentProduct.value.skus)
+
+async function refreshSkuRows(productId = currentProduct.value?.id, seq = skuDrawerSeq): Promise<void> {
+  if (!productId) return
+  const detail = await productApi.get(productId)
+  if (seq !== skuDrawerSeq || !skuDrawerVisible.value || currentProduct.value?.id !== productId) return
+  if (detail.id !== productId) throw new Error('商品详情与所选商品不一致，已停止载入')
+  currentProduct.value = detail
+  skuRows.value = sortSkusByColor(detail.skus)
   selectedSkus.value = []
 }
 
+
 async function saveDrawerMatrix(): Promise<void> {
-  if (!currentProduct.value || !drawerMatrixRows.value.length) return
+  if (!currentProduct.value || !drawerMatrixRows.value.length || matrixSaving.value) return
+  const seq = skuDrawerSeq
+  const productId = currentProduct.value.id
+  const matrixSnapshot = [...drawerMatrixRows.value]
+  const existingCodes = skuRows.value.map((sku) => sku.skuCode)
+  const mSeq = matrixSeq
+  const current = () => seq === skuDrawerSeq && mSeq === matrixSeq && skuDrawerVisible.value && currentProduct.value?.id === productId
   matrixSaving.value = true
+  matrixSavingOwner = seq
   try {
-    const failed = await createMatrixSkus(
-      currentProduct.value.id,
-      drawerMatrixRows.value,
-      skuRows.value.map((sku) => sku.skuCode),
-    )
-    drawerMatrixRows.value = failed
-    if (!failed.length) matrixDialogVisible.value = false
-    await refreshSkuRows()
+    const failed = await createMatrixSkus(productId, matrixSnapshot, existingCodes)
+    if (current()) {
+      drawerMatrixRows.value = failed
+      if (!failed.length) matrixDialogVisible.value = false
+      await refreshSkuRows(productId, seq)
+    }
     await loadProducts()
   } finally {
-    matrixSaving.value = false
+    if (matrixSavingOwner === seq) matrixSaving.value = false
   }
 }
 
@@ -456,25 +557,39 @@ function onSkuSelectionChange(selection: ProductSku[]): void {
 }
 
 // 批量启用/停用走状态接口，批量删除走逻辑删除接口；逐个执行、逐个报告失败
+
 async function batchSetSkuStatus(targets: ProductSku[], action: 'enable' | 'disable' | 'delete', actionLabel: string): Promise<void> {
-  if (!targets.length) return
+  if (!targets.length || batchBusy.value) return
+  const seq = skuDrawerSeq
+  const productId = currentProduct.value?.id
+  if (!productId || targets.some((sku) => !skuRows.value.some((row) => row.id === sku.id))) {
+    ElMessage.warning('选中规格不属于当前商品，已停止操作')
+    return
+  }
+  const current = () => seq === skuDrawerSeq && skuDrawerVisible.value && currentProduct.value?.id === productId
   batchBusy.value = true
+  batchBusyOwner = seq
   let success = 0
   const failures: string[] = []
-  for (const sku of targets) {
-    try {
-      if (action === 'delete') await productApi.deleteSku(sku.id)
-      else await productApi.setSkuStatus(sku, action === 'enable' ? 1 : 0)
-      success++
-    } catch (error) {
-      failures.push(`${sku.skuCode}：${errorText(error)}`)
+  try {
+    for (const sku of targets) {
+      try {
+        if (action === 'delete') await productApi.deleteSku(sku.id)
+        else await productApi.setSkuStatus(sku, action === 'enable' ? 1 : 0)
+        success++
+      } catch (error) {
+        failures.push(`${sku.skuCode}：${errorText(error)}`)
+      }
     }
+    if (current()) {
+      if (success) ElMessage.success(`${actionLabel}成功 ${success} 个`)
+      if (failures.length) ElMessage.error(`${actionLabel}失败 ${failures.length} 个：${failures.join('；')}`)
+      await refreshSkuRows(productId, seq)
+    }
+    await loadProducts()
+  } finally {
+    if (batchBusyOwner === seq) batchBusy.value = false
   }
-  batchBusy.value = false
-  if (success) ElMessage.success(`${actionLabel}成功 ${success} 个`)
-  if (failures.length) ElMessage.error(`${actionLabel}失败 ${failures.length} 个：${failures.join('；')}`)
-  await refreshSkuRows()
-  await loadProducts()
 }
 
 async function confirmBatch(action: 'enable' | 'disable' | 'delete'): Promise<void> {
@@ -485,13 +600,21 @@ async function confirmBatch(action: 'enable' | 'disable' | 'delete'): Promise<vo
   const message = action === 'delete'
     ? `确定删除选中的 ${targets.length} 个规格吗？\n${codes}\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。删除后可同编号新建，旧记录将自动改名保留。`
     : `确定${label}选中的 ${targets.length} 个规格吗？\n${codes}`
+  const seq = skuDrawerSeq
+  const productId = currentProduct.value?.id
   try {
     await ElMessageBox.confirm(message, label, { type: 'warning', confirmButtonText: '确认', cancelButtonText: '取消' })
   } catch { return }
+  if (seq !== skuDrawerSeq || !skuDrawerVisible.value || currentProduct.value?.id !== productId) {
+    ElMessage.warning('商品已切换，已中止批量操作')
+    return
+  }
   await batchSetSkuStatus(targets, action, label)
 }
 
 async function deleteSingleSku(row: ProductSku): Promise<void> {
+  const seq = skuDrawerSeq
+  const productId = currentProduct.value?.id
   try {
     await ElMessageBox.confirm(
       `确定删除规格 ${row.skuCode} 吗？\n删除后规格将不再显示在列表中，也不能再被下单选用；数据会保留，历史订单仍可查询。删除后可同编号新建，旧记录将自动改名保留。`,
@@ -499,10 +622,15 @@ async function deleteSingleSku(row: ProductSku): Promise<void> {
       { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' },
     )
   } catch { return }
+  if (seq !== skuDrawerSeq || !skuDrawerVisible.value || currentProduct.value?.id !== productId) {
+    ElMessage.warning('商品已切换，已中止删除')
+    return
+  }
   await batchSetSkuStatus([row], 'delete', '删除')
 }
 
 function openCategoryManager(): void {
+  categorySeq++
   Object.assign(categoryForm, {
     categoryName: '',
     parentId: null,
@@ -512,26 +640,32 @@ function openCategoryManager(): void {
   categoryDialogVisible.value = true
 }
 
+
 async function saveCategory(): Promise<void> {
-  if (!categoryFormRef.value) return
+  if (!categoryFormRef.value || categorySaving.value) return
+  const seq = categorySeq
   try {
     await categoryFormRef.value.validate()
   } catch {
     return
   }
-
+  if (seq !== categorySeq || !categoryDialogVisible.value) return
+  const payload = { ...categoryForm }
   categorySaving.value = true
+  categorySavingOwner = seq
   try {
-    await productApi.createCategory({ ...categoryForm })
+    await productApi.createCategory(payload)
     await loadCategories()
-    categoryForm.categoryName = ''
-    categoryForm.parentId = null
-    categoryForm.sortOrder = 0
-    ElMessage.success('商品分类已创建')
+    if (seq === categorySeq && categoryDialogVisible.value) {
+      categoryForm.categoryName = ''
+      categoryForm.parentId = null
+      categoryForm.sortOrder = 0
+      ElMessage.success('商品分类已创建')
+    }
   } catch (error) {
-    ElMessage.error(errorText(error))
+    if (seq === categorySeq && categoryDialogVisible.value) ElMessage.error(errorText(error))
   } finally {
-    categorySaving.value = false
+    if (categorySavingOwner === seq) categorySaving.value = false
   }
 }
 
@@ -678,6 +812,7 @@ onMounted(async () => {
       width="760px"
       top="5vh"
       destroy-on-close
+      @closed="closeProductDialog"
     >
       <el-form
         ref="productFormRef"
@@ -793,6 +928,7 @@ onMounted(async () => {
       :title="currentProduct ? '规格管理 · ' + currentProduct.productName : '规格管理'"
       size="min(820px, 96vw)"
       destroy-on-close
+      @closed="closeSkuDrawer"
     >
       <div class="sku-toolbar">
         <div>
@@ -800,7 +936,7 @@ onMounted(async () => {
           <p>规格编号需在当前商家范围内唯一</p>
         </div>
         <div class="sku-actions">
-          <el-button @click="drawerMatrixRows = []; matrixDialogVisible = true">矩阵生成</el-button>
+          <el-button @click="matrixSeq++; drawerMatrixRows = []; matrixDialogVisible = true">矩阵生成</el-button>
           <el-button type="primary" @click="openCreateSku">新增规格</el-button>
         </div>
       </div>
@@ -837,7 +973,7 @@ onMounted(async () => {
       </el-table>
     </el-drawer>
 
-    <el-dialog v-model="matrixDialogVisible" title="矩阵生成规格" width="760px" append-to-body>
+    <el-dialog v-model="matrixDialogVisible" title="矩阵生成规格" width="760px" append-to-body @closed="matrixSeq++">
       <SkuMatrix v-model="drawerMatrixRows" :style-code="currentProduct?.styleCode || ''" :base-price="currentProduct?.basePrice == null ? '' : String(currentProduct.basePrice)" :existing-codes="skuRows.map((sku) => sku.skuCode)" />
       <template #footer>
         <el-button @click="matrixDialogVisible = false">取消</el-button>
@@ -845,7 +981,7 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="skuDialogVisible" :title="editingSkuId ? '编辑规格' : '新增规格'" width="600px">
+    <el-dialog v-model="skuDialogVisible" :title="editingSkuId ? '编辑规格' : '新增规格'" width="600px" @closed="skuDialogSeq++">
       <el-form ref="skuFormRef" :model="skuForm" :rules="skuRules" label-width="110px">
         <el-form-item label="规格编号" prop="skuCode">
           <el-input v-model="skuForm.skuCode" maxlength="64" />
@@ -881,7 +1017,7 @@ onMounted(async () => {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="categoryDialogVisible" title="商品分类管理" width="520px">
+    <el-dialog v-model="categoryDialogVisible" title="商品分类管理" width="520px" @closed="categorySeq++">
       <el-form ref="categoryFormRef" :model="categoryForm" :rules="categoryRules" label-width="100px">
         <el-form-item label="分类名称" prop="categoryName">
           <el-input v-model="categoryForm.categoryName" maxlength="64" />

@@ -12,10 +12,16 @@ interface Warehouse {id:number;code:string;name:string;status:number;isDefault:b
 interface CredentialField {fieldCode:string;fieldLabel:string;required:boolean;defaultValue:string|null;sortOrder:number}
 interface Carrier {carrierCode:string;carrierName:string;supportsCod:boolean;supportsPayOnDelivery:boolean;supportsInsurance:boolean;supportsCancel:boolean;supportsChildWaybill:boolean;supportsReturnReceipt:boolean;supportsLabelTemplate:boolean;productTypes:string[];credentialFields:CredentialField[]}
 interface Account {id:number;warehouseId:number;carrierCode:string;carrierName:string;accountName:string;enabled:boolean;credentialConfigured:boolean}
-interface Policy {id?:number;warehouseId?:number;carrierCode:string;carrierName?:string;accountId:number;accountName?:string;priorityNo:number;autoSelect:boolean;enabled:boolean;payType:string;expType:string|null;printType:string;templateId:string|null;childTemplateId:string|null;backTemplateId:string|null;printerSiid:string|null;defaultCargo:string;defaultWeight:number|null}
+interface Policy {_key:string;id?:number;warehouseId?:number;carrierCode:string;carrierName?:string;accountId:number;accountName?:string;priorityNo:number;autoSelect:boolean;enabled:boolean;payType:string;expType:string|null;printType:string;templateId:string|null;childTemplateId:string|null;backTemplateId:string|null;printerSiid:string|null;defaultCargo:string;defaultWeight:number|null}
 interface Status {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
 interface Sender {warehouseId:number;senderName:string;senderMobile:string;senderCompany:string;province:string;city:string;district:string;detailAddress:string}
 const loading=ref(false),saving=ref(false),activeTab=ref('accounts')
+// 当前表单数据实际所属仓库；与选中仓库不一致（含加载中/加载失败）时禁止保存
+const loadedWarehouseId=ref<number|null>(null)
+let loadSeq=0,policyKeySeq=0
+function nextPolicyKey(){return 'policy-'+(++policyKeySeq)}
+function blankSender(warehouseId:number):Sender{return {warehouseId,senderName:'',senderMobile:'',senderCompany:'',province:'',city:'',district:'',detailAddress:''}}
+function dataReady(){return !loading.value&&selectedWarehouseId.value!==null&&loadedWarehouseId.value===selectedWarehouseId.value}
 const warehouses=ref<Warehouse[]>([]),carriers=ref<Carrier[]>([]),accounts=ref<Account[]>([]),policies=ref<Policy[]>([])
 const selectedWarehouseId=ref<number|null>(null),status=ref<Status|null>(null)
 const accountDialog=ref(false),editingAccountId=ref<number|null>(null)
@@ -50,29 +56,48 @@ async function loadWarehouses(){
 }
 async function load(){
   if(!selectedWarehouseId.value)return
+  const seq=++loadSeq
+  const id=selectedWarehouseId.value
+  // 切仓立即清空旧仓表单，避免旧数据在新仓界面上被保存
   loading.value=true
+  loadedWarehouseId.value=null
+  accounts.value=[]
+  policies.value=[]
+  Object.assign(sender,blankSender(id))
+  accountDialog.value=false
+  const current=()=>seq===loadSeq&&selectedWarehouseId.value===id
   try{
-    const id=selectedWarehouseId.value
     const [accountRows,policyRows,senderRow,statusRow]=await Promise.all([
       request<Account[]>(base+'/accounts?warehouseId='+id,'get'),
       request<Policy[]>(base+'/policies?warehouseId='+id,'get'),
       request<Sender|null>(base+'/sender?warehouseId='+id,'get'),
       request<Status>(base+'/status','get')
     ])
+    if(!current())return
+    // 响应数据必须属于所选仓库，否则整批丢弃、保持禁保存
+    if(accountRows.some(a=>a.warehouseId!==id)||policyRows.some(p=>p.warehouseId!=null&&p.warehouseId!==id)||(senderRow&&senderRow.warehouseId!==id)){
+      throw new Error('仓库数据归属不一致，已停止载入，请重新选择仓库')
+    }
     accounts.value=accountRows
-    policies.value=policyRows.map(p=>({...p}))
-    Object.assign(sender,senderRow||{warehouseId:id,senderName:'',senderMobile:'',senderCompany:'',province:'',city:'',district:'',detailAddress:''})
+    policies.value=policyRows.map(p=>({...p,_key:p.id!=null?'policy-id-'+p.id:nextPolicyKey()}))
+    Object.assign(sender,senderRow||blankSender(id))
     status.value=statusRow
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{loading.value=false}
+    loadedWarehouseId.value=id
+  }catch(e){
+    if(!current())return
+    loadedWarehouseId.value=null
+    ElMessage.error(getErrorMessage(e))
+  }
+  finally{if(seq===loadSeq)loading.value=false}
 }
 function resetAccount(){
   editingAccountId.value=null
   Object.assign(accountForm,{warehouseId:selectedWarehouseId.value||0,carrierCode:'',accountName:'',enabled:true,
     credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',tbNet:'',code:'',checkMan:''}})
 }
-function openCreateAccount(){resetAccount();accountDialog.value=true}
+function openCreateAccount(){if(!dataReady()){ElMessage.warning('仓库数据尚未载入完成');return}resetAccount();accountDialog.value=true}
 function openEditAccount(row:Account){
+  if(!dataReady()||row.warehouseId!==selectedWarehouseId.value){ElMessage.warning('账号不属于当前仓库，已停止打开');return}
   editingAccountId.value=row.id
   Object.assign(accountForm,{warehouseId:row.warehouseId,carrierCode:row.carrierCode,accountName:row.accountName,enabled:row.enabled,
     credentials:{partnerId:'',partnerKey:'',partnerSecret:'',partnerName:'',net:'',tbNet:'',code:'',checkMan:''}})
@@ -80,6 +105,7 @@ function openEditAccount(row:Account){
 }
 async function saveAccount(){
   if(!canManage.value||saving.value)return
+  if(!dataReady()||accountForm.warehouseId!==selectedWarehouseId.value){ElMessage.warning('仓库已切换或数据未载入，已停止保存');return}
   saving.value=true
   try{
     const payload={warehouseId:accountForm.warehouseId,carrierCode:accountForm.carrierCode,accountName:accountForm.accountName,
@@ -92,26 +118,31 @@ async function saveAccount(){
 }
 async function disableAccount(row:Account){
   if(!canManage.value)return
+  if(!dataReady()||row.warehouseId!==selectedWarehouseId.value){ElMessage.warning('账号不属于当前仓库，已停止操作');return}
   try{
     await ElMessageBox.confirm('停用后，该账号不再参与快递自动选择；已生成的运单仍保留。','停用快递账号')
+    if(!dataReady()||row.warehouseId!==selectedWarehouseId.value){ElMessage.warning('仓库已切换，已停止停用');return}
     await request<void>(base+'/accounts/'+row.id+'/disable','post')
     ElMessage.success('账号已停用');await load()
   }catch(e){if(e!=='cancel'&&e!=='close')ElMessage.error(getErrorMessage(e))}
 }
 async function saveSender(){
   if(!canManage.value||saving.value)return
+  if(!dataReady()||sender.warehouseId!==selectedWarehouseId.value){ElMessage.warning('仓库数据尚未载入完成，已停止保存');return}
+  const warehouseId=loadedWarehouseId.value
   saving.value=true
   try{
-    await request<Sender>(base+'/sender','put',{...sender,warehouseId:selectedWarehouseId.value})
+    await request<Sender>(base+'/sender','put',{...sender,warehouseId})
     ElMessage.success('仓库寄件人资料已保存');await load()
   }catch(e){ElMessage.error(getErrorMessage(e))}
   finally{saving.value=false}
 }
 function addPolicy(){
-  const account=accounts.value.find(a=>a.enabled)
+  if(!dataReady()){ElMessage.warning('仓库数据尚未载入完成');return}
+  const account=accounts.value.find(a=>a.enabled&&a.warehouseId===selectedWarehouseId.value)
   if(!account){ElMessage.warning('请先为该仓库新增并启用快递网点账号');return}
   const productTypes=productsForCarrier(account.carrierCode)
-  policies.value.push({warehouseId:selectedWarehouseId.value||0,carrierCode:account.carrierCode,accountId:account.id,
+  policies.value.push({_key:nextPolicyKey(),warehouseId:selectedWarehouseId.value||0,carrierCode:account.carrierCode,accountId:account.id,
     priorityNo:policies.value.length+1,autoSelect:true,enabled:true,payType:'SHIPPER',expType:productTypes[0]||'标准快递',
     printType:carrierSupportsTemplate(account.carrierCode)?'IMAGE':'NON',templateId:'',childTemplateId:'',backTemplateId:'',printerSiid:'',
     defaultCargo:'服装',defaultWeight:null})
@@ -127,15 +158,24 @@ function accountChanged(row:Policy){
 }
 async function savePolicies(){
   if(!canPolicy.value||saving.value)return
+  if(!dataReady()){ElMessage.warning('仓库数据尚未载入完成，已停止保存');return}
+  const warehouseId=loadedWarehouseId.value
+  if(policies.value.some(p=>(p.warehouseId!=null&&p.warehouseId!==warehouseId)||!accounts.value.some(a=>a.id===p.accountId&&a.warehouseId===warehouseId))){
+    ElMessage.warning('策略或快递账号不属于当前仓库，已停止保存');return
+  }
   saving.value=true
   try{
-    const payload={warehouseId:selectedWarehouseId.value,policies:policies.value.map(p=>({
+    const payload={warehouseId,policies:policies.value.map(p=>({
       accountId:p.accountId,carrierCode:p.carrierCode,priorityNo:p.priorityNo,autoSelect:p.autoSelect,enabled:p.enabled,
       payType:p.payType,expType:p.expType,printType:p.printType,templateId:p.templateId,
       childTemplateId:p.childTemplateId,backTemplateId:p.backTemplateId,printerSiid:p.printerSiid,
       defaultCargo:p.defaultCargo,defaultWeight:p.defaultWeight
     }))}
-    policies.value=await request<Policy[]>(base+'/policies','put',payload)
+    const saved=await request<Policy[]>(base+'/policies','put',payload)
+    // 保存期间切了仓库：返回的旧仓策略不能覆盖新仓表单
+    if(selectedWarehouseId.value===warehouseId&&loadedWarehouseId.value===warehouseId){
+      policies.value=saved.map(p=>({...p,_key:p.id!=null?'policy-id-'+p.id:nextPolicyKey()}))
+    }
     ElMessage.success('仓库快递优先级已保存')
   }catch(e){ElMessage.error(getErrorMessage(e))}
   finally{saving.value=false}
@@ -158,7 +198,7 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
     <el-alert type="warning" :closable="false" title="快递网点账号（partnerId / partnerKey / partnerSecret）与快递100 API Key / Secret 是两套凭证。所有网点账号密钥只以 AES-256-GCM 密文存储；修改时留空的凭证字段保持原值。"/>
     <el-tabs v-model="activeTab" style="margin-top:12px">
       <el-tab-pane label="快递网点账号" name="accounts">
-        <div style="display:flex;justify-content:flex-end;margin-bottom:10px"><el-button v-if="canManage" type="primary" @click="openCreateAccount">新增快递账号</el-button></div>
+        <div style="display:flex;justify-content:flex-end;margin-bottom:10px"><el-button v-if="canManage" type="primary" :disabled="loading||loadedWarehouseId!==selectedWarehouseId" @click="openCreateAccount">新增快递账号</el-button></div>
         <el-table :data="accounts" row-key="id">
           <el-table-column prop="carrierName" label="快递公司" min-width="140"/>
           <el-table-column prop="accountName" label="账号名称" min-width="160"/>
@@ -191,13 +231,13 @@ onMounted(async()=>{try{carriers.value=await request<Carrier[]>(base+'/carriers'
           <el-form-item label="城市"><el-input v-model="sender.city" maxlength="64"/></el-form-item>
           <el-form-item label="区县"><el-input v-model="sender.district" maxlength="64"/></el-form-item>
           <el-form-item label="详细地址"><el-input v-model="sender.detailAddress" maxlength="255"/></el-form-item>
-          <el-form-item><el-button type="primary" :disabled="!canManage" :loading="saving" @click="saveSender">保存寄件资料</el-button></el-form-item>
+          <el-form-item><el-button type="primary" :disabled="!canManage||loading||loadedWarehouseId!==selectedWarehouseId" :loading="saving" @click="saveSender">保存寄件资料</el-button></el-form-item>
         </el-form>
       </el-tab-pane>
       <el-tab-pane label="快递优先级" name="policies">
         <el-alert type="info" :closable="false" title="优先级数字越小越先尝试。自动模式按优先级逐家尝试；只有快递100明确返回拒绝下单时才会切换下一家，网络超时或结果未知时会暂停，避免重复生成运单。指定快递公司时不会自动切换。"/>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin:12px 0"><el-button :disabled="!canPolicy" @click="addPolicy">添加策略</el-button><el-button type="primary" :disabled="!canPolicy" :loading="saving" @click="savePolicies">保存优先级</el-button></div>
-        <el-table :data="policies" row-key="carrierCode">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin:12px 0"><el-button :disabled="!canPolicy||loading||loadedWarehouseId!==selectedWarehouseId" @click="addPolicy">添加策略</el-button><el-button type="primary" :disabled="!canPolicy||loading||loadedWarehouseId!==selectedWarehouseId" :loading="saving" @click="savePolicies">保存优先级</el-button></div>
+        <el-table :data="policies" row-key="_key">
           <el-table-column label="优先级" width="90"><template #default="{row}"><el-input-number v-model="row.priorityNo" :min="1" :max="99" :disabled="!canPolicy" controls-position="right" style="width:76px"/></template></el-table-column>
           <el-table-column label="快递账号" min-width="200"><template #default="{row}"><el-select v-model="row.accountId" :disabled="!canPolicy" style="width:100%" @change="accountChanged(row)"><el-option v-for="a in accounts.filter(x=>x.enabled)" :key="a.id" :value="a.id" :label="a.carrierName+' - '+a.accountName"/></el-select></template></el-table-column>
           <el-table-column label="自动备选" width="100"><template #default="{row}"><el-switch v-model="row.autoSelect" :disabled="!canPolicy"/></template></el-table-column>

@@ -56,6 +56,7 @@ public class SecurityConfig {
                                 "/actuator/health",
                                 "/api/v1/auth/login",
                                 "/api/v1/auth/refresh",
+                                "/api/v1/auth/logout",
                                 "/api/v1/auth/wechat/login",
                                 "/api/v1/auth/wechat/refresh",
                                 "/api/v1/share-events",
@@ -68,7 +69,7 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**"
                         ).permitAll()
-                        .requestMatchers("/api/v1/auth/me", "/api/v1/auth/logout")
+                        .requestMatchers("/api/v1/auth/me")
                         .hasAuthority("ROLE_STAFF")
                         .requestMatchers("/api/v1/auth/wechat/logout", "/api/v1/consumer/**")
                         .hasAuthority("ROLE_CONSUMER")

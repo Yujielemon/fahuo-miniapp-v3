@@ -78,19 +78,28 @@ Page({
   selectAddress(e) { this.setData({ selectedAddressId: e.currentTarget.dataset.id, addressSource: 'EXISTING', manualVisible: false }) },
   showManual() { this.setData({ manualVisible: true, addressSource: 'MANUAL' }) },
   importWechatAddress() {
+    if (this._importingAddress) return
     if (typeof wx.chooseAddress !== 'function') { wx.showToast({ title: '当前微信版本不支持导入，请手动填写', icon: 'none' }); return }
+    this._importingAddress = true
+    const done = () => { this._importingAddress = false }
     const choose = () => wx.chooseAddress({
-      success: r => this.setData({
+      success: r => { done(); this.setData({
         manualVisible: true, addressSource: 'WECHAT_IMPORT',
         manual: {
           recipientName: r.userName || '', phone: r.telNumber || '', province: r.provinceName || '',
           city: r.cityName || '', district: r.countyName || '', detailAddress: r.detailInfo || '', postalCode: r.postalCode || '',
         },
-      }),
-      fail: () => wx.showToast({ title: '未导入地址，可手动填写', icon: 'none' }),
+      }) },
+      // 取消选择或导入失败都不覆盖原地址
+      fail: () => { done(); wx.showToast({ title: '未导入地址，可手动填写', icon: 'none' }) },
     })
-    if (typeof wx.requirePrivacyAuthorize === 'function') wx.requirePrivacyAuthorize({ success: choose, fail: choose })
-    else choose()
+    if (typeof wx.requirePrivacyAuthorize === 'function') {
+      wx.requirePrivacyAuthorize({
+        success: choose,
+        // 拒绝隐私授权立即停止，绝不拉起 chooseAddress，也不改动已有地址
+        fail: () => { done(); wx.showToast({ title: '未同意隐私协议，可手动填写', icon: 'none' }) },
+      })
+    } else choose()
   },
   validateManual() {
     const m = this.data.manual

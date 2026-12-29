@@ -87,20 +87,19 @@ public class AuthService {
             throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期");
         }
 
-        List<RefreshRecord> records = jdbc.query("""
-                SELECT id, staff_id, merchant_id, family_id, expires_at, revoked_at, auth_version
-                FROM sys_refresh_token WHERE token_hash = ?
-                """, (rs, rowNum) -> new RefreshRecord(
-                rs.getLong("id"), rs.getLong("staff_id"), rs.getLong("merchant_id"),
-                rs.getString("family_id"), rs.getTimestamp("expires_at").toLocalDateTime(),
-                rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toLocalDateTime(),rs.getLong("auth_version")
-        ), sha256(rawToken));
-
-        if (records.isEmpty()) {
+        RefreshRecord found = findRefreshToken(sha256(rawToken), false);
+        if (found == null) {
             throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期");
         }
-        RefreshRecord old = records.get(0);
-        if (old.revokedAt() != null || old.expiresAt().isBefore(LocalDateTime.now())) {
+
+        // 与退出登录共用员工行锁串行化：刷新要么在退出前完整提交
+        // （后继令牌已落库，随后被退出整族注销），要么在退出后
+        // 重新核对时发现令牌已注销而失败。不会出现退出注销完
+        // 旧令牌、刷新又插入后继令牌的窗口。其他设备的会话族不受影响，
+        // 只是刷新时短暂等待同一员工行锁。
+        lockStaffRow(found.merchantId(), found.staffId());
+        RefreshRecord old = findRefreshToken(sha256(rawToken), true);
+        if (old == null || old.revokedAt() != null || old.expiresAt().isBefore(LocalDateTime.now())) {
             throw BusinessException.unauthorized("AUTH_REFRESH_INVALID", "刷新令牌无效或已过期");
         }
 
@@ -135,12 +134,44 @@ public class AuthService {
                 newRawToken, jwtTokenService.refreshTokenTtlSeconds(), toProfile(principal));
     }
 
-    public void logout(String rawToken, long staffId) {
+    /**
+     * 退出登录：凭 refreshToken 注销其整个会话族（family），
+     * 包括并发刷新刚签发的后继令牌；同一员工其他设备的会话族不受影响。
+     * accessToken 可能已过期，因此不依赖登录主体：
+     * principalStaffId 非空时校验令牌归属，为空时以持有 refreshToken 为凭据
+     * （与刷新接口同一凭据等级，持有者本就能刷新续期）。
+     */
+    @Transactional
+    public void logout(String rawToken, Long principalStaffId) {
         if (!StringUtils.hasText(rawToken)) return;
+        RefreshRecord found = findRefreshToken(sha256(rawToken), false);
+        if (found == null) return;
+        if (principalStaffId != null && principalStaffId != found.staffId()) return;
+
+        // 与刷新共用员工行锁：等在途刷新提交或回滚后再整族注销，
+        // 确保后继令牌不会漏网
+        lockStaffRow(found.merchantId(), found.staffId());
         jdbc.update("""
                 UPDATE sys_refresh_token SET revoked_at = NOW(3)
-                WHERE token_hash = ? AND staff_id = ? AND revoked_at IS NULL
-                """, sha256(rawToken), staffId);
+                WHERE family_id = ? AND staff_id = ? AND merchant_id = ? AND revoked_at IS NULL
+                """, found.familyId(), found.staffId(), found.merchantId());
+    }
+
+    private RefreshRecord findRefreshToken(String tokenHash, boolean forUpdate) {
+        List<RefreshRecord> records = jdbc.query("""
+                SELECT id, staff_id, merchant_id, family_id, expires_at, revoked_at, auth_version
+                FROM sys_refresh_token WHERE token_hash = ?
+                """ + (forUpdate ? " FOR UPDATE" : ""), (rs, rowNum) -> new RefreshRecord(
+                rs.getLong("id"), rs.getLong("staff_id"), rs.getLong("merchant_id"),
+                rs.getString("family_id"), rs.getTimestamp("expires_at").toLocalDateTime(),
+                rs.getTimestamp("revoked_at") == null ? null : rs.getTimestamp("revoked_at").toLocalDateTime(), rs.getLong("auth_version")
+        ), tokenHash);
+        return records.isEmpty() ? null : records.get(0);
+    }
+
+    private void lockStaffRow(long merchantId, long staffId) {
+        jdbc.query("SELECT id FROM sys_staff WHERE merchant_id = ? AND id = ? FOR UPDATE",
+                (rs, rowNum) -> rs.getLong("id"), merchantId, staffId);
     }
 
     private AuthTokenResponse createTokenPair(StaffPrincipal principal, String familyId,

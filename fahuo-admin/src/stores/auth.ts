@@ -7,6 +7,8 @@ import {
   clearAuthTokens,
   getAccessToken,
   getRefreshToken,
+  getSessionEpoch,
+  invalidateAuthSession,
   setAccessToken,
   setRefreshToken,
 } from '../api/auth-token'
@@ -42,7 +44,8 @@ export const useAuthStore = defineStore('auth', () => {
         event as CustomEvent<UserProfile>
       ).detail
 
-      if (refreshedUser) {
+      // 退出后晚到的刷新事件不能把用户资料写回
+      if (refreshedUser && getAccessToken()) {
         user.value = refreshedUser
       }
     })
@@ -50,10 +53,14 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function login(payload: LoginPayload): Promise<void> {
     loading.value = true
+    // 新登录作废旧会话的在途刷新
+    invalidateAuthSession()
+    const epoch = getSessionEpoch()
 
     try {
       const result = await authApi.login(payload)
 
+      if (epoch !== getSessionEpoch()) return
       applyAuthResult(result)
       initialized.value = true
     } finally {
@@ -76,11 +83,15 @@ export const useAuthStore = defineStore('auth', () => {
     }
 
     loading.value = true
+    const epoch = getSessionEpoch()
 
     try {
       const result = await authApi.refresh(refreshToken)
+      // 恢复期间已退出/重新登录，晚到的刷新结果丢弃
+      if (epoch !== getSessionEpoch()) return
       applyAuthResult(result)
     } catch {
+      if (epoch !== getSessionEpoch()) return
       clearAuthTokens()
       user.value = null
     } finally {
@@ -91,16 +102,25 @@ export const useAuthStore = defineStore('auth', () => {
   async function logout(): Promise<void> {
     const refreshToken = getRefreshToken()
 
+    // 先作废本地会话代际并清空令牌：在途刷新的晚到结果会被丢弃，
+    // 退出请求也不再携带可能已过期的 accessToken。
+    // 服务端凭 refreshToken 注销整个会话族（含并发刷新产生的后继令牌），
+    // 因此 accessToken 已过期时退出同样有效，且不影响其他设备。
+    invalidateAuthSession()
+    user.value = null
+    initialized.value = true
+
+    if (!refreshToken) return
+
     try {
-      if (refreshToken && getAccessToken()) {
-        await authApi.logout(refreshToken)
-      }
+      await authApi.logout(refreshToken)
     } catch (error) {
-      console.warn('退出登录请求未成功完成', error)
-    } finally {
-      clearAuthTokens()
-      user.value = null
-      initialized.value = true
+      // 网络抖动时重试一次，尽量确保服务端会话族被注销
+      try {
+        await authApi.logout(refreshToken)
+      } catch {
+        console.warn('退出登录请求未成功完成', error)
+      }
     }
   }
 

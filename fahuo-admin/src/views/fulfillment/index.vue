@@ -65,7 +65,26 @@ const resolutionIssue=ref<ResolutionIssue>('CANCEL')
 const resolutionDecision=ref('CONFIRMED_CANCELLED')
 const resolutionWaybill=ref<Waybill|null>(null)
 const resolutionEvidence=ref(''),resolutionNote=ref('')
-let requestSeq=0,detailSeq=0
+let requestSeq=0,detailSeq=0,waybillSeq=0,packageSeq=0,resolutionSeq=0
+let busyOwner=0,waybillBusyOwner=0,packageSavingOwner=0,resolutionBusyOwner=0
+const detailId=ref<number|null>(null)
+// 弹窗异步守卫：序号+履约任务ID+可见状态都匹配才写入界面
+function isCurrent(seq:number,id:number){return seq===detailSeq&&visible.value&&detailId.value===id}
+function beginBusy(seq:number){busy.value=true;busyOwner=seq}
+function endBusy(seq:number){if(busyOwner===seq){busy.value=false;busyOwner=0}}
+function beginWaybillBusy(seq:number){waybillBusy.value=true;waybillBusyOwner=seq}
+function endWaybillBusy(seq:number){if(waybillBusyOwner===seq){waybillBusy.value=false;waybillBusyOwner=0}}
+function resetWaybillState(){
+  activeParcel.value=null;waybills.value=[];labelAttempts.value=[]
+  selectedCarrier.value='';labelWeight.value=undefined;labelCargo.value='服装';labelRemark.value='';labelRequestKey.value=''
+}
+function closeDetail(){
+  detailSeq++;waybillSeq++;packageSeq++;resolutionSeq++
+  detailId.value=null;detail.value=null;workspace.value=null;address.value=null
+  waybillVisible.value=false;packageEditorVisible.value=false;resolutionVisible.value=false
+  resolutionWaybill.value=null;resetWaybillState()
+}
+function closeWaybill(){waybillSeq++;resolutionSeq++;resolutionVisible.value=false;resolutionWaybill.value=null;resetWaybillState()}
 
 const statusLabels:Record<string,string>={
   WAITING:'待拣货',PICKING:'拣货中',PACKED:'全部包裹已打包',CANCELLED:'已取消',
@@ -107,8 +126,13 @@ async function load(){
 }
 function search(){page.value=1;void load()}
 
-async function open(id:number){
-  const seq=++detailSeq;visible.value=true;detail.value=null;workspace.value=null;address.value=null
+async function open(id:number,preserveSubDialogs=false){
+  const seq=++detailSeq;visible.value=true;detailId.value=id;detail.value=null;workspace.value=null;address.value=null
+  if(!preserveSubDialogs){
+    waybillSeq++;packageSeq++;resolutionSeq++
+    waybillVisible.value=false;packageEditorVisible.value=false;resolutionVisible.value=false
+    resolutionWaybill.value=null;resetWaybillState()
+  }
   try{
     const [detailResponse,packageResponse]=await Promise.all([
       http.get<ApiResponse<Detail>>(base+'/'+id),
@@ -116,35 +140,43 @@ async function open(id:number){
     ])
     if(detailResponse.data.code!=='SUCCESS')throw new Error(detailResponse.data.message)
     if(packageResponse.data.code!=='SUCCESS')throw new Error(packageResponse.data.message)
-    if(seq===detailSeq){
-      detail.value=detailResponse.data.data
-      workspace.value=packageResponse.data.data
+    if(!isCurrent(seq,id))return
+    if(detailResponse.data.data.task.fulfillmentId!==id)throw new Error('履约详情与所选任务不一致，已停止载入')
+    detail.value=detailResponse.data.data
+    workspace.value=packageResponse.data.data
+    // 保留子弹窗刷新时，同步当前包裹快照（仍属同一任务）
+    if(preserveSubDialogs&&activeParcel.value){
+      activeParcel.value=workspace.value.packages.find(x=>x.packageId===activeParcel.value?.packageId)??activeParcel.value
     }
-  }catch(e){if(seq===detailSeq)ElMessage.error(getErrorMessage(e))}
+  }catch(e){if(isCurrent(seq,id))ElMessage.error(getErrorMessage(e))}
 }
 async function revealAddress(){
   const task=detail.value?.task;if(!task||busy.value)return
-  const seq=detailSeq;busy.value=true
+  const seq=detailSeq,id=task.fulfillmentId;beginBusy(seq)
   try{
     const {data}=await http.get<ApiResponse<Address>>('/v1/admin/orders/'+encodeURIComponent(task.orderNo)+'/address')
     if(data.code!=='SUCCESS')throw new Error(data.message)
-    if(seq===detailSeq&&visible.value)address.value=data.data
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+    if(isCurrent(seq,id))address.value=data.data
+  }catch(e){if(isCurrent(seq,id))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(seq)}
 }
 async function startPicking(){
   const task=detail.value?.task;if(!task||busy.value)return
-  busy.value=true
+  const seq=detailSeq,id=task.fulfillmentId;beginBusy(seq)
   try{
-    const {data}=await http.post<ApiResponse<TaskRow>>(base+'/'+task.fulfillmentId+'/start')
+    const {data}=await http.post<ApiResponse<TaskRow>>(base+'/'+id+'/start')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.fulfillmentId!==id)throw new Error('操作结果与所选任务不一致，请刷新核实')
+    if(!isCurrent(seq,id))return
     ElMessage.success('已开始拣货')
-    await refreshCurrent(task.fulfillmentId)
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+    await refreshCurrent(id,seq)
+  }catch(e){if(isCurrent(seq,id))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(seq)}
 }
 function openPackageEditor(parcel?:PackageRow){
-  const current=workspace.value;if(!current)return
+  const current=workspace.value;if(!current||!detail.value)return
+  if(parcel&&!current.packages.some(x=>x.packageId===parcel.packageId)){ElMessage.warning('包裹不属于当前任务，已停止打开');return}
+  packageSeq++
   editingPackageId.value=parcel?.packageId??null
   packageRequestKey.value=parcel? '' : newRequestKey().replaceAll('-','')
   packageWeight.value=parcel?.weightKg??undefined
@@ -166,133 +198,173 @@ function maxPackageQuantity(orderItemId:number):number{
 }
 async function savePackage(){
   const task=detail.value?.task;if(!task||busy.value||packageSaving.value)return
+  const seq=detailSeq,id=task.fulfillmentId,pSeq=packageSeq,editingId=editingPackageId.value
+  if(editingId!==null&&!workspace.value?.packages.some(x=>x.packageId===editingId)){ElMessage.warning('包裹不属于当前任务，已停止保存');return}
   const items:PackageItemCommand[]=Object.entries(packageQuantities.value)
     .filter(([,quantity])=>quantity!==undefined&&quantity>0)
-    .map(([id,quantity])=>({orderItemId:Number(id),quantity:quantity as number}))
+    .map(([itemId,quantity])=>({orderItemId:Number(itemId),quantity:quantity as number}))
   if(items.length===0){ElMessage.error('请至少为一个商品填写数量');return}
   const command:PackageCommand={items,weightKg:packageWeight.value??null}
   const createCommand:CreatePackageCommand={...command,requestKey:packageRequestKey.value}
-  packageSaving.value=true
+  const current=()=>isCurrent(seq,id)&&pSeq===packageSeq&&packageEditorVisible.value
+  packageSaving.value=true;packageSavingOwner=pSeq
   try{
-    const response=editingPackageId.value===null
-      ?await http.post<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages',createCommand)
-      :await http.put<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages/'+editingPackageId.value,command)
+    const response=editingId===null
+      ?await http.post<ApiResponse<PackageWorkspace>>(base+'/'+id+'/packages',createCommand)
+      :await http.put<ApiResponse<PackageWorkspace>>(base+'/'+id+'/packages/'+editingId,command)
     if(response.data.code!=='SUCCESS')throw new Error(response.data.message)
+    if(!current())return
     workspace.value=response.data.data
     packageEditorVisible.value=false
-    ElMessage.success(editingPackageId.value===null?'包裹草稿已创建':'包裹草稿已保存')
-    await refreshCurrent(task.fulfillmentId)
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{packageSaving.value=false}
+    ElMessage.success(editingId===null?'包裹草稿已创建':'包裹草稿已保存')
+    await refreshCurrent(id,seq)
+  }catch(e){if(current())ElMessage.error(getErrorMessage(e))}
+  finally{if(packageSavingOwner===pSeq)packageSaving.value=false}
 }
 async function packPackage(parcel:PackageRow){
   const task=detail.value?.task;if(!task||busy.value)return
+  if(!workspace.value?.packages.some(x=>x.packageId===parcel.packageId)){ElMessage.warning('包裹不属于当前任务，已停止操作');return}
+  const seq=detailSeq,id=task.fulfillmentId,packageId=parcel.packageId
   try{await ElMessageBox.confirm('确认本包裹商品和数量已完成实物复核，并已封装？','完成包裹打包')}catch{return}
-  busy.value=true
+  if(!isCurrent(seq,id)){ElMessage.warning('任务已切换，已中止打包');return}
+  beginBusy(seq)
   try{
-    const {data}=await http.post<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/pack')
+    const {data}=await http.post<ApiResponse<PackageWorkspace>>(base+'/'+id+'/packages/'+packageId+'/pack')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!isCurrent(seq,id))return
     workspace.value=data.data
     ElMessage.success('包裹已完成打包')
-    await refreshCurrent(task.fulfillmentId)
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+    await refreshCurrent(id,seq)
+  }catch(e){if(isCurrent(seq,id))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(seq)}
 }
 async function cancelPackage(parcel:PackageRow){
   const task=detail.value?.task;if(!task||busy.value)return
+  if(!workspace.value?.packages.some(x=>x.packageId===parcel.packageId)){ElMessage.warning('包裹不属于当前任务，已停止操作');return}
+  const seq=detailSeq,id=task.fulfillmentId,packageId=parcel.packageId
   try{await ElMessageBox.confirm('取消后，该包裹占用的商品数量会释放，可重新分配到其他包裹。','取消包裹草稿')}catch{return}
-  busy.value=true
+  if(!isCurrent(seq,id)){ElMessage.warning('任务已切换，已中止取消');return}
+  beginBusy(seq)
   try{
-    const {data}=await http.post<ApiResponse<PackageWorkspace>>(base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/cancel')
+    const {data}=await http.post<ApiResponse<PackageWorkspace>>(base+'/'+id+'/packages/'+packageId+'/cancel')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!isCurrent(seq,id))return
     workspace.value=data.data
     ElMessage.success('包裹草稿已取消')
-    await refreshCurrent(task.fulfillmentId)
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{busy.value=false}
+    await refreshCurrent(id,seq)
+  }catch(e){if(isCurrent(seq,id))ElMessage.error(getErrorMessage(e))}
+  finally{endBusy(seq)}
+}
+// 面单弹窗上下文：详情序号+任务ID+包裹ID+面单弹窗序号
+interface WaybillCtx{seq:number;id:number;packageId:number;wSeq:number}
+function waybillCtx(parcelId?:number):WaybillCtx|null{
+  const task=detail.value?.task,parcel=activeParcel.value
+  if(!task||!parcel||!waybillVisible.value)return null
+  if(parcelId!==undefined&&parcel.packageId!==parcelId)return null
+  if(!workspace.value?.packages.some(x=>x.packageId===parcel.packageId))return null
+  return {seq:detailSeq,id:task.fulfillmentId,packageId:parcel.packageId,wSeq:waybillSeq}
+}
+function waybillCurrent(ctx:WaybillCtx){
+  return isCurrent(ctx.seq,ctx.id)&&ctx.wSeq===waybillSeq&&waybillVisible.value&&activeParcel.value?.packageId===ctx.packageId
+}
+function waybillRowCtx(row:Waybill):WaybillCtx|null{
+  if(row.packageId!==activeParcel.value?.packageId||row.fulfillmentId!==detail.value?.task.fulfillmentId)return null
+  if(!waybills.value.some(x=>x.waybillId===row.waybillId))return null
+  return waybillCtx(row.packageId)
 }
 async function openWaybillManager(parcel:PackageRow){
   const task=detail.value?.task;if(!task)return
+  if(!workspace.value?.packages.some(x=>x.packageId===parcel.packageId)){ElMessage.warning('包裹不属于当前任务，已停止打开');return}
+  waybillSeq++
   activeParcel.value=parcel
+  waybills.value=[];labelAttempts.value=[]
   selectedCarrier.value=''
   labelWeight.value=parcel.weightKg??undefined
   labelCargo.value='服装'
   labelRemark.value=''
   labelRequestKey.value=newRequestKey().replaceAll('-','')
   waybillVisible.value=true
+  const ctx=waybillCtx(parcel.packageId)
   if(!carriers.value.length){
     try{
       const {data}=await http.get<ApiResponse<Carrier[]>>('/v1/admin/logistics/kuaidi100/carriers')
       if(data.code!=='SUCCESS')throw new Error(data.message)
       carriers.value=data.data
-    }catch(e){ElMessage.error(getErrorMessage(e))}
+    }catch(e){if(ctx&&waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
   }
-  await refreshWaybillData()
+  if(ctx&&waybillCurrent(ctx))await refreshWaybillData(ctx)
 }
-async function refreshWaybillData(){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel)return
+async function refreshWaybillData(ctx=waybillCtx()){
+  if(!ctx)return
   try{
     const [waybillResponse,labelResponse]=await Promise.all([
-      http.get<ApiResponse<Waybill[]>>(base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills'),
-      http.get<ApiResponse<LabelAttempt[]>>(base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/label-orders')
+      http.get<ApiResponse<Waybill[]>>(base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills'),
+      http.get<ApiResponse<LabelAttempt[]>>(base+'/'+ctx.id+'/packages/'+ctx.packageId+'/label-orders')
     ])
     if(waybillResponse.data.code!=='SUCCESS')throw new Error(waybillResponse.data.message)
     if(labelResponse.data.code!=='SUCCESS')throw new Error(labelResponse.data.message)
-    waybills.value=waybillResponse.data.data
+    if(!waybillCurrent(ctx))return
+    waybills.value=waybillResponse.data.data.filter(x=>x.fulfillmentId===ctx.id&&x.packageId===ctx.packageId)
     labelAttempts.value=labelResponse.data.data
-  }catch(e){ElMessage.error(getErrorMessage(e))}
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
 }
 async function applyPackageLabel(){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
-  waybillBusy.value=true
+  const ctx=waybillCtx()
+  if(!ctx||waybillBusy.value)return
+  const payload={carrierCode:selectedCarrier.value||null,requestKey:labelRequestKey.value,
+    weight:labelWeight.value??null,cargo:labelCargo.value,remark:labelRemark.value||null}
+  beginWaybillBusy(ctx.wSeq)
   try{
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybill',
-      {carrierCode:selectedCarrier.value||null,requestKey:labelRequestKey.value,
-       weight:labelWeight.value??null,cargo:labelCargo.value,remark:labelRemark.value||null}
-    )
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybill',payload)
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.fulfillmentId!==ctx.id||data.data.packageId!==ctx.packageId)throw new Error('面单结果与所选包裹不一致，请刷新核实')
+    if(!waybillCurrent(ctx))return
     ElMessage.success('包裹电子面单申请已处理')
     labelRequestKey.value=newRequestKey().replaceAll('-','')
-    await refreshWaybillData()
-    await open(task.fulfillmentId)
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    await refreshWaybillData(ctx)
+    if(waybillCurrent(ctx))await refreshCurrent(ctx.id,ctx.seq,true)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 async function reconcilePackageLabel(attempt:LabelAttempt){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
-  waybillBusy.value=true
+  const ctx=waybillCtx()
+  if(!ctx||waybillBusy.value)return
+  if(!labelAttempts.value.some(x=>x.labelOrderId===attempt.labelOrderId)){ElMessage.warning('面单申请不属于当前包裹，已停止核对');return}
+  beginWaybillBusy(ctx.wSeq)
   try{
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/label-orders/'+attempt.labelOrderId+'/reconcile')
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/label-orders/'+attempt.labelOrderId+'/reconcile')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.fulfillmentId!==ctx.id||data.data.packageId!==ctx.packageId)throw new Error('面单结果与所选包裹不一致，请刷新核实')
+    if(!waybillCurrent(ctx))return
     ElMessage.success('原面单申请已核对')
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    await refreshWaybillData(ctx)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 async function cancelPackageWaybill(row:Waybill){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
+  const ctx=waybillRowCtx(row)
+  if(!ctx||waybillBusy.value)return
   try{await ElMessageBox.confirm('将向快递100提交该包裹运单取消请求。结果未知时包裹不会解锁。','取消包裹电子面单')}catch{return}
-  waybillBusy.value=true
+  if(!waybillCurrent(ctx)){ElMessage.warning('包裹已切换，已中止取消面单');return}
+  beginWaybillBusy(ctx.wSeq)
   try{
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/cancel',
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills/'+row.waybillId+'/cancel',
       {note:'仓库包裹取消面单'})
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!waybillCurrent(ctx))return
     ElMessage.success('取消请求已处理')
-    await refreshWaybillData()
+    await refreshWaybillData(ctx)
   }catch(e){
-    await refreshWaybillData()
-    ElMessage.error(getErrorMessage(e))
+    if(waybillCurrent(ctx)){await refreshWaybillData(ctx);ElMessage.error(getErrorMessage(e))}
   }
-  finally{waybillBusy.value=false}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 function openWaybillResolution(row:Waybill,issue:ResolutionIssue){
+  if(!waybillRowCtx(row)){ElMessage.warning('运单不属于当前包裹，已停止打开');return}
+  resolutionSeq++
   resolutionWaybill.value=row
   resolutionIssue.value=issue
   resolutionDecision.value=issue==='CANCEL'?'CONFIRMED_CANCELLED':'CONFIRMED_PRINTED'
@@ -301,99 +373,119 @@ function openWaybillResolution(row:Waybill,issue:ResolutionIssue){
   resolutionVisible.value=true
 }
 async function submitWaybillResolution(){
-  const task=detail.value?.task,parcel=activeParcel.value,row=resolutionWaybill.value
-  if(!task||!parcel||!row||resolutionBusy.value)return
-  if(resolutionEvidence.value.trim().length<6||resolutionNote.value.trim().length<8){
+  const row=resolutionWaybill.value
+  if(!row||resolutionBusy.value)return
+  const ctx=waybillRowCtx(row)
+  if(!ctx){ElMessage.warning('运单不属于当前包裹，已停止提交');return}
+  const rSeq=resolutionSeq,issue=resolutionIssue.value
+  const payload={decision:resolutionDecision.value,evidenceReference:resolutionEvidence.value.trim(),note:resolutionNote.value.trim()}
+  if(payload.evidenceReference.length<6||payload.note.length<8){
     ElMessage.warning('请填写至少6位外部凭证编号和8字核实说明')
     return
   }
-  resolutionBusy.value=true
+  const current=()=>waybillCurrent(ctx)&&rSeq===resolutionSeq&&resolutionVisible.value&&resolutionWaybill.value?.waybillId===row.waybillId
+  resolutionBusy.value=true;resolutionBusyOwner=rSeq
   try{
-    const endpoint=resolutionIssue.value==='CANCEL'?'cancel/reconcile':'print/reconcile'
+    const endpoint=issue==='CANCEL'?'cancel/reconcile':'print/reconcile'
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/'+endpoint,
-      {decision:resolutionDecision.value,evidenceReference:resolutionEvidence.value.trim(),note:resolutionNote.value.trim()}
-    )
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills/'+row.waybillId+'/'+endpoint,payload)
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.fulfillmentId!==ctx.id||data.data.packageId!==ctx.packageId)throw new Error('核对结果与所选包裹不一致，请刷新核实')
+    if(!current())return
     ElMessage.success('人工核对结果已记录')
     resolutionVisible.value=false
     resolutionWaybill.value=null
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{resolutionBusy.value=false}
+    await refreshWaybillData(ctx)
+  }catch(e){if(current())ElMessage.error(getErrorMessage(e))}
+  finally{if(resolutionBusyOwner===rSeq)resolutionBusy.value=false}
 }
 async function confirmPackagePrint(row:Waybill,provider:boolean){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
-  waybillBusy.value=true
+  const ctx=waybillRowCtx(row)
+  if(!ctx||waybillBusy.value)return
+  beginWaybillBusy(ctx.wSeq)
   try{
     const mode=provider?'provider':'local'
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/print/'+mode)
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills/'+row.waybillId+'/print/'+mode)
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!waybillCurrent(ctx))return
     ElMessage.success('已记录面单打印确认')
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    await refreshWaybillData(ctx)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 async function reprintPackageWaybill(row:Waybill){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
-  waybillBusy.value=true
+  const ctx=waybillRowCtx(row)
+  if(!ctx||waybillBusy.value)return
+  beginWaybillBusy(ctx.wSeq)
   try{
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/print/reprint')
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills/'+row.waybillId+'/print/reprint')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!waybillCurrent(ctx))return
     ElMessage.success('已提交快递100复打请求')
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    await refreshWaybillData(ctx)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 async function syncPackageTracking(row:Waybill){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
-  waybillBusy.value=true
+  const ctx=waybillRowCtx(row)
+  if(!ctx||waybillBusy.value)return
+  beginWaybillBusy(ctx.wSeq)
   try{
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/track/sync')
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills/'+row.waybillId+'/track/sync')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!waybillCurrent(ctx))return
     ElMessage.success(data.data.syncStatus==='SUCCESS'?'物流轨迹已更新':'物流轨迹查询未成功，请查看异常信息')
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    await refreshWaybillData(ctx)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 async function retryPackageTracking(row:Waybill){
-  const task=detail.value?.task,parcel=activeParcel.value
-  if(!task||!parcel||waybillBusy.value)return
-  waybillBusy.value=true
+  const ctx=waybillRowCtx(row)
+  if(!ctx||waybillBusy.value)return
+  beginWaybillBusy(ctx.wSeq)
   try{
     const {data}=await http.post<ApiResponse<{id:number;status:string;attemptCount:number;maxAttempts:number}>>(
-      base+'/'+task.fulfillmentId+'/packages/'+parcel.packageId+'/waybills/'+row.waybillId+'/subscription-retry')
+      base+'/'+ctx.id+'/packages/'+ctx.packageId+'/waybills/'+row.waybillId+'/subscription-retry')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(!waybillCurrent(ctx))return
     ElMessage.success('包裹物流订阅已重新排队')
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    await refreshWaybillData(ctx)
+  }catch(e){if(waybillCurrent(ctx))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(ctx.wSeq)}
 }
 async function shipPackage(parcel?:PackageRow){
   const task=detail.value?.task,target=parcel??activeParcel.value
   if(!task||!target||waybillBusy.value)return
+  if(!workspace.value?.packages.some(x=>x.packageId===target.packageId)){ElMessage.warning('包裹不属于当前任务，已停止发货');return}
+  const seq=detailSeq,id=task.fulfillmentId,packageId=target.packageId
+  const ctx=waybillVisible.value&&activeParcel.value?.packageId===packageId?waybillCtx(packageId):null
+  const wSeq=waybillSeq
   try{await ElMessageBox.confirm('确认该包裹已交给快递员，并且面单打印完成？确认后将记录该包裹发货。','确认包裹发货')}catch{return}
-  waybillBusy.value=true
+  if(!isCurrent(seq,id)||(ctx&&!waybillCurrent(ctx))){ElMessage.warning('任务或包裹已切换，已中止发货');return}
+  beginWaybillBusy(wSeq)
   try{
     const {data}=await http.post<ApiResponse<Waybill>>(
-      base+'/'+task.fulfillmentId+'/packages/'+target.packageId+'/ship')
+      base+'/'+id+'/packages/'+packageId+'/ship')
     if(data.code!=='SUCCESS')throw new Error(data.message)
+    if(data.data.fulfillmentId!==id||data.data.packageId!==packageId)throw new Error('发货结果与所选包裹不一致，请刷新核实')
+    if(!isCurrent(seq,id))return
     ElMessage.success('包裹已确认发货')
-    await refreshCurrent(task.fulfillmentId)
-    activeParcel.value=workspace.value?.packages.find(x=>x.packageId===target.packageId)??target
-    await refreshWaybillData()
-  }catch(e){ElMessage.error(getErrorMessage(e))}
-  finally{waybillBusy.value=false}
+    const refreshed=await refreshCurrent(id,seq,!!ctx)
+    if(refreshed&&ctx&&waybillVisible.value&&activeParcel.value?.packageId===packageId){
+      // refreshCurrent 已递增 detailSeq，按新序号刷新面单数据
+      await refreshWaybillData({seq:detailSeq,id,packageId,wSeq:waybillSeq})
+    }
+  }catch(e){if(isCurrent(seq,id))ElMessage.error(getErrorMessage(e))}
+  finally{endWaybillBusy(wSeq)}
 }
-async function refreshCurrent(id:number){
+async function refreshCurrent(id:number,seq=detailSeq,preserveSubDialogs=false):Promise<boolean>{
   await load()
-  if(visible.value)await open(id)
+  if(!isCurrent(seq,id))return false
+  await open(id,preserveSubDialogs)
+  return detailId.value===id&&visible.value
 }
 function formatStatus(status:string){return statusLabels[status]||status}
 function tagType(status:string):'success'|'warning'|'info'|'danger'{
@@ -457,7 +549,7 @@ onMounted(async()=>{
       layout="total,prev,pager,next" style="margin-top:16px" @current-change="load"
     />
 
-    <el-dialog v-model="visible" title="仓库履约与包裹管理" width="min(1100px,96vw)" @closed="detailSeq++;detail=null;workspace=null">
+    <el-dialog v-model="visible" title="仓库履约与包裹管理" width="min(1100px,96vw)" @closed="closeDetail">
       <template v-if="detail&&workspace">
         <el-descriptions :column="2" border>
           <el-descriptions-item label="订单号">{{detail.task.orderNo}}</el-descriptions-item>
@@ -534,7 +626,7 @@ onMounted(async()=>{
       </template>
     </el-dialog>
 
-    <el-dialog v-model="waybillVisible" title="包裹电子面单与发货" width="min(1050px,96vw)" append-to-body>
+    <el-dialog v-model="waybillVisible" title="包裹电子面单与发货" width="min(1050px,96vw)" append-to-body @closed="closeWaybill">
       <template v-if="activeParcel&&detail">
         <el-descriptions :column="2" border>
           <el-descriptions-item label="包裹编号">{{activeParcel.packageNo}}</el-descriptions-item>
@@ -602,7 +694,7 @@ onMounted(async()=>{
       <template #footer><el-button @click="waybillVisible=false">关闭</el-button></template>
     </el-dialog>
 
-    <el-dialog v-model="resolutionVisible" :title="resolutionIssue==='CANCEL'?'人工核对面单取消结果':'人工核对面单打印结果'" width="min(560px,94vw)" append-to-body>
+    <el-dialog v-model="resolutionVisible" :title="resolutionIssue==='CANCEL'?'人工核对面单取消结果':'人工核对面单打印结果'" width="min(560px,94vw)" append-to-body @closed="resolutionSeq++;resolutionWaybill=null">
       <el-alert title="必须先在快递100后台或实际打印设备核实结果，再录入外部凭证。系统会记录操作人、核对结论和说明；不得凭猜测解除未知状态。" type="warning" :closable="false"/>
       <el-form label-width="105px" style="margin-top:16px">
         <el-form-item label="核对结论">
@@ -630,7 +722,7 @@ onMounted(async()=>{
       </template>
     </el-dialog>
 
-    <el-dialog v-model="packageEditorVisible" :title="editingPackageId===null?'新增包裹草稿':'编辑包裹草稿'" width="min(850px,94vw)" append-to-body>
+    <el-dialog v-model="packageEditorVisible" :title="editingPackageId===null?'新增包裹草稿':'编辑包裹草稿'" width="min(850px,94vw)" append-to-body @closed="packageSeq++">
       <el-alert title="每件商品的可分配上限为本仓原分配数量减去其他未取消包裹已占用数量。数量填 0 表示本包裹不装该商品。" type="info" :closable="false"/>
       <el-form label-width="110px" style="margin-top:14px">
         <el-form-item label="包裹重量(kg)">
