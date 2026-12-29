@@ -31,8 +31,9 @@ export interface ShareLinkSavePayload {
 }
 
 export type ShareOrderStatus = 'PENDING_PAYMENT' | 'PENDING_REVIEW' | 'PRICE_CONFIRMING' | 'APPROVED' | 'PAID' | 'REJECTED' | 'EXPIRED' | 'CANCELLED'
-export interface ShareOrderSku { skuId: number; skuCode: string; colorName?: string | null; sizeName?: string | null; availableQuantity?: number }
+export interface ShareOrderSku { skuId: number; skuCode: string; colorName?: string | null; sizeName?: string | null; availableQuantity?: number; referencePrice?: number | null }
 export interface ShareOrder {
+  skuId?: number | null
   id: number
   shareOrderNo?: string
   shareLinkId?: number

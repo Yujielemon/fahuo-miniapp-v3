@@ -493,3 +493,76 @@ test('share details work before approval and link to the matching formal order',
  detail.openOrder()
  assert.equal(nav,'/pages/order-detail/index?orderNo=ORDER-2')
 })
+
+test('share submission only allows available variants and never auto-pays a duplicate',async t=>{
+ const api=require(root+'/api/share-order')
+ const {linkView,validateAmount}=require(root+'/utils/share-order')
+ assert.equal(validateAmount('21474836.48').ok,false)
+ assert.equal(validateAmount('21474836.47').ok,true)
+ const p=page('/pages/share-order/index.js')
+ const link=linkView({productName:'商品',variants:[{skuId:1,available:false},{skuId:2,available:true,sizeName:'M'}]})
+ p.setData({link,code:'abcdefghijkl',amount:'88',selectedAddressId:3,
+  addresses:[{id:3,recipientName:'张三',phone:'13800138000',province:'浙江',city:'杭州',district:'西湖',detailAddress:'测试路'}]})
+ p.selectVariant({currentTarget:{dataset:{id:1}}})
+ assert.equal(p.data.selectedSkuId,null)
+ p.selectVariant({currentTarget:{dataset:{id:2}}})
+ let submitted,paid=false,confirmation=''
+ t.mock.method(api,'createShareOrder',async data=>{
+  submitted=data
+  return ok({duplicate:true,order:{id:7,amountInput:12,status:'PENDING_PAYMENT'}})
+ })
+ const orderPage=page('/pages/share-order/index.js')
+ orderPage.setData(p.data)
+ orderPage.ensureLogin=async()=>{}
+ orderPage.pay=async()=>{paid=true}
+ wx.showModal=o=>{confirmation=o.content;o.success({confirm:true})}
+ t.after(()=>{delete wx.showModal})
+ await orderPage.submit()
+ assert.match(confirmation,/88.00/)
+ assert.match(confirmation,/测试路/)
+ assert.equal(submitted.skuId,2)
+ assert.equal(submitted.amount,'88.00')
+ assert.equal(orderPage.data.displayOrder.amountDueText,'12.00')
+ assert.equal(paid,false)
+})
+
+test('share payment verifies server amount, order and phase before launching',async t=>{
+ const api=require(root+'/api/share-order')
+ const launch={shareOrderId:9,status:'PENDING_PAYMENT',purpose:'INITIAL',amountDue:25,mock:true}
+ t.mock.method(api,'startSharePayment',async()=>ok(launch))
+ let calls=0
+ t.mock.method(api,'mockSharePaySuccess',async()=>{calls++;return ok({shareOrderId:9,status:'PENDING_REVIEW'})})
+ const modulePath=require.resolve(root+'/utils/share-payment')
+ delete require.cache[modulePath]
+ t.after(()=>{delete require.cache[modulePath]})
+ const {payShareOrder,paymentMessage}=require(modulePath)
+ await assert.rejects(payShareOrder(8,'25.00','PENDING_PAYMENT'))
+ await assert.rejects(payShareOrder(9,'24.00','PENDING_PAYMENT'))
+ launch.purpose='PRICE_DIFF'
+ await assert.rejects(payShareOrder(9,'25.00','PENDING_PAYMENT'))
+ assert.equal(calls,0)
+ launch.purpose='INITIAL'
+ assert.equal((await payShareOrder(9,'25.00','PENDING_PAYMENT')).status,'PENDING_REVIEW')
+ assert.equal(calls,1)
+ assert.match(paymentMessage({status:'PENDING_PAYMENT'}),/请勿重复支付/)
+})
+
+test('price difference displays the net amount and waits for confirmation',async t=>{
+ const {shareOrderView}=require(root+'/utils/share-order')
+ const raw={id:47,status:'PRICE_CONFIRMING',paidAmount:80,amountApproved:90,freight:5,reviewRemark:'运费调整'}
+ const settled=shareOrderView({...raw,paidAmount:95,priceConfirmedAt:'2026-01-01'})
+ assert.ok(settled.converting)
+ assert.equal(settled.canPay,false)
+ assert.equal(settled.canCancel,false)
+ const api=require(root+'/api/share-order')
+ const confirm=t.mock.method(api,'confirmSharePrice',async()=>ok(raw))
+ const orders=page('/pages/orders/index.js')
+ orders.setData({shareOrders:[shareOrderView(raw)]})
+ let message
+ wx.showModal=o=>{message=o.content;o.success({confirm:false})}
+ t.after(()=>{delete wx.showModal})
+ await orders.confirmPrice({currentTarget:{dataset:{id:47,accept:'true'}}})
+ assert.match(message,/补差 ¥15.00/)
+ assert.match(message,/运费调整/)
+ assert.equal(confirm.mock.callCount(),0)
+})

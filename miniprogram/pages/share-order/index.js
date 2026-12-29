@@ -4,7 +4,7 @@ const { loginWithWechatCode } = require('../../api/auth')
 const { getAccessToken, storeAuthSession } = require('../../utils/request')
 const { payload } = require('../../utils/catalog')
 const { validateAmount, linkView, shareOrderView } = require('../../utils/share-order')
-const { payShareOrder } = require('../../utils/share-payment')
+const { payShareOrder, paymentMessage } = require('../../utils/share-payment')
 const env = require('../../config/env')
 
 const emptyManual = () => ({ recipientName: '', phone: '', province: '', city: '', district: '', detailAddress: '', postalCode: '' })
@@ -21,7 +21,7 @@ Page({
   data: {
     code: '', loading: true, submitting: false, paying: false, error: '', invalid: false,
     link: null, existingOrder: null, submittedOrder: null, displayOrder: null,
-    amount: '', requestedColor: '', requestedSize: '', remark: '',
+    amount: '', selectedSkuId: null, remark: '',
     addresses: [], selectedAddressId: null, addressSource: 'EXISTING',
     manual: emptyManual(), manualVisible: false,
     merchantWechatId: env.merchantWechatId || '',
@@ -30,7 +30,10 @@ Page({
     this.setData({ code: (options && options.code) || '' })
     return this.load()
   },
-  onShow() { this._hidden = false },
+  onShow() {
+    if (this._refreshOnReturn) { this._refreshOnReturn = false; this.load() }
+    this._hidden = false
+  },
   onHide() { this._hidden = true },
   async ensureLogin() {
     if (getAccessToken()) return
@@ -44,22 +47,15 @@ Page({
       await this.ensureLogin()
       const link = linkView(payload(await getShareLink(this.data.code)))
       if (!link || !link.valid) { this.setData({ loading: false, invalid: true, link: null }); return }
-      this.setData({ link, existingOrder: link.existingOrder, displayOrder: link.existingOrder || null, loading: false })
-      await Promise.all([this.loadAddresses(), this.loadExisting()])
+      if (this.data.displayOrder && !link.existingOrder) this._idempotencyKey = null
+      this.setData({ link, existingOrder: link.existingOrder, displayOrder: link.existingOrder,
+        submittedOrder: null, selectedSkuId: null, loading: false })
+      if (!link.existingOrder) await this.loadAddresses()
     } catch (e) {
       // 链接不存在/停用/过期后端以 404/410 返回时按失效处理，不暴露商品信息
       if (e && (e.statusCode === 404 || e.statusCode === 410)) this.setData({ loading: false, invalid: true })
       else this.setData({ loading: false, error: (e && e.message) || '加载失败，请重试' })
     }
-  },
-  async loadExisting() {
-    // 落地接口不回已有单：从我的分享单里找同商品的活单提示原单（Q6）
-    try {
-      const rows = payload(await listMyShareOrders())
-      const live = (Array.isArray(rows) ? rows : []).map(shareOrderView).filter(Boolean)
-        .find(o => ['PENDING_PAYMENT', 'PENDING_REVIEW', 'PRICE_CONFIRMING', 'APPROVED'].includes(o.status) && o.productName === this.data.link.productName)
-      if (live) this.setData({ existingOrder: live, displayOrder: this.data.submittedOrder || live })
-    } catch (_) {}
   },
   async loadAddresses() {
     try {
@@ -71,8 +67,10 @@ Page({
   },
   inputAmount(e) { this.setData({ amount: e.detail.value }) },
   inputRemark(e) { this.setData({ remark: e.detail.value }) },
-  inputColor(e) { this.setData({ requestedColor: e.detail.value }) },
-  inputSize(e) { this.setData({ requestedSize: e.detail.value }) },
+  selectVariant(e) {
+    const option = this.data.link.variants.find(v => String(v.skuId) === String(e.currentTarget.dataset.id))
+    if (option && option.available) this.setData({ selectedSkuId: option.skuId })
+  },
   inputManual(e) {
     const field = e.currentTarget.dataset.field
     this.setData({ ['manual.' + field]: e.detail.value, addressSource: this.data.addressSource === 'WECHAT_IMPORT' ? 'WECHAT_IMPORT' : 'MANUAL' })
@@ -105,8 +103,8 @@ Page({
   async submit() {
     if (this.data.submitting) return
     const checked = validateAmount(this.data.amount)
-    if (!this.data.requestedColor.trim()) { wx.showToast({ title: '请填写颜色', icon: 'none' }); return }
-    if (!this.data.requestedSize.trim()) { wx.showToast({ title: '请填写尺码', icon: 'none' }); return }
+    const variant = this.data.link.variants.find(v => v.available && v.skuId === this.data.selectedSkuId)
+    if (!variant) { wx.showToast({ title: '请选择可购买的规格', icon: 'none' }); return }
     if (!checked.ok) { wx.showToast({ title: checked.message, icon: 'none' }); return }
     const useManual = this.data.manualVisible || !this.data.selectedAddressId
     if (useManual) {
@@ -115,6 +113,16 @@ Page({
     }
     this.setData({ submitting: true })
     try {
+      const address = useManual ? this.data.manual : this.data.addresses.find(a => a.id === this.data.selectedAddressId)
+      if (!address) throw new Error('请选择收货地址')
+      const confirmed = await new Promise(resolve => wx.showModal({
+        title: '确认分享单',
+        content: [this.data.link.productName, variant.label + ' × 1', '预付 ¥' + checked.amount + '，审核后多退少补',
+          address.recipientName + ' ' + address.phone,
+          address.province + address.city + address.district + address.detailAddress].join('\n'),
+        confirmText: '确认支付', success: r => resolve(r.confirm), fail: () => resolve(false),
+      }))
+      if (!confirmed) return
       await this.ensureLogin()
       // 后端契约：地址字段平铺（recipientName/detailAddress 等现有风格），
       // addressSource 仅 WECHAT_IMPORT/MANUAL，已有地址只传 addressId；
@@ -123,8 +131,7 @@ Page({
       const body = {
         shareCode: this.data.code,
         amount: checked.amount,
-        requestedColor: this.data.requestedColor.trim(),
-        requestedSize: this.data.requestedSize.trim(),
+        skuId: variant.skuId,
         remark: this.data.remark.trim(),
         idempotencyKey: this._idempotencyKey,
       }
@@ -132,37 +139,40 @@ Page({
       else body.addressId = this.data.selectedAddressId
       const result = payload(await createShareOrder(body))
       const order = shareOrderView(result.order || result)
-      this.setData({ submittedOrder: order, existingOrder: order, displayOrder: order })
-      // 先付款后审核：提交后直接拉起支付，付款成功才进入待审核；
-      // 未付/取消保持待付款，可在下方或「我的订单」继续付款。
-      if (order && order.canPay) await this.pay(order.id)
-      else if (result.duplicate) wx.showToast({ title: '已有进行中的分享单', icon: 'none' })
+      this.setData({ submittedOrder: result.duplicate ? null : order, existingOrder: order, displayOrder: order })
+      if (result.duplicate) {
+        wx.showToast({ title: '已返回原单，请核对后操作', icon: 'none' })
+        return
+      }
+      if (order && order.canPay && order.amountDueText === checked.amount) await this.pay()
     } catch (e) {
-      if (e && e.statusCode === 409) { wx.showToast({ title: '已有进行中的分享单', icon: 'none' }); await this.load() }
+      if (e && e.statusCode === 409) { wx.showToast({ title: e.message || '订单状态已变化，请刷新', icon: 'none' }); await this.load() }
       else wx.showToast({ title: (e && e.message) || '提交失败，请重试', icon: 'none', duration: 2500 })
     } finally { this.setData({ submitting: false }) }
   },
-  async pay(id) {
-    const orderId = id || (this.data.displayOrder && this.data.displayOrder.id)
-    if (!orderId || this.data.paying) return
+  async pay() {
+    const order = this.data.displayOrder
+    if (!order || !order.canPay || this.data.paying) return
     this.setData({ paying: true })
     try {
-      const status = await payShareOrder(orderId)
-      await this.loadExisting()
-      const order = this.data.existingOrder
-      if (order) this.setData({ submittedOrder: order, displayOrder: order })
-      if (status && status.status === 'PENDING_REVIEW')
-        wx.showToast({ title: '付款成功，等待商家审核', icon: 'success' })
-      else if (status && status.status === 'PAID')
-        wx.showToast({ title: '付款成功，等待发货', icon: 'success' })
-      else
-        wx.showToast({ title: '尚未付款，可继续付款', icon: 'none' })
+      const status = await payShareOrder(order.id, order.amountDueText, order.status)
+      wx.showToast({ title: paymentMessage(status), icon: 'none', duration: 2500 })
     } catch (e) {
-      wx.showToast({ title: (e && e.message) || '支付未完成，可继续付款', icon: 'none', duration: 2500 })
-    } finally { this.setData({ paying: false }) }
+      wx.showToast({ title: e.message || '请先核实订单状态', icon: 'none', duration: 2500 })
+    } finally {
+      try {
+        const rows = payload(await listMyShareOrders())
+        const latest = rows.find(row => String(row.id) === String(order.id))
+        if (latest) this.setData({ displayOrder: shareOrderView(latest) })
+        else await this.load()
+      } catch (_) {
+        this.setData({ error: '订单状态待核实，请刷新后再操作' })
+      }
+      this.setData({ paying: false })
+    }
   },
   continuePay() { return this.pay() },
-  goMyShareOrders() { wx.navigateTo({ url: '/pages/orders/index' }) },
+  goMyShareOrders() { this._refreshOnReturn = true; wx.navigateTo({ url: '/pages/orders/index' }) },
   copyMerchantWechat() { if (this.data.merchantWechatId) wx.setClipboardData({ data: this.data.merchantWechatId }) },
   onShareAppMessage() {
     const link = this.data.link

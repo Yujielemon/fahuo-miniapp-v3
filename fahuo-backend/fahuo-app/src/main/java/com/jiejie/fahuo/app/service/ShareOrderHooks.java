@@ -173,6 +173,28 @@ final class ShareOrderHooks {
         return true;
     }
 
+    static void enqueuePaymentRefund(JdbcTemplate jdbc, long merchantId, long shareOrderId,
+                                     Long customerId, long paymentId, BigDecimal part, String reason) {
+        String outRefundNo = "SHR" + shareOrderId + "-"
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
+        jdbc.update("""
+                INSERT INTO share_payment_refund
+                    (merchant_id, share_order_id, share_payment_id, out_refund_no,
+                     amount, reason, status)
+                VALUES (?,?,?,?,?,?,'PENDING')
+                """, merchantId, shareOrderId, paymentId, outRefundNo, part, reason);
+        log(jdbc, merchantId, shareOrderId, null, customerId, "SYSTEM", null,
+                "REFUND_QUEUED", reason + " 退款" + part + " 退款单号" + outRefundNo);
+    }
+
+    static boolean hasOpenAttempt(JdbcTemplate jdbc, long merchantId, long id) {
+        return Boolean.TRUE.equals(jdbc.query("""
+                SELECT id FROM share_payment_transaction
+                WHERE merchant_id=? AND share_order_id=? AND status IN ('CREATING','PREPAY','UNKNOWN')
+                LIMIT 1 FOR UPDATE
+                """, (org.springframework.jdbc.core.ResultSetExtractor<Boolean>) r -> r.next(), merchantId, id));
+    }
+
     /**
      * V52: queues a refund of {@code amount} against the share order's
      * successful prepayments (latest payment first, split across payments
@@ -209,16 +231,7 @@ final class ShareOrderHooks {
             BigDecimal refundable = (BigDecimal) payment[1];
             if (refundable.signum() <= 0) continue;
             BigDecimal part = remaining.min(refundable);
-            String outRefundNo = "SHR" + shareOrderId + "-"
-                    + UUID.randomUUID().toString().replace("-", "").substring(0, 16).toUpperCase();
-            jdbc.update("""
-                    INSERT INTO share_payment_refund
-                        (merchant_id, share_order_id, share_payment_id, out_refund_no,
-                         amount, reason, status)
-                    VALUES (?,?,?,?,?,?,'PENDING')
-                    """, merchantId, shareOrderId, payment[0], outRefundNo, part, reason);
-            log(jdbc, merchantId, shareOrderId, null, customerId, "SYSTEM", null,
-                    "REFUND_QUEUED", reason + " 退款" + part + " 退款单号" + outRefundNo);
+            enqueuePaymentRefund(jdbc, merchantId, shareOrderId, customerId, (Long) payment[0], part, reason);
             remaining = remaining.subtract(part);
         }
         if (remaining.signum() > 0)

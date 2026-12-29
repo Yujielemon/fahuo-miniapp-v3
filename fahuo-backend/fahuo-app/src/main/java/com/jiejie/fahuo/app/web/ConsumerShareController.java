@@ -22,11 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.math.BigDecimal;
 import java.util.List;
 
-/**
- * Consumer share-card endpoints. The landing page only ever receives the
- * product name/image and link status - no specification, style code,
- * stock or price (design C4/Q2).
- */
+/** Share cards expose selectable variants without internal prices or stock counts. */
 @RestController
 @Validated
 @RequestMapping("/api/v1/consumer")
@@ -106,8 +102,7 @@ public class ConsumerShareController {
             @DecimalMin(value = "0.01", message = "金额须大于0")
             @Digits(integer = 10, fraction = 2, message = "金额最多两位小数")
             BigDecimal amount,
-            @NotBlank @Size(max = 64) String requestedColor,
-            @NotBlank @Size(max = 64) String requestedSize,
+            Long skuId,
             @Size(max = 500) String remark,
             @NotBlank @Pattern(regexp = "^[A-Za-z0-9._:-]{8,64}$") String idempotencyKey,
             Long addressId,
@@ -121,7 +116,7 @@ public class ConsumerShareController {
             @Size(max = 16) String postalCode
     ) {
         ShareOrderService.SubmitCommand toCommand() {
-            return new ShareOrderService.SubmitCommand(shareCode, amount, requestedColor, requestedSize, remark,
+            return new ShareOrderService.SubmitCommand(shareCode, amount, skuId, remark,
                     idempotencyKey, addressId, addressSource, recipientName, phone,
                     province, city, district, detailAddress, postalCode);
         }

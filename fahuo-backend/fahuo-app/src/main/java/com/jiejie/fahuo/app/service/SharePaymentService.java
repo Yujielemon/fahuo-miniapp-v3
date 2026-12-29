@@ -40,10 +40,9 @@ import java.util.function.Supplier;
  * notifications are routed here by out_trade_no lookup.
  *
  * Settlement is only ever driven by a verified WeChat notification or a
- * server-side query, never by the miniapp callback. A verified payment
- * that lands after the local deadline/cancellation still moves the share
- * order to PENDING_REVIEW (money taken must surface for review/refund,
- * never vanish), mirroring the sales-order PAYMENT_REVIEW spirit.
+ * server-side query, never by the miniapp callback.
+ * Late or extra receipts with no matching payable state are refunded
+ * against the exact transaction without reopening a cancelled order.
  *
  * Mock payment (fahuo.share.mock-payment-enabled, default false) exists
  * for the test environment while WeChat Pay is not yet integrated; it
@@ -141,9 +140,19 @@ public class SharePaymentService {
                 return launch(row, purpose, false, "支付结果正在核实，请稍后刷新", null);
             latest = latestAttempt(row);
             if (latest != null && "PREPAY".equals(latest.status()) && latest.payloadJson() != null
-                    && latest.amount().compareTo(amountDue(row, purpose)) == 0)
-                return launch(row, purpose, true, "请继续完成微信支付",
-                        readParams(latest.payloadJson()));
+                    && latest.purpose().equals(purpose)
+                    && latest.amount().compareTo(amountDue(row, purpose)) == 0) {
+                final Attempt reuse = latest;
+                return inTx(() -> {
+                    ShareRow current = lockShare(reuse.merchantId(), shareOrderId);
+                    if (!purpose.equals(purposeOf(current)) || current.paymentDeadlineAt() == null
+                            || !current.paymentDeadlineAt().isAfter(now())
+                            || !"PREPAY".equals(lockAttempt(reuse.id()).status()))
+                        return launch(current, null, false, "请刷新订单", null);
+                    shareOrders.checkPaymentStock(reuse.merchantId(), shareOrderId);
+                    return launch(current, purpose, true, "请继续完成微信支付", readParams(reuse.payloadJson()));
+                });
+            }
         }
 
         Attempt attempt = inTx(() -> createAttempt(principal, shareOrderId, purpose));
@@ -159,7 +168,7 @@ public class SharePaymentService {
         String purpose = purposeOf(row);
         if (purpose != null && wechat.isEnabled()) {
             Attempt latest = latestAttempt(row);
-            if (latest != null && List.of("PREPAY", "UNKNOWN").contains(latest.status())) {
+            if (latest != null && List.of("PREPAY", "UNKNOWN", "CREATING").contains(latest.status())) {
                 reconcileAttempt(latest);
                 row = loadOwned(principal, shareOrderId);
                 purpose = purposeOf(row);
@@ -211,7 +220,7 @@ public class SharePaymentService {
     public void verifyBeforeCancel(ConsumerPrincipal principal, long shareOrderId) {
         requireActiveCustomer(principal);
         ShareRow row = loadOwned(principal, shareOrderId);
-        if (!"PENDING_PAYMENT".equals(row.status())) return;
+        if (!List.of("PENDING_PAYMENT", "PRICE_CONFIRMING").contains(row.status())) return;
         List<Attempt> attempts = jdbc.query("""
                 SELECT id, merchant_id, share_order_id, customer_id, purpose, out_trade_no,
                        amount, status, request_payment_payload, transaction_id, created_at
@@ -220,6 +229,8 @@ public class SharePaymentService {
                 """, (r, n) -> mapAttempt(r), row.merchantId(), shareOrderId);
         for (Attempt attempt : attempts) {
             if (List.of("CLOSED", "FAILED").contains(attempt.status())) continue;
+            // Prior settled amounts are refunded by cancel() under the order lock.
+            if ("PRICE_CONFIRMING".equals(row.status()) && "SUCCESS".equals(attempt.status())) continue;
             if ("SUCCESS".equals(attempt.status()))
                 throw BusinessException.conflict("SHARE_ORDER_STATE", "已付款，请刷新后重试");
             if (!wechat.isEnabled()) {
@@ -271,18 +282,21 @@ public class SharePaymentService {
                     WHERE id=? AND merchant_id=?
                     """, transactionId, Timestamp.valueOf(successTime), attempt.id(),
                     attempt.merchantId());
+            // Unexpected late/extra receipts belong to this transaction only.
+            // The locked SUCCESS check above makes callback replay a no-op.
+            if (!attempt.purpose().equals(purposeOf(row))
+                    || attempt.amount().compareTo(amountDue(row, attempt.purpose())) != 0) {
+                ShareOrderHooks.enqueuePaymentRefund(jdbc, attempt.merchantId(), attempt.shareOrderId(),
+                        attempt.customerId(), attempt.id(), attempt.amount(), "订单状态变化或重复到账，原路退回");
+                return 0;
+            }
             BigDecimal paidBefore = row.paidAmount() == null ? BigDecimal.ZERO : row.paidAmount();
             BigDecimal paidAfter = paidBefore.add(attempt.amount());
             String next;
             String detail;
             if ("INITIAL".equals(attempt.purpose())) {
-                // Even a late/cancelled order surfaces in the review queue:
-                // the money was taken, merchant review or refund decides.
                 next = "PENDING_REVIEW";
-                detail = (mock ? "模拟支付成功" : "微信支付成功") + " 预付" + attempt.amount()
-                        + "，进入待审核"
-                        + (List.of("EXPIRED", "CANCELLED").contains(row.status())
-                                ? "（付款在本地期限/取消后到达，待商家审核或退款）" : "");
+                detail = (mock ? "模拟支付成功" : "微信支付成功") + " 预付" + attempt.amount() + "，进入待审核";
             } else {
                 next = row.status();
                 detail = (mock ? "模拟支付成功" : "微信支付成功") + " 补差" + attempt.amount()
@@ -393,7 +407,7 @@ public class SharePaymentService {
                 int changed = jdbc.update("""
                         UPDATE share_payment_refund
                         SET status=?, refund_id=COALESCE(?,refund_id), updated_at=NOW(3)
-                        WHERE id=? AND status<>'SUCCESS'
+                        WHERE id=? AND status IN ('PENDING','PROCESSING')
                         """, next, result.refundId(), refundRowId);
                 if (changed == 1)
                     ShareOrderHooks.log(jdbc, merchantId, shareOrderId, null, null,
@@ -406,20 +420,39 @@ public class SharePaymentService {
             return Boolean.TRUE.equals(done);
         } catch (WechatRefundGateway.RefundNotFoundException e) {
             // Create never landed; safe to retry with the same number.
-            jdbc.update("UPDATE share_payment_refund SET status='PENDING', updated_at=NOW(3) WHERE id=?",
+            jdbc.update("UPDATE share_payment_refund SET status='PENDING', updated_at=NOW(3) WHERE id=? AND status='PROCESSING'",
                     refundRowId);
             return false;
         } catch (RuntimeException e) {
             log.warn("share refund {} execution deferred: {}", outRefundNo, e.getMessage());
             jdbc.update("""
                     UPDATE share_payment_refund
-                    SET status='PROCESSING', failure_message=?, updated_at=NOW(3) WHERE id=?
+                    SET status='PROCESSING', failure_message=?, updated_at=NOW(3) WHERE id=? AND status IN ('PENDING','PROCESSING')
                     """, truncate(e.getMessage(), 255), refundRowId);
             return false;
         }
     }
 
     // ------------------------------------------------------------------
+    // Settlement commits before conversion. Recover after a restart between those steps.
+    @Scheduled(cron = "${fahuo.share.conversion-cron:30 * * * * *}", zone = "Asia/Shanghai")
+    public void retryPaidConversions() {
+        var rows = jdbc.query("""
+                SELECT merchant_id, id FROM share_order
+                WHERE status='PRICE_CONFIRMING' AND sales_order_id IS NULL
+                  AND price_confirmed_at IS NOT NULL AND paid_amount=amount_approved+freight
+                  AND updated_at < DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
+                ORDER BY updated_at, id LIMIT 50
+                """, (r, n) -> new long[]{r.getLong(1), r.getLong(2)});
+        for (long[] row : rows) {
+            try {
+                shareOrders.convertAfterPriceDiff(row[0], row[1]);
+            } catch (RuntimeException e) {
+                log.error("Paid share order {} could not be converted", row[1], e);
+            }
+        }
+    }
+
     // Expiry sweep
     // ------------------------------------------------------------------
 
@@ -438,7 +471,7 @@ public class SharePaymentService {
         int changed = 0;
         for (ShareRow row : overdue) {
             Attempt latest = latestAttempt(row);
-            if (latest != null && List.of("PREPAY", "UNKNOWN").contains(latest.status())
+            if (latest != null && List.of("PREPAY", "UNKNOWN", "CREATING").contains(latest.status())
                     && wechat.isEnabled()) {
                 if ("WAIT".equals(reconcileAttempt(latest, true))) continue;
                 ShareRow fresh = loadShare(row.merchantId(), row.id());
@@ -458,6 +491,7 @@ public class SharePaymentService {
             ShareRow current = lockShare(row.merchantId(), row.id());
             if (current.paymentDeadlineAt() == null
                     || current.paymentDeadlineAt().isAfter(now())) return false;
+            if (ShareOrderHooks.hasOpenAttempt(jdbc, current.merchantId(), current.id())) return false;
             if ("PENDING_PAYMENT".equals(current.status())) {
                 jdbc.update("""
                         UPDATE share_order SET status='EXPIRED', updated_at=NOW(3)
@@ -492,7 +526,8 @@ public class SharePaymentService {
     private String purposeOf(ShareRow row) {
         if ("PENDING_PAYMENT".equals(row.status())) return "INITIAL";
         if ("PRICE_CONFIRMING".equals(row.status()) && row.priceConfirmedAt() != null
-                && row.paidAmount() != null) return "PRICE_DIFF";
+                && row.paidAmount() != null
+                && row.amountApproved().add(row.freight()).compareTo(row.paidAmount()) > 0) return "PRICE_DIFF";
         return null;
     }
 
@@ -508,7 +543,9 @@ public class SharePaymentService {
         if (!purpose.equals(purposeOf(row))
                 || row.paymentDeadlineAt() == null || !row.paymentDeadlineAt().isAfter(now()))
             return null;
-        BigDecimal due = amountDue(row, purpose);
+        if (ShareOrderHooks.hasOpenAttempt(jdbc, row.merchantId(), shareOrderId)) return null;
+        shareOrders.checkPaymentStock(row.merchantId(), shareOrderId);
+        BigDecimal due = ShareOrderService.validateAmount(amountDue(row, purpose));
         if (due.signum() <= 0) return null;
         String openid = jdbc.query("""
                 SELECT wx_openid FROM customer WHERE merchant_id=? AND id=? AND status=1
@@ -575,7 +612,7 @@ public class SharePaymentService {
                     attempt.shareOrderId(), attempt.outTradeNo(), e);
             jdbc.update("""
                     UPDATE share_payment_transaction
-                    SET status='UNKNOWN', failure_code=?, updated_at=NOW(3) WHERE id=?
+                    SET status='UNKNOWN', failure_code=?, updated_at=NOW(3) WHERE id=? AND status='CREATING'
                     """, truncate(e.getClass().getSimpleName(), 64), attempt.id());
             return launch(loadOwned(principal, attempt.shareOrderId()), attempt.purpose(),
                     false, "支付结果正在核实，请稍后刷新", null);
@@ -589,6 +626,8 @@ public class SharePaymentService {
 
     private String reconcileAttempt(Attempt attempt, boolean closeNotPay) {
         if (!wechat.isEnabled()) return "WAIT";
+        if ("CREATING".equals(attempt.status()) && attempt.createdAt().plusMinutes(2).isAfter(now()))
+            return "WAIT";
         Transaction remote;
         try {
             remote = wechat.query(attempt.outTradeNo());
@@ -616,7 +655,7 @@ public class SharePaymentService {
                 return "PAID";
             }
             case NOTPAY -> {
-                if (!closeNotPay) return "RETRY";
+                if (!closeNotPay && "PREPAY".equals(attempt.status()) && attempt.payloadJson() != null) return "RETRY";
                 try {
                     wechat.close(attempt.outTradeNo());
                     markAttemptClosed(attempt);
@@ -649,6 +688,8 @@ public class SharePaymentService {
     }
 
     private void validateRemote(Transaction transaction, Attempt attempt) {
+        if (!attempt.outTradeNo().equals(transaction.getOutTradeNo()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "微信支付单号不匹配");
         if (!wechat.merchantId().equals(transaction.getMchid())
                 || !wechat.appId().equals(transaction.getAppid()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "微信支付商户号或小程序 AppID 不匹配");

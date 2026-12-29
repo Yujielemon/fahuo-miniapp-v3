@@ -160,7 +160,7 @@ class ShareOrderExportIntegrationTest {
 
     private ShareOrderService.SubmitResult submit(Fixture f, String amount, String key) {
         return f.share().submit(f.principal(), new ShareOrderService.SubmitCommand(
-                f.shareCode(), new BigDecimal(amount), "黑色", "42", "请尽快发货", key, null, "MANUAL",
+                f.shareCode(), new BigDecimal(amount), f.skuId(), "请尽快发货", key, null, "MANUAL",
                 "张三", "13800138000", "浙江省", "杭州市", "西湖区", "测试路1号", null));
     }
 
@@ -206,9 +206,12 @@ class ShareOrderExportIntegrationTest {
         assertTrue(catalog.catalog(null, null, 12).items().isEmpty());
         assertThrows(BusinessException.class, () -> catalog.getProduct(f.productId()));
         assertThrows(BusinessException.class, () -> catalog.getSku(f.skuId()));
-        // The card landing page still shows name + image, nothing else.
+        // Share-only variants are selectable through the link.
         var landing = f.share().landing(f.principal(), f.shareCode());
         assertEquals("ENABLED", landing.status());
+        assertEquals(f.skuId(), landing.variants().getFirst().skuId());
+        assertTrue(landing.variants().getFirst().available());
+        assertNull(landing.existingOrder());
         assertEquals("未定价分享商品", landing.productName());
         assertEquals("https://img.example/cover.png", landing.imageUrl());
     }
@@ -225,7 +228,7 @@ class ShareOrderExportIntegrationTest {
                 new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
                         new BigDecimal("88.50"), BigDecimal.ZERO, null)));
         assertEquals("黑色", first.order().requestedColor());
-        assertEquals("42", first.order().requestedSize());
+        assertEquals("M", first.order().requestedSize());
         assertEquals("TEMPORARY", first.order().codeStatus());
         var replay = submit(f, "88.50", "share-submit-key-1");
         assertTrue(replay.duplicate());
@@ -240,13 +243,80 @@ class ShareOrderExportIntegrationTest {
     }
 
     @Test
+    void sameLinkSeparatesCustomersAndTheirIdempotencyKeys() {
+        Fixture f = fixture();
+        long id = submit(f, "12.00", "same-link-key").order().id();
+        f.jdbc().update("""
+                INSERT INTO customer(merchant_id,customer_no,wx_openid,display_name,status)
+                VALUES(?, 'KH900002', 'other-share-openid', '第二位客户', 1)
+                """, f.merchantId());
+        long otherId = f.jdbc().queryForObject("SELECT id FROM customer WHERE wx_openid='other-share-openid'", Long.class);
+        var other = new ConsumerPrincipal(otherId, f.merchantId(), "第二位客户");
+        assertNull(f.share().landing(other, f.shareCode()).existingOrder());
+        var second = f.share().submit(other, new ShareOrderService.SubmitCommand(
+                f.shareCode(), new BigDecimal("13.00"), f.skuId(), null, "same-link-key", null, "MANUAL",
+                "李四", "13800138001", "浙江省", "杭州市", "西湖区", "测试路2号", null));
+        assertFalse(second.duplicate());
+        assertNotEquals(id, second.order().id());
+        assertEquals(id, f.share().landing(f.principal(), f.shareCode()).existingOrder().id());
+        assertEquals(second.order().id(), f.share().landing(other, f.shareCode()).existingOrder().id());
+        assertThrows(BusinessException.class, () -> f.share().cancel(other, id));
+    }
+
+    @Test
+    void checksSelectedStockAtSubmissionAndPayment() {
+        Fixture f = fixture();
+        f.jdbc().update("UPDATE inventory SET on_hand_qty=0 WHERE sku_id=?", f.skuId());
+        assertFalse(f.share().landing(f.principal(), f.shareCode()).variants().getFirst().available());
+        assertThrows(BusinessException.class, () -> submit(f, "12.00", "no-stock-1"));
+        f.jdbc().update("UPDATE inventory SET on_hand_qty=1 WHERE sku_id=?", f.skuId());
+        long id = submit(f, "12.00", "has-stock-1").order().id();
+        f.jdbc().update("UPDATE inventory SET on_hand_qty=0 WHERE sku_id=?", f.skuId());
+        assertThrows(BusinessException.class, () -> f.sharePayments().mockPaySuccess(f.principal(), id));
+        assertEquals("PENDING_PAYMENT", shareStatus(f, id));
+    }
+
+    @Test
+    void openPaymentBlocksAnotherAttemptAndLocalCancellation() {
+        Fixture f = fixture();
+        long id = submit(f, "12.00", "open-test-key").order().id();
+        f.jdbc().update("""
+                INSERT INTO share_payment_transaction
+                (merchant_id,share_order_id,customer_id,purpose,attempt_no,out_trade_no,amount,status)
+                VALUES(?,?,?,'INITIAL',1,'pending-test',12.00,'CREATING')
+                """, f.merchantId(), id, f.principal().customerId());
+        assertThrows(BusinessException.class, () -> f.sharePayments().mockPaySuccess(f.principal(), id));
+        assertThrows(BusinessException.class, () -> f.share().cancel(f.principal(), id));
+        assertEquals("PENDING_PAYMENT", shareStatus(f, id));
+    }
+
+    @Test
+    void interruptedConversionReturnsUnavailableVariantToReview() {
+        Fixture f = fixture();
+        long id = submit(f, "10.00", "recover-key-1").order().id();
+        payShare(f, id);
+        var increase = new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
+                new BigDecimal("12.00"), BigDecimal.ZERO, "核价补差");
+        f.share().review(f.merchantId(), f.actorId(), id, increase);
+        f.share().confirmPrice(f.principal(), id);
+        f.jdbc().update("""
+                UPDATE share_order SET paid_amount=12.00, payment_deadline_at=NULL,
+                    updated_at=DATE_SUB(NOW(3), INTERVAL 2 MINUTE) WHERE id=?
+                """, id);
+        f.jdbc().update("UPDATE product_sku SET status=0 WHERE id=?", f.skuId());
+        f.sharePayments().retryPaidConversions();
+        assertEquals("PENDING_REVIEW", shareStatus(f, id));
+        assertFalse(f.sharePayments().paymentStatus(f.principal(), id).canPay());
+    }
+
+    @Test
     void raisedPriceNeedsConsumerConfirmationThenConvertsOnce() {
         Fixture f = fixture();
         long id = submit(f, "100.00", "share-raise-key-1").order().id();
         payShare(f, id);
         var reviewed = f.share().review(f.merchantId(), f.actorId(), id,
                 new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
-                        new BigDecimal("120.00"), new BigDecimal("10.00"), null));
+                        new BigDecimal("120.00"), new BigDecimal("10.00"), "补差及运费"));
         assertEquals("PRICE_CONFIRMING", reviewed.status());
         assertNull(reviewed.salesOrderId());
         var confirmed = f.share().confirmPrice(f.principal(), id);
