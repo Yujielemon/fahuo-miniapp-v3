@@ -9,7 +9,7 @@ Page({
   onShow() {
     // 从商品详情返回时页面未销毁：保留已加载列表和滚动位置，不清空重拉。
     // 首次进入（未加载）或加载失败无数据时才拉取；手动下拉可强制刷新。
-    if (this.data.loaded && this.data.products.length) { if (this.data.loading) this.setData({ loading:false }); this.restoreScroll(); return }
+    if (this.data.loaded && this.data.products.length) { if (this.data.loading) this.setData({ loading:false }); this.revealAllCards(); this.restoreScroll(); return }
     this.refreshCatalog()
   },
   onPageScroll(e) { this._scrollTop = e.scrollTop },
@@ -61,9 +61,10 @@ Page({
         this.setData({ ['revealed.k' + key]: true })
       }
     })
-    // 兜底：观察器异常时 1.2 秒后全部显示，绝不让卡片一直藏着
+    // 兜底：1.2 秒后无条件全部显示。观察器可能只触发首张卡片，
+    // 其余卡片会一直 opacity:0（首页只剩保温杯），绝不让卡片藏着。
     clearTimeout(this._revealFallback)
-    this._revealFallback = setTimeout(() => { if (!this._observerFired) this.revealAllCards() }, 1200)
+    this._revealFallback = setTimeout(() => this.revealAllCards(), 1200)
   },
   revealAllCards() {
     const revealed = { ...this.data.revealed }
