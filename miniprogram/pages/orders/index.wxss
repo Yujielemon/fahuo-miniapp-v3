@@ -1,8 +1,8 @@
 @import "../../styles/foundation.wxss";
 .page { min-height: 100vh; padding: 16rpx 22rpx 150rpx; background: var(--bg-page, #F1F5F9); box-sizing: border-box; }
-.tabs { white-space: nowrap; margin-bottom: 16rpx; }
-.tab-row { display: flex; gap: 14rpx; }
-.tab { padding: 14rpx 26rpx; border-radius: 999rpx; background: #FFFFFF; color: #475569; font-size: 25rpx; line-height: 1.4; font-weight: 500; }
+.tabs { margin-bottom: 16rpx; }
+.tab-row { display: flex; gap: 10rpx; }
+.tab { flex: 1; text-align: center; padding: 14rpx 0; white-space: nowrap; border-radius: 999rpx; background: #FFFFFF; color: #475569; font-size: 25rpx; line-height: 1.4; font-weight: 500; }
 .tab.active { background: #2563EB; color: #FFFFFF; font-weight: 700; }
 .state { margin: 24rpx 0; padding: 52rpx 28rpx; border-radius: 20rpx; background: #FFFFFF; text-align: center; color: #94A3B8; font-size: 26rpx; box-sizing: border-box; }
 .state-title { color: #0F172A; font-size: 30rpx; font-weight: 700; margin-bottom: 22rpx; }

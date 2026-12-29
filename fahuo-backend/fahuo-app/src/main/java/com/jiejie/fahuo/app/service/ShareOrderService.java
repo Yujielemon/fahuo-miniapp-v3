@@ -57,14 +57,17 @@ public class ShareOrderService {
     private final TransactionTemplate tx;
     private final ConsumerOrderService orders;
     private final OperationLogService logs;
+    private final WechatSubscribeMessageService subscribeNotify;
     private final ObjectMapper json = new ObjectMapper();
 
     public ShareOrderService(JdbcTemplate jdbc, PlatformTransactionManager manager,
-                             ConsumerOrderService orders, OperationLogService logs) {
+                             ConsumerOrderService orders, OperationLogService logs,
+                             WechatSubscribeMessageService subscribeNotify) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
         this.orders = orders;
         this.logs = logs;
+        this.subscribeNotify = subscribeNotify;
     }
 
     // ------------------------------------------------------------------
@@ -452,8 +455,10 @@ public class ShareOrderService {
                                       ReviewCommand command) {
         if (command == null || command.action() == null)
             throw BusinessException.badRequest("SHARE_ORDER_REVIEW_INVALID", "审核动作不能为空");
+        // Set inside the transaction on REJECT; pushed once after commit.
+        var rejected = new java.util.concurrent.atomic.AtomicReference<Object[]>();
         try {
-            return tx.execute(s -> {
+            AdminShareOrderView result = tx.execute(s -> {
                 ShareRow row = lockShareOrder(merchantId, shareOrderId);
                 if (!"PENDING_REVIEW".equals(row.status()))
                     throw BusinessException.conflict("SHARE_ORDER_STATE",
@@ -484,6 +489,8 @@ public class ShareOrderService {
                                 row.customerId(), row.paidAmount(), "审核驳回全额退款");
                         ShareOrderHooks.voidCustomerCodeIfOrphaned(
                                 jdbc, merchantId, row.customerId());
+                        rejected.set(new Object[]{row.customerId(),
+                                command.reviewRemark().trim(), row.paidAmount()});
                     }
                     case "APPROVE" -> {
                         if (command.skuId() == null || command.skuId() <= 0)
@@ -538,6 +545,12 @@ public class ShareOrderService {
                 }
                 return detail(merchantId, shareOrderId);
             });
+            Object[] notice = rejected.get();
+            if (notice != null)
+                subscribeNotify.notifyShareRejected(merchantId, shareOrderId,
+                        (Long) notice[0], (String) notice[1],
+                        (java.math.BigDecimal) notice[2]);
+            return result;
         } catch (BusinessException e) {
             if ("ORDER_STOCK_NOT_ENOUGH".equals(e.getCode())) {
                 // The review transaction rolled back; the share order is

@@ -116,7 +116,8 @@ class ShareOrderExportIntegrationTest {
                 new ConsumerPriceQuoteService(jdbc, new SchemeEPricingService(jdbc), "share-test"),
                 addresses, "share-test");
         OperationLogService logs = new OperationLogService(jdbc);
-        ShareOrderService share = new ShareOrderService(jdbc, manager, orders, logs);
+        ShareOrderService share = new ShareOrderService(jdbc, manager, orders, logs,
+                new WechatSubscribeMessageService(jdbc, "", "", ""));
         // V52 pay-first with mock payment (WeChat gateway disabled).
         SharePaymentService sharePayments = new SharePaymentService(jdbc,
                 new WechatPayGateway() {
@@ -309,6 +310,10 @@ class ShareOrderExportIntegrationTest {
         f.share().review(f.merchantId(), f.actorId(), id,
                 new ShareOrderService.ReviewCommand("REJECT", null, null, null, "金额与商品不符"));
         assertEquals("REJECTED", shareStatus(f, id));
+        // Template unconfigured: reject still succeeds, push attempt is logged once.
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_order_log WHERE merchant_id=? AND share_order_id=? AND action='SUBSCRIBE_NOTIFY'",
+                Integer.class, f.merchantId(), id));
         assertEquals(1, f.sharePayments().executePendingRefunds());
         assertEquals(new BigDecimal("50.00"), f.jdbc().queryForObject(
                 "SELECT amount FROM share_payment_refund WHERE share_order_id=? AND status='SUCCESS'",

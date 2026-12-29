@@ -1,5 +1,5 @@
 <view class="page">
- <scroll-view scroll-x="{{true}}" class="tabs"><view class="tab-row"><view wx:for="{{tabs}}" wx:key="key" class="tab {{filter===item.key?'active':''}}" data-filter="{{item.key}}" bindtap="selectFilter">{{item.label}}</view></view></scroll-view>
+ <view class="tabs"><view class="tab-row"><view wx:for="{{tabs}}" wx:key="key" class="tab {{filter===item.key?'active':''}}" data-filter="{{item.key}}" bindtap="selectFilter">{{item.label}}</view></view></view>
  <view wx:if="{{loginRequired}}" class="state"><view class="state-title">登录后查看订单</view><button class="primary" bindtap="goLogin">微信登录</button></view>
  <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="primary" bindtap="refresh">重新加载</button></view>
  <block wx:else>

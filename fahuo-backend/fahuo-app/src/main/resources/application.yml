@@ -73,6 +73,9 @@ fahuo:
     # Test-environment only: simulate share prepayment success while
     # WeChat Pay is not integrated. Must stay false in production.
     mock-payment-enabled: ${FAHUO_SHARE_MOCK_PAYMENT_ENABLED:false}
+  subscribe:
+    # Share-order reject subscribe message; empty = log only, no push.
+    reject-template-id: ${WECHAT_SUBSCRIBE_REJECT_TEMPLATE_ID:}
   aftersale:
     # V51 return P0 defaults, pending user confirmation.
     return-window-days: ${FAHUO_AFTERSALE_RETURN_WINDOW_DAYS:7}
