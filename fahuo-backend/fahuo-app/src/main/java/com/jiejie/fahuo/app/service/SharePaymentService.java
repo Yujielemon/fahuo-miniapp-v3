@@ -58,6 +58,7 @@ public class SharePaymentService {
     private final WechatPayGateway wechat;
     private final WechatRefundGateway refunds;
     private final ShareOrderService shareOrders;
+    private final WechatSubscribeMessageService subscribeNotify;
     private final ObjectMapper objectMapper;
     private final TransactionTemplate tx;
     private final String merchantCode;
@@ -65,6 +66,7 @@ public class SharePaymentService {
 
     public SharePaymentService(JdbcTemplate jdbc, WechatPayGateway wechat,
                                WechatRefundGateway refunds, ShareOrderService shareOrders,
+                               WechatSubscribeMessageService subscribeNotify,
                                ObjectMapper objectMapper,
                                PlatformTransactionManager transactionManager,
                                @Value("${fahuo.consumer.merchant-code:fahuo}") String merchantCode,
@@ -74,6 +76,7 @@ public class SharePaymentService {
         this.wechat = wechat;
         this.refunds = refunds;
         this.shareOrders = shareOrders;
+        this.subscribeNotify = subscribeNotify;
         this.objectMapper = objectMapper;
         this.tx = new TransactionTemplate(transactionManager);
         this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -252,14 +255,15 @@ public class SharePaymentService {
 
     private void settle(Attempt attempt, String transactionId, LocalDateTime successTime,
                         boolean mock) {
-        Boolean priceDiff = inTx(() -> {
+        // 0 duplicate, 1 initial paid, 2 price-diff paid
+        Integer settled = inTx(() -> {
             ShareRow row = lockShare(attempt.merchantId(), attempt.shareOrderId());
             Attempt current = lockAttempt(attempt.id());
             if ("SUCCESS".equals(current.status())) {
                 if (!transactionId.equals(current.transactionId()))
                     throw new ResponseStatusException(HttpStatus.CONFLICT,
                             "已成功支付单的微信交易号不一致");
-                return false;
+                return 0;
             }
             jdbc.update("""
                     UPDATE share_payment_transaction
@@ -299,9 +303,13 @@ public class SharePaymentService {
                     attempt.customerId(), 0);
             log.info("share order {} {} paid {} mock={}", attempt.shareOrderId(),
                     attempt.purpose(), attempt.amount(), mock);
-            return "PRICE_DIFF".equals(attempt.purpose());
+            return "PRICE_DIFF".equals(attempt.purpose()) ? 2 : 1;
         });
-        if (Boolean.TRUE.equals(priceDiff))
+        if (settled != null && settled == 1)
+            subscribeNotify.notify("PAID", attempt.merchantId(), attempt.shareOrderId(),
+                    attempt.customerId(), "付款成功", "商家审核后发货",
+                    attempt.amount(), String.valueOf(attempt.shareOrderId()));
+        if (settled != null && settled == 2)
             shareOrders.convertAfterPriceDiff(attempt.merchantId(), attempt.shareOrderId());
     }
 
@@ -328,6 +336,16 @@ public class SharePaymentService {
         return done;
     }
 
+    private void notifyRefund(long merchantId, long shareOrderId, BigDecimal amount,
+                              String reason, long refundRowId) {
+        Long customerId = jdbc.query(
+                "SELECT customer_id FROM share_order WHERE merchant_id=? AND id=?",
+                r -> r.next() ? r.getLong(1) : null, merchantId, shareOrderId);
+        if (customerId != null)
+            subscribeNotify.notify("REFUND", merchantId, shareOrderId, customerId,
+                    "退款成功", reason, amount, "refund-" + refundRowId);
+    }
+
     private boolean executeRefund(Object[] refund) {
         long refundRowId = (Long) refund[0];
         long merchantId = (Long) refund[1];
@@ -340,7 +358,7 @@ public class SharePaymentService {
         BigDecimal total = (BigDecimal) refund[8];
         if (transactionId != null && transactionId.startsWith("MOCK-")) {
             // Mock prepayment: no real money moved, close the loop locally.
-            return inTx(() -> {
+            Boolean done = inTx(() -> {
                 int changed = jdbc.update("""
                         UPDATE share_payment_refund SET status='SUCCESS', updated_at=NOW(3)
                         WHERE id=? AND status IN ('PENDING','PROCESSING')
@@ -351,6 +369,9 @@ public class SharePaymentService {
                             reason + " 模拟退款" + amount + " 退款单号" + outRefundNo);
                 return changed == 1;
             });
+            if (Boolean.TRUE.equals(done))
+                notifyRefund(merchantId, shareOrderId, amount, reason, refundRowId);
+            return Boolean.TRUE.equals(done);
         }
         if (!refunds.isEnabled() || !refunds.refundCreationEnabled()) {
             log.warn("share refund {} pending: WeChat refund not enabled", outRefundNo);
@@ -368,17 +389,21 @@ public class SharePaymentService {
                 case "ABNORMAL" -> "ABNORMAL";
                 default -> "PROCESSING";
             };
-            return inTx(() -> {
-                jdbc.update("""
+            Boolean done = inTx(() -> {
+                int changed = jdbc.update("""
                         UPDATE share_payment_refund
                         SET status=?, refund_id=COALESCE(?,refund_id), updated_at=NOW(3)
-                        WHERE id=?
+                        WHERE id=? AND status<>'SUCCESS'
                         """, next, result.refundId(), refundRowId);
-                ShareOrderHooks.log(jdbc, merchantId, shareOrderId, null, null,
-                        "SYSTEM", null, "REFUND_" + next,
-                        reason + " 退款" + amount + " 退款单号" + outRefundNo);
-                return "SUCCESS".equals(next);
+                if (changed == 1)
+                    ShareOrderHooks.log(jdbc, merchantId, shareOrderId, null, null,
+                            "SYSTEM", null, "REFUND_" + next,
+                            reason + " 退款" + amount + " 退款单号" + outRefundNo);
+                return changed == 1 && "SUCCESS".equals(next);
             });
+            if (Boolean.TRUE.equals(done))
+                notifyRefund(merchantId, shareOrderId, amount, reason, refundRowId);
+            return Boolean.TRUE.equals(done);
         } catch (WechatRefundGateway.RefundNotFoundException e) {
             // Create never landed; safe to retry with the same number.
             jdbc.update("UPDATE share_payment_refund SET status='PENDING', updated_at=NOW(3) WHERE id=?",

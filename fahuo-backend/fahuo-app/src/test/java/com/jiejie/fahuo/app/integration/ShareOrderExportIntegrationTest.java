@@ -9,6 +9,7 @@ import com.jiejie.fahuo.app.service.ConsumerPaymentService;
 import com.jiejie.fahuo.app.service.OrderExportService;
 import com.jiejie.fahuo.app.service.ShareOrderService;
 import com.jiejie.fahuo.app.service.SharePaymentService;
+import com.jiejie.fahuo.app.service.WechatSubscribeMessageService;
 import com.jiejie.fahuo.app.wechat.WechatRefundGateway;
 import com.jiejie.fahuo.app.wechat.WechatPayGateway;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
@@ -116,7 +117,8 @@ class ShareOrderExportIntegrationTest {
                 new ConsumerPriceQuoteService(jdbc, new SchemeEPricingService(jdbc), "share-test"),
                 addresses, "share-test");
         OperationLogService logs = new OperationLogService(jdbc);
-        ShareOrderService share = new ShareOrderService(jdbc, manager, orders, logs);
+        ShareOrderService share = new ShareOrderService(jdbc, manager, orders, logs,
+                new WechatSubscribeMessageService(jdbc, "", "", java.util.Map.<String, String>of()));
         // V52 pay-first with mock payment (WeChat gateway disabled).
         SharePaymentService sharePayments = new SharePaymentService(jdbc,
                 new WechatPayGateway() {
@@ -143,7 +145,8 @@ class ShareOrderExportIntegrationTest {
                         throw new UnsupportedOperationException();
                     }
                 },
-                share, new ObjectMapper(), manager, "share-test", true);
+                share, new WechatSubscribeMessageService(jdbc, "", "", java.util.Map.<String, String>of()),
+                new ObjectMapper(), manager, "share-test", true);
         AdminOrderService adminOrders = new AdminOrderService(jdbc, manager, orders, logs);
         AdminShippingService shipping = new AdminShippingService(jdbc, manager, adminOrders);
         OrderExportService exports = new OrderExportService(jdbc, manager, shipping, logs);
@@ -309,7 +312,17 @@ class ShareOrderExportIntegrationTest {
         f.share().review(f.merchantId(), f.actorId(), id,
                 new ShareOrderService.ReviewCommand("REJECT", null, null, null, "金额与商品不符"));
         assertEquals("REJECTED", shareStatus(f, id));
+        // Template unconfigured: pushes are logged once each, never error.
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_order_log WHERE merchant_id=? AND share_order_id=? AND action='SUBSCRIBE_NOTIFY' AND detail LIKE '[REJECTED:%'",
+                Integer.class, f.merchantId(), id));
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_order_log WHERE merchant_id=? AND share_order_id=? AND action='SUBSCRIBE_NOTIFY' AND detail LIKE '[PAID:%'",
+                Integer.class, f.merchantId(), id));
         assertEquals(1, f.sharePayments().executePendingRefunds());
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_order_log WHERE merchant_id=? AND share_order_id=? AND action='SUBSCRIBE_NOTIFY' AND detail LIKE '[REFUND:%'",
+                Integer.class, f.merchantId(), id));
         assertEquals(new BigDecimal("50.00"), f.jdbc().queryForObject(
                 "SELECT amount FROM share_payment_refund WHERE share_order_id=? AND status='SUCCESS'",
                 BigDecimal.class, id));

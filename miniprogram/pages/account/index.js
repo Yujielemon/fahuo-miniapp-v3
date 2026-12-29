@@ -11,7 +11,6 @@ const {createAddress}=require('../../api/address')
 const {storeAuthSession,clearAuthSession,getAccessToken,getRefreshToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {summary,filter}=require('../../utils/order-list')
-const versionInfo=require('../../utils/app-version')
 
 function loginCode(){return new Promise((resolve,reject)=>wx.login({timeout:10000,success:r=>r?.code?resolve(r.code):reject(Error('微信未返回登录凭证')),fail:e=>reject(Error(e.errMsg||'微信登录失败'))}))}
 const mask=v=>typeof v==='string'&&v.length>=7?v.slice(0,3)+'****'+v.slice(-4):'未绑定或不可显示'
@@ -29,7 +28,7 @@ Page({
  data:{
   loading:false,busy:false,loggedIn:false,profile:null,error:'',summaryError:'',
   profileSaving:false,avatarUploading:false,phoneBinding:false,addressImporting:false,privacyNeedAuth:false,profileSetupVisible:false,nicknameDraft:'',
-  counts:summary(null),versionInfo
+  counts:summary(null)
  },
  onShow(){this._hidden=false;return this.loadProfile()},
  onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.setData({profile:null,loggedIn:false,nicknameDraft:'',counts:summary(null)})},

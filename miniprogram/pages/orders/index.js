@@ -6,23 +6,33 @@ const {tabs,filter,merge}=require('../../utils/order-list')
 const {shareOrderView}=require('../../utils/share-order')
 const {payShareOrder}=require('../../utils/share-payment')
 Page({
- data:{tabs,filter:'ALL',items:[],loading:false,error:'',moreError:'',loginRequired:false,loaded:false,hasMore:false,shareOrders:[],shareBusyId:null},
+ data:{tabs,filter:'ALL',items:[],displayItems:[],loading:false,error:'',moreError:'',loginRequired:false,loaded:false,hasMore:false,shareOrders:[],shareBusyId:null},
  onLoad(o){this.setData({filter:filter(o?.filter)})},
  onShow(){this._hidden=false;return this.refresh()},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._cursor=null;this._token=null;this.setData({items:[],shareOrders:[],loading:false,loaded:false,hasMore:false})},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._cursor=null;this._token=null;this.setData({items:[],shareOrders:[],displayItems:[],loading:false,loaded:false,hasMore:false})},
  onUnload(){this.onHide()},
  onPullDownRefresh(){this.refresh().finally(()=>wx.stopPullDownRefresh())},
  onReachBottom(){this.loadMore()},
  selectFilter(e){const next=filter(e.currentTarget.dataset.filter);if(next!==this.data.filter){this.setData({filter:next});return this.refresh()}},
- refresh(){const seq=(this._seq||0)+1;this._seq=seq;this._cursor=null;this._token=getAccessToken();this.setData({items:[],loading:!!this._token,error:'',moreError:'',loaded:false,hasMore:false,loginRequired:!this._token});if(this._token)this.loadShareOrders(seq);return this._token?this.fetch(seq,null):Promise.resolve()},
+ refresh(){const seq=(this._seq||0)+1;this._seq=seq;this._cursor=null;this._token=getAccessToken();this.setData({items:[],displayItems:[],loading:!!this._token,error:'',moreError:'',loaded:false,hasMore:false,loginRequired:!this._token});if(this._token)this.loadShareOrders(seq);return this._token?this.fetch(seq,null):Promise.resolve()},
+ // 分享单与正式订单混排：按创建时间倒序，分享卡片带「分享单」标
+ rebuild(){
+  const shareCategory={PENDING_PAYMENT:'UNPAID',PENDING_REVIEW:'WAIT_SHIP',PRICE_CONFIRMING:'WAIT_SHIP',APPROVED:'WAIT_SHIP',PAID:'WAIT_SHIP',REJECTED:'AFTERSALE'}
+  const shares=this.data.shareOrders
+   .filter(x=>this.data.filter==='ALL'||shareCategory[x.status]===this.data.filter)
+   .map(x=>({...x,kind:'SHARE',key:'S'+x.id,sortTime:x.createdAtText||''}))
+  const orders=this.data.items.map(x=>({...x,kind:'ORDER',key:'O'+x.orderNo,sortTime:x.dateText||''}))
+  const displayItems=[...shares,...orders].sort((a,b)=>b.sortTime.localeCompare(a.sortTime))
+  this.setData({displayItems})
+ },
  // 分享单状态（待付款/已付款待审核/改价待确认/驳回/过期）；拉取失败不阻断正式订单列表
  async loadShareOrders(seq){
   try{
    const result=payload(await listMyShareOrders())
    if(seq!==this._seq||this._hidden)return
    const rows=Array.isArray(result)?result:(result.items||[])
-   this.setData({shareOrders:rows.map(shareOrderView).filter(Boolean)})
-  }catch(_){if(seq===this._seq)this.setData({shareOrders:[]})}
+   this.setData({shareOrders:rows.map(shareOrderView).filter(Boolean)});this.rebuild()
+  }catch(_){if(seq===this._seq){this.setData({shareOrders:[]});this.rebuild()}}
  },
  async confirmPrice(e){
   const id=e.currentTarget.dataset.id,accept=e.currentTarget.dataset.accept==='true'
@@ -70,7 +80,7 @@ Page({
    if(!Array.isArray(result.items)||typeof result.hasMore!=='boolean'||(result.hasMore&&(!/^\d+$/.test(result.nextCursor||'')||result.nextCursor===cursor)))throw Error('订单分页响应无效')
    const items=merge(cursor?this.data.items:[],result.items)
    this._cursor=result.hasMore?result.nextCursor:null
-   this.setData({items,loaded:true,hasMore:result.hasMore})
+   this.setData({items,loaded:true,hasMore:result.hasMore});this.rebuild()
   }catch(e){if(seq===this._seq){if(token!==getAccessToken()||e.statusCode===401){this._cursor=null;this.setData({items:[],hasMore:false,loaded:false,loginRequired:!getAccessToken()||e.statusCode===401,error:'登录状态已变化，请重新读取'})}else this.setData(cursor?{moreError:e.message||'加载失败'}:{error:e.message||'订单读取失败'})}}
   finally{if(seq===this._seq)this.setData({loading:false})}
  },

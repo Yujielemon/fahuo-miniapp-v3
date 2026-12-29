@@ -57,14 +57,17 @@ public class ShareOrderService {
     private final TransactionTemplate tx;
     private final ConsumerOrderService orders;
     private final OperationLogService logs;
+    private final WechatSubscribeMessageService subscribeNotify;
     private final ObjectMapper json = new ObjectMapper();
 
     public ShareOrderService(JdbcTemplate jdbc, PlatformTransactionManager manager,
-                             ConsumerOrderService orders, OperationLogService logs) {
+                             ConsumerOrderService orders, OperationLogService logs,
+                             WechatSubscribeMessageService subscribeNotify) {
         this.jdbc = jdbc;
         this.tx = new TransactionTemplate(manager);
         this.orders = orders;
         this.logs = logs;
+        this.subscribeNotify = subscribeNotify;
     }
 
     // ------------------------------------------------------------------
@@ -452,8 +455,10 @@ public class ShareOrderService {
                                       ReviewCommand command) {
         if (command == null || command.action() == null)
             throw BusinessException.badRequest("SHARE_ORDER_REVIEW_INVALID", "审核动作不能为空");
+        // Set inside the transaction; subscribe push fires once after commit.
+        var notice = new java.util.concurrent.atomic.AtomicReference<Object[]>();
         try {
-            return tx.execute(s -> {
+            AdminShareOrderView result = tx.execute(s -> {
                 ShareRow row = lockShareOrder(merchantId, shareOrderId);
                 if (!"PENDING_REVIEW".equals(row.status()))
                     throw BusinessException.conflict("SHARE_ORDER_STATE",
@@ -484,6 +489,8 @@ public class ShareOrderService {
                                 row.customerId(), row.paidAmount(), "审核驳回全额退款");
                         ShareOrderHooks.voidCustomerCodeIfOrphaned(
                                 jdbc, merchantId, row.customerId());
+                        notice.set(new Object[]{"REJECTED", row.customerId(), "审核未通过",
+                                command.reviewRemark().trim(), row.paidAmount()});
                     }
                     case "APPROVE" -> {
                         if (command.skuId() == null || command.skuId() <= 0)
@@ -532,12 +539,24 @@ public class ShareOrderService {
                                         row.customerId(),
                                         row.paidAmount().subtract(total), "审核下调退差额");
                         }
+                        notice.set(raised
+                                ? new Object[]{"PRICE_DIFF", row.customerId(), "待补差价",
+                                        "应付" + total + "，已付" + row.paidAmount(),
+                                        total.subtract(row.paidAmount())}
+                                : new Object[]{"APPROVED", row.customerId(), "审核通过",
+                                        "商家已审核，等待发货", total});
                     }
                     default -> throw BusinessException.badRequest(
                             "SHARE_ORDER_REVIEW_INVALID", "审核动作无效");
                 }
                 return detail(merchantId, shareOrderId);
             });
+            Object[] n = notice.get();
+            if (n != null)
+                subscribeNotify.notify((String) n[0], merchantId, shareOrderId,
+                        (Long) n[1], (String) n[2], (String) n[3],
+                        (java.math.BigDecimal) n[4], String.valueOf(shareOrderId));
+            return result;
         } catch (BusinessException e) {
             if ("ORDER_STOCK_NOT_ENOUGH".equals(e.getCode())) {
                 // The review transaction rolled back; the share order is
@@ -634,6 +653,7 @@ public class ShareOrderService {
      * PENDING_REVIEW fully paid; re-approving at the same total converts.
      */
     public void convertAfterPriceDiff(long merchantId, long shareOrderId) {
+        var converted = new java.util.concurrent.atomic.AtomicReference<Object[]>();
         try {
             tx.executeWithoutResult(s -> {
                 ShareRow row = lockShareOrder(merchantId, shareOrderId);
@@ -643,7 +663,13 @@ public class ShareOrderService {
                 if (row.paidAmount() == null || row.paidAmount().compareTo(total) < 0)
                     return;
                 convertPaid(merchantId, row, "SYSTEM", null);
+                converted.set(new Object[]{row.customerId(), total});
             });
+            Object[] c = converted.get();
+            if (c != null)
+                subscribeNotify.notify("APPROVED", merchantId, shareOrderId,
+                        (Long) c[0], "审核通过", "补差已付，商家已审核，等待发货",
+                        (BigDecimal) c[1], String.valueOf(shareOrderId));
         } catch (BusinessException e) {
             if (!"ORDER_STOCK_NOT_ENOUGH".equals(e.getCode())) throw e;
             tx.executeWithoutResult(s -> {
