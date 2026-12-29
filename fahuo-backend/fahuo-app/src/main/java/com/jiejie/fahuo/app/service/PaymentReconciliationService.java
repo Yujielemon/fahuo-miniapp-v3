@@ -76,6 +76,13 @@ public class PaymentReconciliationService {
                 """,(rs,n)->map(rs),m,date.atStartOfDay(),date.plusDays(1).atStartOfDay())){
             if(!seenPayments.contains(p.referenceNo()))differences.add(new Difference("PAYMENT",p.referenceNo(),"MISSING_BILL",null,p.amount(),null,p.status()));
         }
+        for(Local p:jdbc.query("""
+                SELECT out_trade_no,transaction_id,amount,currency,status,NULL AS refund_id,out_trade_no AS reference_no
+                FROM share_payment_transaction WHERE merchant_id=? AND payment_channel='WECHAT' AND status='SUCCESS'
+                AND success_time>=? AND success_time<?
+                """,(rs,n)->map(rs),m,date.atStartOfDay(),date.plusDays(1).atStartOfDay())){
+            if(!seenPayments.contains(p.referenceNo()))differences.add(new Difference("PAYMENT",p.referenceNo(),"MISSING_BILL",null,p.amount(),null,p.status()));
+        }
         // Local created_at is only an approximate refund acceptance date. Do not claim a proven missing refund.
         for(Local r:jdbc.query("""
                 SELECT p.out_trade_no,p.transaction_id,r.amount,p.currency,r.status,r.refund_id,r.out_refund_no AS reference_no
@@ -85,6 +92,17 @@ public class PaymentReconciliationService {
                 """,(rs,n)->map(rs),m,date.atStartOfDay(),date.plusDays(1).atStartOfDay())){
             if(!seenRefunds.contains(r.referenceNo()))differences.add(new Difference("REFUND",r.referenceNo(),"REFUND_DATE_OR_BILL_REVIEW",null,r.amount(),null,r.status()));
         }
+        for(Local r:jdbc.query("""
+                SELECT sp.out_trade_no,sp.transaction_id,sr.amount,sp.currency,sr.status,sr.refund_id,sr.out_refund_no AS reference_no
+                FROM share_payment_refund sr JOIN share_payment_transaction sp ON sp.id=sr.share_payment_id AND sp.merchant_id=sr.merchant_id
+                WHERE sr.merchant_id=? AND sp.payment_channel='WECHAT'
+                AND sr.status IN ('SUCCESS','PROCESSING','ABNORMAL','PENDING')
+                AND sr.created_at>=? AND sr.created_at<?
+                """,(rs,n)->map(rs),m,date.atStartOfDay(),date.plusDays(1).atStartOfDay())){
+            if(!seenRefunds.contains(r.referenceNo()))differences.add(new Difference("REFUND",r.referenceNo(),"REFUND_DATE_OR_BILL_REVIEW",null,r.amount(),null,r.status()));
+        }
+        // DUPLICATE_LOCAL_PAYMENT stays normal-only: a share order legitimately
+        // has two successful payments (prepay + price top-up).
         for(String no:jdbc.query("""
                 SELECT p.out_trade_no FROM payment_transaction p JOIN sales_order o ON o.id=p.order_id AND o.merchant_id=p.merchant_id
                 WHERE p.merchant_id=? AND p.status='SUCCESS' AND p.success_time>=? AND p.success_time<?
@@ -94,16 +112,29 @@ public class PaymentReconciliationService {
         return save(m,date,hash,pc,rc,pa,ra,excluded,differences,null);
     }
     private Local payment(long m,String no){
-        return jdbc.query("""
+        Local local=jdbc.query("""
                 SELECT out_trade_no,transaction_id,amount,currency,status,NULL AS refund_id,out_trade_no AS reference_no
                 FROM payment_transaction WHERE merchant_id=? AND out_trade_no=? AND payment_channel='WECHAT'
                 """,rs->rs.next()?map(rs):null,m,no);
+        if(local!=null)return local;
+        // Share prepay/top-up rows live in their own table; mock rows are
+        // not real WeChat money and never match a bill line.
+        return jdbc.query("""
+                SELECT out_trade_no,transaction_id,amount,currency,status,NULL AS refund_id,out_trade_no AS reference_no
+                FROM share_payment_transaction WHERE merchant_id=? AND out_trade_no=? AND payment_channel='WECHAT'
+                """,rs->rs.next()?map(rs):null,m,no);
     }
     private Local refund(long m,String no){
-        return jdbc.query("""
+        Local local=jdbc.query("""
                 SELECT p.out_trade_no,p.transaction_id,r.amount,p.currency,r.status,r.refund_id,r.out_refund_no AS reference_no
                 FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
                 WHERE r.merchant_id=? AND r.out_refund_no=?
+                """,rs->rs.next()?map(rs):null,m,no);
+        if(local!=null)return local;
+        return jdbc.query("""
+                SELECT sp.out_trade_no,sp.transaction_id,sr.amount,sp.currency,sr.status,sr.refund_id,sr.out_refund_no AS reference_no
+                FROM share_payment_refund sr JOIN share_payment_transaction sp ON sp.id=sr.share_payment_id AND sp.merchant_id=sr.merchant_id
+                WHERE sr.merchant_id=? AND sr.out_refund_no=? AND sp.payment_channel='WECHAT'
                 """,rs->rs.next()?map(rs):null,m,no);
     }
     private Local map(java.sql.ResultSet rs)throws java.sql.SQLException{

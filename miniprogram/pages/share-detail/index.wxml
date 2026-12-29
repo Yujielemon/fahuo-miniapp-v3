@@ -24,7 +24,14 @@
       <view class="hint">提交时间：{{order.createdAtText}}</view>
       <view wx:if="{{order.customerCode}}" class="hint">客户编号：{{order.customerCode}}</view>
       <view wx:if="{{order.salesOrderNo}}" class="hint">正式订单号：{{order.salesOrderNo}}</view>
-      <view wx:if="{{order.salesOrderNo}}" class="actions"><button class="detail-btn" bindtap="openOrder">查看正式订单</button></view>
+      <view wx:if="{{order.status==='PRICE_CONFIRMING'&&order.canPay}}" class="hint">已确认新价格，请补差付款 ¥{{order.amountDueText}}。</view>
+      <view class="actions">
+        <button wx:if="{{order.canConfirmPrice}}" class="detail-btn" data-accept="true" disabled="{{busy}}" bindtap="confirmPrice">确认新价格</button>
+        <button wx:if="{{order.canConfirmPrice}}" class="ghost-btn" data-accept="false" disabled="{{busy}}" bindtap="confirmPrice">拒绝改价</button>
+        <button wx:if="{{order.canPay}}" class="detail-btn" disabled="{{busy}}" bindtap="payShare">去付款 ¥{{order.amountDueText}}</button>
+        <button wx:if="{{order.canCancel&&!order.canConfirmPrice}}" class="ghost-btn" disabled="{{busy}}" bindtap="cancelShare">取消本单</button>
+        <button wx:if="{{order.salesOrderNo}}" class="detail-btn" bindtap="openOrder">查看正式订单</button>
+      </view>
     </view>
   </block>
 </view>

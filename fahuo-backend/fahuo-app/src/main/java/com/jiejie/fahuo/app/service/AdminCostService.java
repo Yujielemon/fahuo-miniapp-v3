@@ -74,7 +74,8 @@ public class AdminCostService {
     }
     private static final String COHORT="""
         SELECT o.id,o.order_no,o.order_status,o.fulfillment_status,o.paid_at,o.payable_amount,o.paid_amount,o.payment_review_reason,
-        COALESCE((SELECT SUM(r.amount) FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND r.status='SUCCESS'),0) AS refunded,
+        COALESCE((SELECT SUM(r.amount) FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND r.status='SUCCESS'),0)
+        +COALESCE((SELECT SUM(sr.amount) FROM share_payment_refund sr JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id AND sr.status='SUCCESS' AND sr.refund_type='AFTERSALE'),0) AS refunded,
         (SELECT COALESCE(SUM(i.quantity),0) FROM sales_order_item i WHERE i.merchant_id=o.merchant_id AND i.order_id=o.id) AS item_qty,
         (SELECT COALESCE(SUM(-t.on_hand_delta),0) FROM inventory_txn t WHERE t.merchant_id=o.merchant_id AND t.reference_type='SALES_ORDER' AND t.reference_id=o.id AND t.txn_type='DEDUCT') AS deducted_qty,
         (SELECT COUNT(*) FROM inventory_txn t LEFT JOIN inventory_cost_flow c ON c.merchant_id=t.merchant_id AND c.flow_id=t.id WHERE t.merchant_id=o.merchant_id AND t.reference_type='SALES_ORDER' AND t.reference_id=o.id AND t.txn_type='DEDUCT' AND (c.cost_delta IS NULL OR t.on_hand_delta>=0 OR c.cost_delta>0)) AS unknown_count,

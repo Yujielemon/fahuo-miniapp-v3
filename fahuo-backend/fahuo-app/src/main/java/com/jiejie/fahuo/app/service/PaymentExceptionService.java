@@ -66,6 +66,15 @@ public class PaymentExceptionService {
                  OR (r.status IN ('CREATING','UNKNOWN','PROCESSING') AND r.created_at<DATE_SUB(NOW(3),INTERVAL 24 HOUR)))
                 ON DUPLICATE KEY UPDATE last_seen_at=NOW(3)
                 """,m);
+            // V55: share-channel refunds raise the same exception cases;
+            // sync() dispatches by refund number through AdminRefundService.
+            n+=jdbc.update("""
+                INSERT INTO payment_exception_case(merchant_id,source_key,kind,reference_no,code,detail)
+                SELECT r.merchant_id,CONCAT('SHARE_REFUND:',r.out_refund_no),'REFUND',r.out_refund_no,'REFUND_REVIEW',r.status
+                FROM share_payment_refund r WHERE r.merchant_id=? AND r.superseded=0 AND (r.status IN ('ABNORMAL','CLOSED')
+                 OR (r.status='PROCESSING' AND r.created_at<DATE_SUB(NOW(3),INTERVAL 24 HOUR)))
+                ON DUPLICATE KEY UPDATE last_seen_at=NOW(3)
+                """,m);
             n+=jdbc.update("""
                 INSERT INTO payment_exception_case(merchant_id,source_key,kind,reference_no,code,detail)
                 SELECT DISTINCT i.merchant_id,CONCAT('BILL:',b.bill_date,':',i.kind,':',i.reference_no,':',i.code),

@@ -24,9 +24,17 @@ public class AdminFinanceCenterService {
         """;
     public Overview overview(long m){
         return tx.execute(s->{
-            BigDecimal receipts=sum("SELECT COALESCE(SUM(amount),0) FROM payment_transaction WHERE merchant_id=? AND status='SUCCESS'",m);
-            BigDecimal refunds=sum("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND status='SUCCESS'",m);
-            BigDecimal pending=sum("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND status<>'SUCCESS'",m);
+            // Cash ledger spans both payment tables in full (prepay, top-up,
+            // price-diff/reject/aftersale refunds); only real WeChat money
+            // counts, mock share payments/refunds never enter cash.
+            BigDecimal receipts=sum("SELECT COALESCE(SUM(amount),0) FROM payment_transaction WHERE merchant_id=? AND status='SUCCESS'",m)
+                .add(sum("SELECT COALESCE(SUM(amount),0) FROM share_payment_transaction WHERE merchant_id=? AND status='SUCCESS' AND payment_channel='WECHAT'",m));
+            BigDecimal refunds=sum("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND status='SUCCESS'",m)
+                .add(sum("SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id WHERE r.merchant_id=? AND r.status='SUCCESS' AND p.payment_channel<>'MOCK'",m));
+            // Unconfirmed refunds: still in flight and not superseded by a
+            // rebuilt row; CLOSED rows are settled (no money moves).
+            BigDecimal pending=sum("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL') AND superseded=0",m)
+                .add(sum("SELECT COALESCE(SUM(amount),0) FROM share_payment_refund WHERE merchant_id=? AND status IN ('PENDING','PROCESSING','ABNORMAL') AND superseded=0",m));
             BigDecimal accrued=sum("SELECT COALESCE(SUM((received_qty-returned_qty)*unit_cost),0) FROM purchase_item WHERE merchant_id=?",m);
             BigDecimal payments=approved(m,"SUPPLIER_PAYMENT"),returns=approved(m,"SUPPLIER_REFUND"),expenses=approved(m,"EXPENSE");
             BigDecimal due=BigDecimal.ZERO,recoverable=BigDecimal.ZERO;

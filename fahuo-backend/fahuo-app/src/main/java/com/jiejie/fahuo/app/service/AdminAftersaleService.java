@@ -38,10 +38,27 @@ public class AdminAftersaleService {
     private void opLog(long m,long actor,String action,long caseId,String desc){
         if(logs!=null&&actor>0)logs.record(m,actor,"AFTERSALE",action,"AFTERSALE_CASE",caseId,desc,null,null);
     }
+    // V55: refund_status aggregates the live share legs for SHARE cases
+    // (all SUCCESS -> SUCCESS; any ABNORMAL/manual -> ABNORMAL; any CLOSED
+    // -> CLOSED; any PENDING/PROCESSING -> PROCESSING); refund_nos lists the
+    // live leg numbers. PAYMENT cases keep the single payment_refund status.
     private static final String SELECT="""
         SELECT c.id,c.order_id,o.order_no,c.customer_id,c.case_type,c.status,c.reason,c.amount,c.reviewed_by,c.review_note,c.return_instruction,
-        c.return_carrier,c.return_tracking,c.inspected_by,c.inspection_note,c.disposition,c.finance_by,c.finance_note,c.refund_no,r.status AS refund_status,c.created_at,o.order_status,
-        c.exchange_sku_id,c.exchange_diff_amount,c.supplement_status,c.source
+        c.return_carrier,c.return_tracking,c.inspected_by,c.inspection_note,c.disposition,c.finance_by,c.finance_note,c.refund_no,
+        CASE WHEN c.refund_channel='SHARE' THEN (SELECT CASE
+            WHEN COUNT(*)=0 THEN NULL
+            WHEN SUM(sr.manual_required=1 OR sr.status='ABNORMAL')>0 THEN 'ABNORMAL'
+            WHEN SUM(sr.status='CLOSED')>0 THEN 'CLOSED'
+            WHEN SUM(sr.status IN ('PENDING','PROCESSING'))>0 THEN 'PROCESSING'
+            WHEN SUM(sr.status='SUCCESS')=COUNT(*) THEN 'SUCCESS'
+            ELSE 'PROCESSING' END
+          FROM share_payment_refund sr WHERE sr.merchant_id=c.merchant_id
+            AND sr.aftersale_case_id=c.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0)
+        ELSE r.status END AS refund_status,c.created_at,o.order_status,
+        c.exchange_sku_id,c.exchange_diff_amount,c.supplement_status,c.source,c.refund_channel,
+        (SELECT GROUP_CONCAT(sr.out_refund_no ORDER BY sr.id SEPARATOR ',')
+          FROM share_payment_refund sr WHERE sr.merchant_id=c.merchant_id
+            AND sr.aftersale_case_id=c.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0) AS refund_nos
         FROM aftersale_case c JOIN sales_order o ON o.merchant_id=c.merchant_id AND o.id=c.order_id
         LEFT JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
         """;
@@ -138,9 +155,14 @@ public class AdminAftersaleService {
             (r,n)->new Event(r.getString(1),r.getLong(2),r.getString(3),r.getObject(4,LocalDateTime.class)),m,id);
     }
     public String approvedRefundNo(long m,long id){
+        List<String> nos=approvedRefundNos(m,id);
+        return nos.get(0);
+    }
+    /** Live refund numbers of an approved case (one PAYMENT row or SHARE legs). */
+    public List<String> approvedRefundNos(long m,long id){
         Case c=require(m,id,false);
-        if(!"APPROVED".equals(c.status())||c.refundNo()==null)bad("REFUND_APPROVAL_REQUIRED","尚未批准退款");
-        return c.refundNo();
+        if(!"APPROVED".equals(c.status())||c.refundNos().isEmpty())bad("REFUND_APPROVAL_REQUIRED","尚未批准退款");
+        return c.refundNos();
     }
     public Case review(long m,long id,long actor,boolean approve,String note,String instruction){
         String n=note(note,255);
@@ -367,7 +389,7 @@ public class AdminAftersaleService {
                         o.orderNo(),id,o.fulfillment());
                 bad("AFTERSALE_UNSHIPPED_PARTIAL","订单尚未发货，不能按商品部分退款；请整单取消退款，或发货后申请退货退款");
             }
-            Payment payment=validatePayment(m,o,c.type(),c.amount());
+            Funding funding=validatePayment(m,o,c.type(),c.amount());
             // Per-SKU partial refunds carry aftersale_item rows; the
             // unshipped-part partial (no item rows yet) cancels packages and
             // writes the quantity occupation itself.
@@ -408,19 +430,42 @@ public class AdminAftersaleService {
                 }
             }
 String refund=null;
+            List<String> refundNos=new ArrayList<>();
             if(c.amount().signum()>0){
-                refund=UUID.randomUUID().toString().replace("-","");
                 String refundReason=switch(c.type()){
                     case "PARTIAL_REFUND"->"部分退款";
                     case "EXCHANGE"->"换货差价退款";
                     default->"整单售后退款";
                 };
-                jdbc.update("INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason) VALUES(?,?,?,?,?,?,?)",m,payment.id(),actor,"aftersale-"+refund,refund,c.amount(),refundReason);
+                if("SHARE".equals(funding.channel())){
+                    // V55: split across the original share payments, latest
+                    // leg first, each capped at its refundable amount. The
+                    // idempotency key is per (case, leg) so a replayed
+                    // approval can never enqueue a leg twice.
+                    BigDecimal remaining=c.amount();
+                    for(ShareLeg leg:funding.legs()){
+                        if(remaining.signum()<=0)break;
+                        if(leg.refundable().signum()<=0)continue;
+                        BigDecimal part=remaining.min(leg.refundable());
+                        refundNos.add(ShareOrderHooks.enqueueAftersaleRefund(jdbc,m,
+                            funding.shareOrderId(),funding.customerId(),leg.paymentId(),part,
+                            refundReason,id,actor,"aftersale-"+id+"-"+leg.paymentId()));
+                        remaining=remaining.subtract(part);
+                    }
+                    if(remaining.signum()>0){
+                        log.error("[{}] aftersale approve blocked: share legs refundable shortfall {} caseId={}",o.orderNo(),remaining,id);
+                        bad("AFTERSALE_REFUND_EXCEEDED","分享预付可退金额不足，须人工核实");
+                    }
+                }else{
+                    refund=UUID.randomUUID().toString().replace("-","");
+                    jdbc.update("INSERT INTO payment_refund(merchant_id,payment_id,operator_id,idempotency_key,out_refund_no,amount,reason) VALUES(?,?,?,?,?,?,?)",m,funding.payment().id(),actor,"aftersale-"+refund,refund,c.amount(),refundReason);
+                    refundNos.add(refund);
+                }
             }
-            jdbc.update("UPDATE aftersale_case SET status='APPROVED',finance_by=?,finance_note=?,refund_no=? WHERE merchant_id=? AND id=?",actor,n,refund,m,id);
+            jdbc.update("UPDATE aftersale_case SET status='APPROVED',finance_by=?,finance_note=?,refund_no=?,refund_channel=? WHERE merchant_id=? AND id=?",actor,n,refund,funding.channel(),m,id);
             event(m,id,actor==0?"SYSTEM":"STAFF",actor,"FINANCE_APPROVE");
-            opLog(m,actor,"FINANCE_APPROVE",id,"["+o.orderNo()+"] 售后资金审批 "+c.type()+" 金额"+c.amount()+" 退款单"+refund);
-            log.info("[{}] aftersale finance approved caseId={} type={} refundNo={}",o.orderNo(),id,c.type(),refund);
+            opLog(m,actor,"FINANCE_APPROVE",id,"["+o.orderNo()+"] 售后资金审批 "+c.type()+" 金额"+c.amount()+" 通道"+funding.channel()+" 退款单"+refundNos);
+            log.info("[{}] aftersale finance approved caseId={} type={} channel={} refundNos={}",o.orderNo(),id,c.type(),funding.channel(),refundNos);
             return require(m,id,false);
         });
     }
@@ -780,13 +825,41 @@ String refund=null;
             }
             BigDecimal amount=o.payable();
             if("REFUSAL".equals(source))amount=amount.subtract(o.shippingFee());
-            // Cap at what is still refundable after earlier refunds.
-            BigDecimal used=jdbc.query("""
-                SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r
-                JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
-                WHERE r.merchant_id=? AND p.order_id=? AND r.superseded=0
-                  AND r.status IN ('SUCCESS','CREATING','UNKNOWN','PROCESSING','ABNORMAL','CLOSED')
-                """,r->r.next()?r.getBigDecimal(1):BigDecimal.ZERO,m,o.id());
+            // Cap at what is still refundable after earlier refunds, by
+            // funding channel (V55): SHARE counts only AFTERSALE occupation
+            // (a price-difference refund must not shrink the return amount);
+            // PAYMENT counts every live payment_refund. Both sides funded is
+            // a conflict: create nothing and leave it to manual handling.
+            Long normalSuccess=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM payment_transaction
+                WHERE merchant_id=? AND order_id=? AND status='SUCCESS'
+                """,Long.class,m,o.id());
+            Long shareSuccess=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM share_payment_transaction p
+                JOIN share_order so ON so.merchant_id=p.merchant_id AND so.id=p.share_order_id
+                WHERE p.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
+                  AND p.status='SUCCESS'
+                """,Long.class,m,o.id());
+            if(normalSuccess!=null&&normalSuccess>0&&shareSuccess!=null&&shareSuccess>0){
+                log.error("[{}] system return case skipped: both normal and share SUCCESS funding, manual handling required source={}",o.orderNo(),source);
+                return null;
+            }
+            BigDecimal used;
+            if(shareSuccess!=null&&shareSuccess>0){
+                used=jdbc.query("""
+                    SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
+                    JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                    WHERE r.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
+                      AND r.refund_type='AFTERSALE' AND r.superseded=0
+                    """,r->r.next()?r.getBigDecimal(1):BigDecimal.ZERO,m,o.id());
+            }else{
+                used=jdbc.query("""
+                    SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r
+                    JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                    WHERE r.merchant_id=? AND p.order_id=? AND r.superseded=0
+                      AND r.status IN ('SUCCESS','CREATING','UNKNOWN','PROCESSING','ABNORMAL','CLOSED')
+                    """,r->r.next()?r.getBigDecimal(1):BigDecimal.ZERO,m,o.id());
+            }
             amount=amount.min(o.paid().subtract(used==null?BigDecimal.ZERO:used))
                 .setScale(2,java.math.RoundingMode.HALF_UP);
             if(amount.signum()<=0){
@@ -821,7 +894,21 @@ String refund=null;
             event(m,id,"STAFF",actor,"QUARANTINE_CLOSE");return require(m,id,false);
         });
     }
-    private Payment validatePayment(long m,Order o,String type,BigDecimal amount){
+    // V55 funding source of an order: exactly one channel may fund it.
+    // PAYMENT: one normal SUCCESS == payable and no share SUCCESS.
+    // SHARE: no normal SUCCESS, the converted share order is PAID, share
+    // SUCCESS gross minus non-aftersale refund occupation == payable, and no
+    // open (CREATING/PREPAY/UNKNOWN) share attempt. Both sides funded, a net
+    // mismatch, or an open share attempt is a conflict for manual handling —
+    // never guess which money to refund. Aftersale quota counts only
+    // refund_type='AFTERSALE' non-superseded rows (price-difference refunds
+    // do not consume it); each leg's refundable amount is the leg amount
+    // minus ALL its non-superseded refunds. Whole-order types additionally
+    // require zero successful aftersale refunds. A zero-amount exchange only
+    // verifies the channel.
+    private record ShareLeg(long paymentId,BigDecimal amount,BigDecimal refundable){}
+    private record Funding(String channel,Payment payment,long shareOrderId,long customerId,List<ShareLeg> legs){}
+    private Funding validatePayment(long m,Order o,String type,BigDecimal amount){
         boolean shipped="RETURN_REFUND".equals(type);
         boolean partial="PARTIAL_REFUND".equals(type);
         boolean exchange="EXCHANGE".equals(type);
@@ -849,9 +936,92 @@ String refund=null;
             bad("AFTERSALE_ORDER","仅正常全额已付款订单支持售后");
         }
         if(!shipped&&!partial&&!exchange&&"MULTI".equals(o.fulfillmentMode()))requireNoShippedPackage(m,o);
+        BigDecimal want=amount==null?BigDecimal.ZERO:amount;
+        boolean whole=!partial&&!exchange;
+        boolean channelOnly=exchange&&want.signum()==0;
         var payments=jdbc.query("SELECT id,status,amount,currency,payment_channel,transaction_id FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE",
             (r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3),r.getString(4),r.getString(5),r.getString(6)),m,o.id());
         var successful=payments.stream().filter(x->"SUCCESS".equals(x.status())).toList();
+        // Share side: the (unique) share order converted into this order.
+        var shareRow=jdbc.query("SELECT id,customer_id,status FROM share_order WHERE merchant_id=? AND sales_order_id=? FOR UPDATE",
+            r->r.next()?new Object[]{r.getLong(1),r.getLong(2),r.getString(3)}:null,m,o.id());
+        List<ShareLeg> legs=new ArrayList<>();
+        BigDecimal shareGross=BigDecimal.ZERO,shareOccupied=BigDecimal.ZERO;
+        BigDecimal aftersaleSuccess=BigDecimal.ZERO,aftersaleOccupied=BigDecimal.ZERO;
+        boolean openShareAttempt=false;
+        long shareOrderId=0,shareCustomerId=0;String shareStatus=null;
+        if(shareRow!=null){
+            shareOrderId=(Long)shareRow[0];shareCustomerId=(Long)shareRow[1];shareStatus=(String)shareRow[2];
+            var attempts=jdbc.query("SELECT id,status,amount,currency,payment_channel,transaction_id FROM share_payment_transaction WHERE merchant_id=? AND share_order_id=? ORDER BY id FOR UPDATE",
+                (r,n)->new Payment(r.getLong(1),r.getString(2),r.getBigDecimal(3),r.getString(4),r.getString(5),r.getString(6)),m,shareOrderId);
+            for(Payment leg:attempts){
+                if(Set.of("CREATING","PREPAY","UNKNOWN").contains(leg.status())){openShareAttempt=true;continue;}
+                if(!"SUCCESS".equals(leg.status()))continue;
+                if(!"CNY".equals(leg.currency())||!Set.of("WECHAT","MOCK").contains(leg.channel())
+                        ||leg.transaction()==null||leg.transaction().isBlank()){
+                    log.error("[{}] aftersale blocked: share leg {} identity abnormal channel={}",o.orderNo(),leg.id(),leg.channel());
+                    bad("AFTERSALE_PAYMENT_CONFLICT","分享预付支付记录异常，资金来源须人工核实");
+                }
+                shareGross=shareGross.add(leg.amount());
+                BigDecimal legOccupied=BigDecimal.ZERO;
+                var rows=jdbc.query("""
+                    SELECT amount,status,refund_type FROM share_payment_refund
+                    WHERE merchant_id=? AND share_payment_id=? AND superseded=0 FOR UPDATE
+                    """,(r,n)->new Object[]{r.getBigDecimal(1),r.getString(2),r.getString(3)},m,leg.id());
+                for(Object[] row:rows){
+                    legOccupied=legOccupied.add((BigDecimal)row[0]);
+                    if("AFTERSALE".equals(row[2])){
+                        aftersaleOccupied=aftersaleOccupied.add((BigDecimal)row[0]);
+                        if("SUCCESS".equals(row[1]))aftersaleSuccess=aftersaleSuccess.add((BigDecimal)row[0]);
+                    }
+                }
+                shareOccupied=shareOccupied.add(legOccupied);
+                BigDecimal refundable=leg.amount().subtract(legOccupied);
+                if(refundable.signum()<0){
+                    log.error("[{}] aftersale blocked: share leg {} over-refunded amount={} occupied={}",o.orderNo(),leg.id(),leg.amount(),legOccupied);
+                    bad("AFTERSALE_PAYMENT_CONFLICT","分享预付退款占用超过原支付金额，须人工核实");
+                }
+                legs.add(new ShareLeg(leg.id(),leg.amount(),refundable));
+            }
+        }
+        boolean hasNormalSuccess=!successful.isEmpty();
+        boolean hasShareSuccess=shareGross.signum()>0;
+        if(hasNormalSuccess&&hasShareSuccess){
+            log.error("[{}] aftersale blocked: both normal payment and share prepayment SUCCESS gross={} payable={}",o.orderNo(),shareGross,o.payable());
+            bad("AFTERSALE_PAYMENT_CONFLICT","订单同时存在普通支付与分享预付成功记录，资金来源冲突，须人工核实");
+        }
+        if(hasShareSuccess){
+            // Net of non-aftersale occupation (price difference / reject /
+            // duplicate) must equal the payable; aftersale occupation is the
+            // quota checked below, so partial-then-partial stays possible.
+            BigDecimal net=shareGross.subtract(shareOccupied.subtract(aftersaleOccupied));
+            if(!"PAID".equals(shareStatus)||openShareAttempt||shareCustomerId!=o.customer()
+                    ||net.compareTo(o.payable())!=0){
+                log.error("[{}] aftersale blocked: share funding conflict status={} openAttempt={} gross={} occupied={} net={} payable={}",
+                    o.orderNo(),shareStatus,openShareAttempt,shareGross,shareOccupied,net,o.payable());
+                bad("AFTERSALE_PAYMENT_CONFLICT","分享预付金额与订单应付不一致或存在未终结支付尝试，须人工核实");
+            }
+            if(!channelOnly){
+                if(whole&&aftersaleSuccess.signum()>0){
+                    log.warn("[{}] aftersale blocked: whole-order type={} with successful aftersale refund {}",o.orderNo(),type,aftersaleSuccess);
+                    bad("AFTERSALE_REFUND_EXISTS","已有成功售后退款记录，整单售后请走人工核实");
+                }
+                if(aftersaleOccupied.add(want).compareTo(o.payable())>0){
+                    log.warn("[{}] aftersale blocked: share refund cap occupied={} want={} payable={}",o.orderNo(),aftersaleOccupied,want,o.payable());
+                    bad("AFTERSALE_REFUND_EXCEEDED","累计售后退款金额超过订单应付金额");
+                }
+            }
+            // Latest leg first when splitting the refund in approve().
+            legs.sort(Comparator.comparingLong(ShareLeg::paymentId).reversed());
+            return new Funding("SHARE",null,shareOrderId,shareCustomerId,legs);
+        }
+        if(!hasNormalSuccess){
+            if(shareRow!=null||openShareAttempt){
+                log.error("[{}] aftersale blocked: share order {} status={} without SUCCESS funding openAttempt={}",o.orderNo(),shareOrderId,shareStatus,openShareAttempt);
+                bad("AFTERSALE_PAYMENT_CONFLICT","分享预付未完成或存在未终结支付尝试，资金来源须人工核实");
+            }
+            bad("AFTERSALE_PAYMENT","存在异常或未知支付");
+        }
         if(successful.size()!=1||payments.stream().anyMatch(x->!Set.of("SUCCESS","CLOSED","FAILED").contains(x.status())))bad("AFTERSALE_PAYMENT","存在异常或未知支付");
         Payment p=successful.get(0);
         if(p.amount().compareTo(o.payable())!=0||!"CNY".equals(p.currency())||!"WECHAT".equals(p.channel())||p.transaction()==null||p.transaction().isBlank())bad("AFTERSALE_PAYMENT","支付金额或身份异常");
@@ -874,18 +1044,18 @@ String refund=null;
                 else inFlight=inFlight.add((BigDecimal)row[0]);
             }
         }
-        boolean whole=!partial&&!exchange;
-        if(whole&&success.signum()>0){
-            log.warn("[{}] aftersale blocked: whole-order type={} with successful refund {}",o.orderNo(),type,success);
-            bad("AFTERSALE_REFUND_EXISTS","已有成功退款记录，整单售后请走人工核实");
+        if(!channelOnly){
+            if(whole&&success.signum()>0){
+                log.warn("[{}] aftersale blocked: whole-order type={} with successful refund {}",o.orderNo(),type,success);
+                bad("AFTERSALE_REFUND_EXISTS","已有成功退款记录，整单售后请走人工核实");
+            }
+            if(success.add(inFlight).add(want).compareTo(o.paid())>0){
+                log.warn("[{}] aftersale blocked: refund cap success={} inFlight={} want={} paid={}",
+                        o.orderNo(),success,inFlight,want,o.paid());
+                bad("AFTERSALE_REFUND_EXCEEDED","累计退款金额超过订单实付金额");
+            }
         }
-        BigDecimal want=amount==null?BigDecimal.ZERO:amount;
-        if(success.add(inFlight).add(want).compareTo(o.paid())>0){
-            log.warn("[{}] aftersale blocked: refund cap success={} inFlight={} want={} paid={}",
-                    o.orderNo(),success,inFlight,want,o.paid());
-            bad("AFTERSALE_REFUND_EXCEEDED","累计退款金额超过订单实付金额");
-        }
-        return p;
+        return new Funding("PAYMENT",p,0,o.customer(),List.of());
     }
     private void requireWithinReturnWindow(Order o){
         LocalDateTime signedAt=o.completedAt()!=null?o.completedAt():o.updatedAt();
@@ -1107,7 +1277,11 @@ String refund=null;
         Case c=jdbc.query(SELECT+" WHERE c.merchant_id=? AND c.id=?"+(lock?" FOR UPDATE OF c":""),r->r.next()?map(r):null,m,id);
         if(c==null)missing();return c;
     }
-    private Case map(java.sql.ResultSet r)throws java.sql.SQLException{return new Case(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getBigDecimal(8),r.getObject(9,Long.class),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getObject(14,Long.class),r.getString(15),r.getString(16),r.getObject(17,Long.class),r.getString(18),r.getString(19),r.getString(20),r.getObject(21,LocalDateTime.class),r.getString(22),r.getObject(23,Long.class),r.getBigDecimal(24),r.getString(25),r.getString(26));}
+    private Case map(java.sql.ResultSet r)throws java.sql.SQLException{
+        String refundNo=r.getString(19),refundNos=r.getString(28);
+        List<String> nos=refundNos!=null&&!refundNos.isBlank()?List.of(refundNos.split(","))
+            :refundNo!=null?List.of(refundNo):List.of();
+        return new Case(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getBigDecimal(8),r.getObject(9,Long.class),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getObject(14,Long.class),r.getString(15),r.getString(16),r.getObject(17,Long.class),r.getString(18),refundNo,r.getString(20),r.getObject(21,LocalDateTime.class),r.getString(22),r.getObject(23,Long.class),r.getBigDecimal(24),r.getString(25),r.getString(26),r.getString(27),nos);}
     private ConsumerView consumer(Case c){return new ConsumerView(c.id(),c.type(),c.status(),c.amount(),c.reason(),c.reviewNote(),c.returnInstruction(),c.returnCarrier(),c.returnTracking(),c.refundStatus(),c.orderStatus(),c.createdAt(),c.exchangeSkuId(),c.exchangeDiffAmount(),c.supplementStatus(),c.source());}
     private String note(String s,int max){if(s==null||s.isBlank()||s.length()>max)bad("AFTERSALE_NOTE","请填写有效业务说明");return s.trim();}
     private void event(long m,long id,String type,long actor,String action){jdbc.update("INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action) VALUES(?,?,?,?,?)",m,id,type,actor,action);}
@@ -1116,7 +1290,7 @@ String refund=null;
     private record Order(long id,long customer,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reviewReason,String fulfillmentMode,String orderNo,LocalDateTime completedAt,LocalDateTime updatedAt,BigDecimal itemAmount,BigDecimal discountAmount,BigDecimal shippingFee){}
     private record Payment(long id,String status,BigDecimal amount,String currency,String channel,String transaction){}
     private record Task(long id,String status){}
-    public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source){}
+    public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source,String refundChannel,List<String> refundNos){}
     public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus,LocalDateTime createdAt,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source){}
     // Public timeline deliberately omits staff/customer actor IDs and internal notes.
     public record ConsumerEvent(String actorType,String action,LocalDateTime createdAt){}

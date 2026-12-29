@@ -41,10 +41,17 @@ public class AdminOrderService {
         SELECT o.id,o.order_no,o.customer_id,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
         o.currency,o.item_amount,o.discount_amount,o.shipping_fee,o.payable_amount,o.paid_amount,o.payment_review_reason,
         o.merchant_remark,o.created_at,o.payment_deadline_at,o.paid_at,o.closed_at,o.remark,
-        (SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
-          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND r.status='SUCCESS') AS refunded_amount,
-        (SELECT COUNT(*) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
-          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) AS refund_count
+        ((SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id AND r.status='SUCCESS')
+         + (SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
+              JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+             WHERE so.sales_order_id=o.id AND r.refund_type='AFTERSALE'
+               AND r.status='SUCCESS' AND r.superseded=0)) AS refunded_amount,
+        ((SELECT COUNT(*) FROM payment_refund r JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
+          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id)
+         + (SELECT COUNT(*) FROM share_payment_refund r
+              JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+             WHERE so.sales_order_id=o.id AND r.superseded=0)) AS refund_count
         FROM sales_order o JOIN warehouse w ON w.merchant_id=o.merchant_id AND w.id=o.warehouse_id
         """;
     public Page list(long m,String no,String orderStatus,String paymentStatus,String fulfillmentStatus,Long warehouseId,Long customerId,LocalDate from,LocalDate to,int page,int size){
@@ -79,13 +86,26 @@ public class AdminOrderService {
                 rs.getBigDecimal(6),rs.getInt(7),rs.getBigDecimal(8),rs.getString(9)),m,id);
             List<Payment> payments=jdbc.query("""
                 SELECT out_trade_no,attempt_no,amount,status,success_time FROM payment_transaction
-                WHERE merchant_id=? AND order_id=? ORDER BY attempt_no
-                """,(rs,n)->new Payment(rs.getString(1),rs.getInt(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id);
+                WHERE merchant_id=? AND order_id=?
+                UNION ALL
+                SELECT p.out_trade_no,p.attempt_no,p.amount,p.status,p.success_time
+                FROM share_payment_transaction p
+                JOIN share_order so ON so.merchant_id=p.merchant_id AND so.id=p.share_order_id
+                WHERE p.merchant_id=? AND so.sales_order_id=?
+                ORDER BY attempt_no
+                """,(rs,n)->new Payment(rs.getString(1),rs.getInt(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id,m,id);
             List<Refund> refunds=jdbc.query("""
                 SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at FROM payment_refund r
                 JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
-                WHERE p.merchant_id=? AND p.order_id=? ORDER BY r.id
-                """,(rs,n)->new Refund(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id);
+                WHERE p.merchant_id=? AND p.order_id=?
+                UNION ALL
+                SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at
+                FROM share_payment_refund r
+                JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id
+                JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                WHERE r.merchant_id=? AND so.sales_order_id=? AND r.superseded=0
+                ORDER BY created_at
+                """,(rs,n)->new Refund(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id,m,id);
             String fulfillmentMode=jdbc.queryForObject(
                 "SELECT fulfillment_mode FROM sales_order WHERE merchant_id=? AND id=?",String.class,m,id);
             Long taskCount=jdbc.queryForObject(
@@ -450,15 +470,15 @@ public class AdminOrderService {
                 """,BigDecimal.class,m,shareOrderId);
         BigDecimal refunded=jdbc.queryForObject("""
                 SELECT COALESCE(SUM(amount),0) FROM share_payment_refund
-                WHERE merchant_id=? AND share_order_id=?
-                  AND status IN ('PENDING','PROCESSING','SUCCESS')
+                WHERE merchant_id=? AND share_order_id=? AND superseded=0
                 """,BigDecimal.class,m,shareOrderId);
         Long uncertain=jdbc.queryForObject("""
                 SELECT (SELECT COUNT(*) FROM share_payment_transaction
                           WHERE merchant_id=? AND share_order_id=?
                             AND status IN ('CREATING','PREPAY','UNKNOWN'))
                      + (SELECT COUNT(*) FROM share_payment_refund
-                          WHERE merchant_id=? AND share_order_id=? AND status='ABNORMAL')
+                          WHERE merchant_id=? AND share_order_id=? AND superseded=0
+                            AND (status IN ('ABNORMAL','CLOSED') OR manual_required=1))
                 """,Long.class,m,shareOrderId,m,shareOrderId);
         return paid!=null&&refunded!=null&&Objects.equals(uncertain,0L)
             &&paid.subtract(refunded).compareTo(payable)==0;

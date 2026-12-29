@@ -3,3 +3,5 @@
 .name, .hint { white-space: normal; word-break: break-all; margin-top: 14rpx; }
 .amount { margin: 12rpx 0; }
 .state .primary { margin-top: 24rpx; }
+.actions { flex-wrap: wrap; }
+.actions button { flex: 1 1 260rpx; }

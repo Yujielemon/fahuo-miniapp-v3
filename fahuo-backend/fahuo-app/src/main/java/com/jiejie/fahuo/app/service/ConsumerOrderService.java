@@ -435,38 +435,71 @@ public class ConsumerOrderService {
             throw BusinessException.conflict("SHARE_ORDER_SKU_MISMATCH",
                     "审核选定的规格不属于分享商品");
 
-        // Single warehouse that can fulfil the whole quantity, default
-        // warehouse first (cross-warehouse rule: prefer one warehouse).
-        WarehouseStockLocks.checkoutWarehouses(jdbc, merchantId, List.of(command.skuId()));
-        List<Long> warehouseIds = jdbc.queryForList("""
-                SELECT i.warehouse_id
-                FROM inventory i
-                JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
-                WHERE i.merchant_id=? AND i.sku_id=? AND i.on_hand_qty-i.reserved_qty>=?
-                ORDER BY w.is_default DESC, w.sort_order ASC, w.id ASC
-                """, Long.class, merchantId, command.skuId(), command.quantity());
-        if (warehouseIds.isEmpty())
-            throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
-                    "分享单库存不足，待补货后重新审核");
-        long warehouseId = warehouseIds.get(0);
+        // V54: a live share reservation already holds this quantity in
+        // reserved_qty, so conversion consumes it in its own warehouse -
+        // prepaid deducts on_hand and reserved together, legacy unpaid
+        // transfers the hold to the sales reservation row with no quantity
+        // change. Either way the unit is never counted twice and never
+        // re-competes for availability. Historical orders without a
+        // reservation keep the original allocate-at-conversion path.
+        var shareReservation = ShareStockReservation.liveReservation(
+                jdbc, merchantId, command.shareOrderId());
+        if (shareReservation != null && (shareReservation.skuId() != command.skuId()
+                || shareReservation.quantity() != command.quantity()))
+            throw BusinessException.conflict("SHARE_ORDER_STOCK_CONFLICT",
+                    "分享单预占规格与审核规格不一致，请联系商家处理");
         boolean prepaid = command.prepaidAmount() != null;
-        int reserved = prepaid ? jdbc.update("""
-                UPDATE inventory
-                SET on_hand_qty=on_hand_qty-?, updated_at=NOW(3)
-                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
-                  AND on_hand_qty-reserved_qty>=?
-                """, command.quantity(), merchantId, warehouseId, command.skuId(),
-                command.quantity())
-            : jdbc.update("""
-                UPDATE inventory
-                SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
-                WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
-                  AND on_hand_qty-reserved_qty>=?
-                """, command.quantity(), merchantId, warehouseId, command.skuId(),
-                command.quantity());
-        if (reserved != 1)
-            throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
-                    "分享单库存刚刚发生变化，请重新审核");
+        long warehouseId;
+        if (shareReservation != null) {
+            warehouseId = shareReservation.warehouseId();
+            WarehouseStockLocks.warehousesShared(jdbc, merchantId, List.of(warehouseId));
+            if (prepaid) {
+                int deducted = jdbc.update("""
+                        UPDATE inventory
+                        SET on_hand_qty=on_hand_qty-?, reserved_qty=reserved_qty-?,
+                            updated_at=NOW(3)
+                        WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                          AND on_hand_qty>=? AND reserved_qty>=?
+                        """, command.quantity(), command.quantity(), merchantId,
+                        warehouseId, command.skuId(), command.quantity(),
+                        command.quantity());
+                if (deducted != 1)
+                    throw new IllegalStateException(
+                            "分享单预占转扣减失败，分享单ID=" + command.shareOrderId());
+            }
+        } else {
+            // Single warehouse that can fulfil the whole quantity, default
+            // warehouse first (cross-warehouse rule: prefer one warehouse).
+            WarehouseStockLocks.checkoutWarehouses(jdbc, merchantId, List.of(command.skuId()));
+            List<Long> warehouseIds = jdbc.queryForList("""
+                    SELECT i.warehouse_id
+                    FROM inventory i
+                    JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                    WHERE i.merchant_id=? AND i.sku_id=? AND i.on_hand_qty-i.reserved_qty>=?
+                    ORDER BY w.is_default DESC, w.sort_order ASC, w.id ASC
+                    """, Long.class, merchantId, command.skuId(), command.quantity());
+            if (warehouseIds.isEmpty())
+                throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
+                        "分享单库存不足，待补货后重新审核");
+            warehouseId = warehouseIds.get(0);
+            int reserved = prepaid ? jdbc.update("""
+                    UPDATE inventory
+                    SET on_hand_qty=on_hand_qty-?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                      AND on_hand_qty-reserved_qty>=?
+                    """, command.quantity(), merchantId, warehouseId, command.skuId(),
+                    command.quantity())
+                : jdbc.update("""
+                    UPDATE inventory
+                    SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND warehouse_id=? AND sku_id=?
+                      AND on_hand_qty-reserved_qty>=?
+                    """, command.quantity(), merchantId, warehouseId, command.skuId(),
+                    command.quantity());
+            if (reserved != 1)
+                throw BusinessException.conflict("ORDER_STOCK_NOT_ENOUGH",
+                        "分享单库存刚刚发生变化，请重新审核");
+        }
 
         LocalDateTime createdAt = jdbc.queryForObject(
                 "SELECT NOW(3)", (rs, rowNum) -> rs.getTimestamp(1).toLocalDateTime());
@@ -542,17 +575,29 @@ public class ConsumerOrderService {
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, merchantId, orderId, orderItemId, warehouseId, command.skuId(),
                 command.quantity(), prepaid ? "DEDUCTED" : "RESERVED");
+        if (shareReservation != null)
+            ShareStockReservation.markConverted(jdbc, merchantId, shareReservation,
+                    orderId, prepaid);
         if (prepaid) {
             InventoryTxnAudit.record(jdbc, merchantId, warehouseId, command.skuId(),
-                    "DEDUCT", -command.quantity(), 0, "SALES_ORDER", orderId,
-                    "分享单已预付，审核转单库存实物扣减", "SYSTEM", null, false);
+                    "DEDUCT", -command.quantity(),
+                    shareReservation != null ? -command.quantity() : 0,
+                    "SALES_ORDER", orderId,
+                    shareReservation != null
+                            ? "分享单预占转正式订单扣减"
+                            : "分享单已预付，审核转单库存实物扣减",
+                    "SYSTEM", null, false);
             InventoryCostAccounting.record(jdbc, merchantId, warehouseId, command.skuId(),
                     "SALES_ORDER", orderId, "DEDUCT", -command.quantity());
-        } else {
+        } else if (shareReservation == null) {
             InventoryTxnAudit.record(jdbc, merchantId, warehouseId, command.skuId(),
                     "RESERVE", 0, command.quantity(), "SALES_ORDER", orderId,
                     "分享单审核转单库存预占", "SYSTEM", null, false);
         }
+        // Legacy unpaid transfer: reserved total is unchanged, so no
+        // inventory_txn row (zero-delta rows are reserved for ADJUST);
+        // the share detail's CONVERTED status + sales_order_id and the
+        // sales reservation row are the audit trail.
         log.info("share order {} converted to sales order {} payable {}",
                 command.shareOrderId(), orderNo, payableAmount);
         return new ShareCreatedOrder(orderId, orderNo, paymentDeadlineAt);

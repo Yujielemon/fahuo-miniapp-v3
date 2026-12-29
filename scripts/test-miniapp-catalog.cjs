@@ -477,6 +477,7 @@ test('share details work before approval and link to the matching formal order',
  t.after(()=>storage.delete('fahuo_consumer_access_token'))
  const rows=[{id:1,salesOrderNo:'OTHER'},{id:2,status:'PENDING_REVIEW',amountInput:25}]
  t.mock.method(require(root+'/api/share-order'),'listMyShareOrders',async()=>ok(rows))
+ t.mock.method(require(root+'/api/share-order'),'getShareOrder',async id=>ok(rows.find(r=>String(r.id)===String(id))))
  const list=page('/pages/orders/index.js')
  list._token='share-test'
  await list.loadShareOrders(list._seq)
@@ -565,4 +566,49 @@ test('price difference displays the net amount and waits for confirmation',async
  assert.match(message,/补差 ¥15.00/)
  assert.match(message,/运费调整/)
  assert.equal(confirm.mock.callCount(),0)
+})
+
+test('share detail offers cancel and price confirmation like the order list',async t=>{
+ storage.set('fahuo_consumer_access_token','share-test')
+ t.after(()=>storage.delete('fahuo_consumer_access_token'))
+ const api=require(root+'/api/share-order')
+ let raw={id:47,status:'PRICE_CONFIRMING',paidAmount:80,amountApproved:90,freight:5,amountInput:80,reviewRemark:'运费调整'}
+ t.mock.method(api,'getShareOrder',async()=>ok(raw))
+ t.mock.method(api,'confirmSharePrice',async()=>{raw={...raw,priceConfirmedAt:'2026-01-01T00:00:00'};return ok(raw)})
+ t.mock.method(api,'startSharePayment',async()=>ok({shareOrderId:47,status:'PRICE_CONFIRMING',purpose:'PRICE_DIFF',amountDue:15,mock:true}))
+ t.mock.method(api,'mockSharePaySuccess',async()=>{raw={...raw,status:'PAID',paidAmount:95};return ok({shareOrderId:47,status:'PAID'})})
+ t.mock.method(api,'cancelShareOrder',async()=>{raw={...raw,status:'CANCELLED'};return ok(raw)})
+ wx.showModal=o=>o.success({confirm:true})
+ t.after(()=>{delete wx.showModal})
+ delete require.cache[require.resolve(root+'/utils/share-payment')]
+ const detail=page('/pages/share-detail/index.js')
+ detail.onLoad({id:'47'})
+ await detail.onShow()
+ assert.equal(detail.data.order.canConfirmPrice,true)
+ await detail.confirmPrice({currentTarget:{dataset:{accept:'true'}}})
+ assert.equal(detail.data.order.status,'PAID')
+ raw={id:48,status:'PENDING_PAYMENT',amountInput:25}
+ detail.onLoad({id:'48'})
+ await detail.refresh()
+ assert.equal(detail.data.order.canPay,true)
+ assert.equal(detail.data.order.canCancel,true)
+ await detail.cancelShare()
+ assert.equal(detail.data.order.status,'CANCELLED')
+})
+
+test('share-order pay refresh tolerates a non-array mine response',async t=>{
+ const api=require(root+'/api/share-order')
+ const {shareOrderView}=require(root+'/utils/share-order')
+ t.mock.method(api,'listMyShareOrders',async()=>ok({unexpected:true}))
+ t.mock.method(api,'startSharePayment',async()=>ok({shareOrderId:9,status:'PENDING_PAYMENT',purpose:'INITIAL',amountDue:25,mock:true}))
+ t.mock.method(api,'mockSharePaySuccess',async()=>ok({shareOrderId:9,status:'PENDING_REVIEW'}))
+ delete require.cache[require.resolve(root+'/utils/share-payment')]
+ const p=page('/pages/share-order/index.js')
+ let reloaded=false
+ p.load=async()=>{reloaded=true}
+ p.setData({displayOrder:shareOrderView({id:9,status:'PENDING_PAYMENT',amountInput:25})})
+ await p.pay()
+ assert.equal(reloaded,true)
+ assert.equal(p.data.error,'')
+ assert.equal(p.data.paying,false)
 })

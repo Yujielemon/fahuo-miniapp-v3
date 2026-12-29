@@ -245,19 +245,57 @@ public class ShareOrderService {
         BigDecimal amount = validateAmount(command.amount());
         long merchantId = principal.merchantId();
         long customerId = principal.customerId();
+        // Concurrent submissions for the last unit contend on the same
+        // inventory row and address/order index gap locks; InnoDB may pick
+        // a deadlock victim even though the stock update itself is atomic.
+        // The idempotency key and live-order check make a whole-transaction
+        // retry safe, so retry instead of surfacing a 500 to the consumer.
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return submitOnce(principal, command, amount, merchantId, customerId);
+            } catch (org.springframework.dao.CannotAcquireLockException e) {
+                if (attempt >= 3) throw e;
+                log.warn("share submit deadlock, retrying attempt={} customer={}",
+                        attempt, customerId);
+                try {
+                    Thread.sleep(30L * attempt);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                }
+            }
+        }
+    }
+
+    private SubmitResult submitOnce(ConsumerPrincipal principal, SubmitCommand command,
+                                    BigDecimal amount, long merchantId, long customerId) {
         return tx.execute(s -> {
             // Serialize only this customer's submissions before the first consistent read.
             jdbc.queryForList("SELECT id FROM customer WHERE merchant_id=? AND id=? FOR UPDATE",
                     Long.class, merchantId, customerId);
             requireActiveCustomer(merchantId, customerId);
-            // Idempotent replay first: same key returns the original order.
-            Long replay = jdbc.query("""
-                    SELECT so.id FROM share_order so
+            // Idempotent replay first: the key is scoped to (merchant,
+            // customer) only, so the same key replayed against another
+            // link or with different parameters is a conflict, never a
+            // silent second order or the wrong original. Only an exact
+            // replay (link, SKU, amount, remark, address) returns the
+            // original as duplicate.
+            var replay = jdbc.query("""
+                    SELECT so.id, l.share_code, so.sku_id, so.amount_input, so.remark,
+                           so.address_id, CAST(so.address_snapshot AS CHAR)
+                    FROM share_order so
                     JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
-                    WHERE so.merchant_id=? AND so.customer_id=? AND so.idempotency_key=? AND l.share_code=?
-                    """, r -> r.next() ? r.getLong(1) : null,
-                    merchantId, customerId, command.idempotencyKey(), command.shareCode().trim());
-            if (replay != null) return new SubmitResult(consumerView(merchantId, replay), true);
+                    WHERE so.merchant_id=? AND so.customer_id=? AND so.idempotency_key=?
+                    """, r -> r.next() ? new Object[]{r.getLong(1), r.getString(2),
+                            r.getObject(3, Long.class), r.getBigDecimal(4), r.getString(5),
+                            r.getObject(6, Long.class), r.getString(7)} : null,
+                    merchantId, customerId, command.idempotencyKey());
+            if (replay != null) {
+                if (!sameReplayRequest(replay, command, amount))
+                    throw BusinessException.conflict("SHARE_ORDER_REQUEST_CONFLICT",
+                            "提交参数已变化，请刷新后重新提交");
+                return new SubmitResult(consumerView(merchantId, (Long) replay[0]), true);
+            }
 
             var link = jdbc.query("""
                     SELECT l.id, l.product_id, l.status, l.expire_at
@@ -307,6 +345,11 @@ public class ShareOrderService {
                     blankToNull(command.remark()), address.addressId(), address.source(),
                     snapshotJson, command.idempotencyKey());
             Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
+            // V54: reserve the selected SKU in the same transaction. Stock
+            // shortage rolls the whole submission back - no share order is
+            // left behind and no other consumer's unit is promised twice.
+            ShareStockReservation.ensureReserved(jdbc, merchantId, id, productId,
+                    selected.skuId(), 1, "CUSTOMER", customerId);
             ShareOrderHooks.log(jdbc, merchantId, id, linkId, customerId, "CUSTOMER",
                     customerId, "SUBMITTED", "提交分享单待付款 金额" + amount
                             + " 颜色" + color
@@ -319,12 +362,63 @@ public class ShareOrderService {
         });
     }
 
+    /** Exact-replay check for P2-5; see submitOnce. */
+    private boolean sameReplayRequest(Object[] original, SubmitCommand command,
+                                      BigDecimal amount) {
+        if (!command.shareCode().trim().equals(original[1])) return false;
+        if (!command.skuId().equals(original[2])) return false;
+        if (amount.compareTo((BigDecimal) original[3]) != 0) return false;
+        String remark = blankToNull(command.remark());
+        if (remark == null ? original[4] != null : !remark.equals(original[4])) return false;
+        // Address: an existing-address replay must name the same address
+        // row; an inline replay must match the stored snapshot field by
+        // field (the snapshot, not the address book, is what was ordered).
+        if (command.addressId() != null) return command.addressId().equals(original[5]);
+        JsonNode snapshot;
+        try {
+            snapshot = json.readTree((String) original[6]);
+        } catch (Exception e) {
+            throw new IllegalStateException("分享单地址快照损坏", e);
+        }
+        return sameText(command.recipientName(), text(snapshot, "recipientName"))
+                && sameText(command.phone(), text(snapshot, "phone"))
+                && sameText(command.province(), text(snapshot, "province"))
+                && sameText(command.city(), text(snapshot, "city"))
+                && sameText(command.district(), text(snapshot, "district"))
+                && sameText(command.detailAddress(), text(snapshot, "detailAddress"))
+                && sameText(command.postalCode(), text(snapshot, "postalCode"));
+    }
+
+    private static boolean sameText(String requested, String stored) {
+        String a = blankToNull(requested);
+        String b = blankToNull(stored);
+        return a == null ? b == null : a.equals(b);
+    }
+
     public List<ConsumerShareOrderView> mine(ConsumerPrincipal principal) {
         requireConsumer(principal);
         return jdbc.query(CONSUMER_SELECT + """
                  WHERE so.merchant_id=? AND so.customer_id=?
                  ORDER BY so.id DESC LIMIT 50
                 """, (r, n) -> mapConsumer(r), principal.merchantId(), principal.customerId());
+    }
+
+    /**
+     * One of the consumer's own share orders by id (P2-3). mine() is
+     * capped at the latest 50, so the detail page must not look the
+     * order up in that list. Missing and someone else's orders are the
+     * same 404, so ids cannot be probed.
+     */
+    public ConsumerShareOrderView detailForConsumer(ConsumerPrincipal principal,
+                                                    long shareOrderId) {
+        requireConsumer(principal);
+        var rows = jdbc.query(CONSUMER_SELECT
+                        + " WHERE so.merchant_id=? AND so.customer_id=? AND so.id=?",
+                (r, n) -> mapConsumer(r),
+                principal.merchantId(), principal.customerId(), shareOrderId);
+        if (rows.isEmpty())
+            throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
+        return rows.get(0);
     }
 
     /**
@@ -342,7 +436,14 @@ public class ShareOrderService {
             if (!"PRICE_CONFIRMING".equals(row.status()))
                 throw BusinessException.conflict("SHARE_ORDER_STATE", "当前状态无需确认改价");
             if (row.priceConfirmedAt() != null) return consumerView(merchantId, shareOrderId);
-            if (row.skuId() != null) requireOption(merchantId, row.productId(), row.skuId());
+            // The reservation taken at submission is held through price
+            // confirmation; historical orders reserve here instead. Do not
+            // re-check sellable quantity - our own hold makes it zero when
+            // the last unit is ours.
+            if (row.skuId() != null)
+                ShareStockReservation.ensureReserved(jdbc, merchantId, shareOrderId,
+                        row.productId(), row.skuId(), row.quantity(),
+                        "CUSTOMER", principal.customerId());
             ShareOrderHooks.log(jdbc, merchantId, shareOrderId, row.shareLinkId(),
                     row.customerId(), "CUSTOMER", principal.customerId(), "PRICE_CONFIRMED",
                     "消费者确认改价后金额" + row.amountApproved() + " 运费" + row.freight()
@@ -397,9 +498,13 @@ public class ShareOrderService {
                     "PRICE_CONFIRMING".equals(row.status())
                             ? "消费者拒绝改价，分享单取消，已付金额退回"
                             : "消费者取消待付款分享单");
+            ShareStockReservation.release(jdbc, merchantId, shareOrderId,
+                    "PRICE_CONFIRMING".equals(row.status())
+                            ? "消费者拒绝改价释放预占" : "消费者取消分享单释放预占",
+                    "CUSTOMER", principal.customerId());
             if (row.paidAmount() != null)
                 ShareOrderHooks.queueRefund(jdbc, merchantId, shareOrderId, row.customerId(),
-                        row.paidAmount(), "消费者拒绝改价全额退款");
+                        row.paidAmount(), "消费者拒绝改价全额退款", "PRICE_REJECTED");
             ShareOrderHooks.voidCustomerCodeIfOrphaned(jdbc, merchantId, row.customerId());
             return consumerView(merchantId, shareOrderId);
         });
@@ -447,13 +552,35 @@ public class ShareOrderService {
                 r -> r.next() ? r.getLong(1) : null, merchantId, shareOrderId);
         if (productId == null)
             throw BusinessException.notFound("SHARE_ORDER_NOT_FOUND", "分享单不存在");
-        return productOptions(merchantId, productId);
+        // V54: this order's own hold is already out of the sellable pool;
+        // add it back so the review page does not report the last unit -
+        // the one reserved for this very order - as out of stock.
+        Map<Long, Long> held = new LinkedHashMap<>();
+        jdbc.query("""
+                SELECT sku_id, SUM(quantity) FROM share_order_reservation
+                WHERE merchant_id=? AND share_order_id=? AND status='RESERVED'
+                GROUP BY sku_id
+                """, (r, n) -> held.put(r.getLong(1), r.getLong(2)),
+                merchantId, shareOrderId);
+        return productOptions(merchantId, productId).stream()
+                .map(v -> new SkuOption(v.skuId(), v.skuCode(), v.colorName(),
+                        v.sizeName(),
+                        v.availableQuantity() + held.getOrDefault(v.skuId(), 0L),
+                        v.referencePrice()))
+                .toList();
     }
 
     void checkPaymentStock(long merchantId, long id) {
         ShareRow row = lockShareOrder(merchantId, id);
-        // Historical orders created before SKU selection have no bound variant.
-        if (row.skuId() != null) requireOption(merchantId, row.productId(), row.skuId());
+        // Historical orders created before SKU selection have no bound
+        // variant. Orders with a SKU must hold their reservation before
+        // money is taken; checking sellable quantity instead would block
+        // payment for the last unit, which our own hold already removed
+        // from the sellable pool.
+        if (row.skuId() != null)
+            ShareStockReservation.ensureReserved(jdbc, merchantId, id,
+                    row.productId(), row.skuId(), row.quantity(),
+                    "CUSTOMER", row.customerId());
     }
 
     private SkuOption requireOption(long merchantId, long productId, long skuId) {
@@ -525,8 +652,10 @@ public class ShareOrderService {
                         logs.record(merchantId, actorId, "SHARE", "REJECTED", "SHARE_ORDER",
                                 shareOrderId, "驳回分享单，已付" + row.paidAmount() + "退回",
                                 null, null);
+                        ShareStockReservation.release(jdbc, merchantId, shareOrderId,
+                                "审核驳回释放预占", "STAFF", actorId);
                         ShareOrderHooks.queueRefund(jdbc, merchantId, shareOrderId,
-                                row.customerId(), row.paidAmount(), "审核驳回全额退款");
+                                row.customerId(), row.paidAmount(), "审核驳回全额退款", "REJECT");
                         ShareOrderHooks.voidCustomerCodeIfOrphaned(
                                 jdbc, merchantId, row.customerId());
                         notice.set(new Object[]{"REJECTED", row.customerId(), "审核未通过",
@@ -538,7 +667,12 @@ public class ShareOrderService {
                                     "审核通过前必须选定发货规格（无规格请先补齐商品规格）");
                         if (row.skuId() != null && !row.skuId().equals(command.skuId()))
                             throw BusinessException.conflict("SHARE_ORDER_SKU_MISMATCH", "不能更改已选规格，请驳回退款后重新下单");
-                        requireOption(merchantId, row.productId(), command.skuId());
+                        // Held since submission (or reserved now for a
+                        // historical order whose SKU is picked at review).
+                        // Shortage rolls back to PENDING_REVIEW as before.
+                        ShareStockReservation.ensureReserved(jdbc, merchantId,
+                                shareOrderId, row.productId(), command.skuId(),
+                                row.quantity(), "STAFF", actorId);
                         BigDecimal approved = validateAmount(command.amountApproved());
                         BigDecimal freight = command.freight() == null
                                 ? BigDecimal.ZERO : validateFreight(command.freight());
@@ -583,7 +717,8 @@ public class ShareOrderService {
                             if (total.compareTo(row.paidAmount()) < 0)
                                 ShareOrderHooks.queueRefund(jdbc, merchantId, shareOrderId,
                                         row.customerId(),
-                                        row.paidAmount().subtract(total), "审核下调退差额");
+                                        row.paidAmount().subtract(total), "审核下调退差额",
+                                        "PRICE_DIFF");
                         }
                         notice.set(raised
                                 ? new Object[]{"PRICE_DIFF", row.customerId(), "待补差价",
@@ -731,6 +866,84 @@ public class ShareOrderService {
             });
             log.warn("share order {} price-diff conversion blocked by stock", shareOrderId);
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Stock reservation reconciliation / recovery
+    // ------------------------------------------------------------------
+
+    /**
+     * V54 recovery sweep. Normal transitions release or consume the
+     * reservation in the same transaction as the status change, so a
+     * RESERVED detail on a terminal share order means an interrupted or
+     * manual state change; release it back to the sellable pool. Then
+     * verify the ledger per warehouse/SKU: reserved_qty must equal the
+     * RESERVED detail sums of sales and share orders together. A mismatch
+     * is logged for manual handling, never auto-corrected - the gap
+     * cannot be attributed to one order, and guessing would corrupt the
+     * others (same principle as payment-review reservation repair).
+     * Returns how many orphaned reservations were released.
+     */
+    @Scheduled(cron = "${fahuo.share.stock-reconcile-cron:0 15 * * * *}",
+            zone = "Asia/Shanghai")
+    public int reconcileShareReservations() {
+        List<Object[]> orphans = jdbc.query("""
+                SELECT DISTINCT r.merchant_id, r.share_order_id
+                FROM share_order_reservation r
+                JOIN share_order so ON so.merchant_id=r.merchant_id
+                  AND so.id=r.share_order_id
+                WHERE r.status='RESERVED'
+                  AND so.status IN ('EXPIRED','CANCELLED','REJECTED')
+                ORDER BY r.merchant_id, r.share_order_id LIMIT 100
+                """, (r, n) -> new Object[]{r.getLong(1), r.getLong(2)});
+        int released = 0;
+        for (Object[] orphan : orphans) {
+            long merchantId = (Long) orphan[0];
+            long shareOrderId = (Long) orphan[1];
+            try {
+                Integer done = tx.execute(s -> {
+                    ShareRow row = lockShareOrder(merchantId, shareOrderId);
+                    if (!List.of("EXPIRED", "CANCELLED", "REJECTED").contains(row.status()))
+                        return 0;
+                    return ShareStockReservation.release(jdbc, merchantId, shareOrderId,
+                            "对账恢复：终态分享单释放残留预占", "SYSTEM", null);
+                });
+                if (done != null && done > 0) released++;
+            } catch (RuntimeException e) {
+                log.error("share reservation reconcile failed for share order {}",
+                        shareOrderId, e);
+            }
+        }
+        List<Object[]> mismatches = jdbc.query("""
+                SELECT i.merchant_id, i.warehouse_id, i.sku_id, i.reserved_qty,
+                       COALESCE((SELECT SUM(r.quantity) FROM sales_order_item_reservation r
+                                 WHERE r.merchant_id=i.merchant_id
+                                   AND r.warehouse_id=i.warehouse_id
+                                   AND r.sku_id=i.sku_id AND r.status='RESERVED'),0)
+                     + COALESCE((SELECT SUM(r.quantity) FROM share_order_reservation r
+                                 WHERE r.merchant_id=i.merchant_id
+                                   AND r.warehouse_id=i.warehouse_id
+                                   AND r.sku_id=i.sku_id AND r.status='RESERVED'),0)
+                FROM inventory i
+                WHERE i.reserved_qty <>
+                       COALESCE((SELECT SUM(r.quantity) FROM sales_order_item_reservation r
+                                 WHERE r.merchant_id=i.merchant_id
+                                   AND r.warehouse_id=i.warehouse_id
+                                   AND r.sku_id=i.sku_id AND r.status='RESERVED'),0)
+                     + COALESCE((SELECT SUM(r.quantity) FROM share_order_reservation r
+                                 WHERE r.merchant_id=i.merchant_id
+                                   AND r.warehouse_id=i.warehouse_id
+                                   AND r.sku_id=i.sku_id AND r.status='RESERVED'),0)
+                ORDER BY i.merchant_id, i.warehouse_id, i.sku_id LIMIT 100
+                """, (r, n) -> new Object[]{r.getLong(1), r.getLong(2), r.getLong(3),
+                r.getLong(4), r.getLong(5)});
+        for (Object[] m : mismatches)
+            log.error("inventory reserved ledger mismatch merchant={} warehouse={} "
+                            + "sku={} reserved_qty={} detail_sum={} - manual handling required",
+                    m[0], m[1], m[2], m[3], m[4]);
+        if (released > 0)
+            log.info("share reservation reconcile released {} orphaned holds", released);
+        return released;
     }
 
     // ------------------------------------------------------------------
@@ -994,13 +1207,15 @@ public class ShareOrderService {
                    c.customer_no, c.code_status,
                    (SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
                      WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
-                       AND r.status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')) AS refund_amount,
+                       AND r.superseded=0) AS refund_amount,
                    (SELECT CASE
                       WHEN SUM(r.status='ABNORMAL')>0 THEN 'ABNORMAL'
+                      WHEN SUM(r.status='CLOSED')>0 THEN 'CLOSED'
                       WHEN SUM(r.status IN ('PENDING','PROCESSING'))>0 THEN 'PROCESSING'
                       WHEN SUM(r.status='SUCCESS')>0 THEN 'SUCCESS' ELSE NULL END
                     FROM share_payment_refund r
-                    WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id) AS refund_status
+                    WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
+                      AND r.superseded=0) AS refund_status
             FROM share_order so
             JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
             JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id
@@ -1050,13 +1265,15 @@ public class ShareOrderService {
                    so.reviewer_id, so.reviewed_at, so.created_at,
                    (SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
                      WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
-                       AND r.status IN ('PENDING','PROCESSING','SUCCESS','ABNORMAL')) AS refund_amount,
+                       AND r.superseded=0) AS refund_amount,
                    (SELECT CASE
                       WHEN SUM(r.status='ABNORMAL')>0 THEN 'ABNORMAL'
+                      WHEN SUM(r.status='CLOSED')>0 THEN 'CLOSED'
                       WHEN SUM(r.status IN ('PENDING','PROCESSING'))>0 THEN 'PROCESSING'
                       WHEN SUM(r.status='SUCCESS')>0 THEN 'SUCCESS' ELSE NULL END
                     FROM share_payment_refund r
-                    WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id) AS refund_status
+                    WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
+                      AND r.superseded=0) AS refund_status
             FROM share_order so
             JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
             JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id

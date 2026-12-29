@@ -146,6 +146,8 @@ Page({
       }
       if (order && order.canPay && order.amountDueText === checked.amount) await this.pay()
     } catch (e) {
+      // 同幂等键参数已变：作废旧键，下次提交生成新键，避免一直撞冲突
+      if (e && e.code === 'SHARE_ORDER_REQUEST_CONFLICT') this._idempotencyKey = null
       if (e && e.statusCode === 409) { wx.showToast({ title: e.message || '订单状态已变化，请刷新', icon: 'none' }); await this.load() }
       else wx.showToast({ title: (e && e.message) || '提交失败，请重试', icon: 'none', duration: 2500 })
     } finally { this.setData({ submitting: false }) }
@@ -162,7 +164,8 @@ Page({
     } finally {
       try {
         const rows = payload(await listMyShareOrders())
-        const latest = rows.find(row => String(row.id) === String(order.id))
+        const latest = Array.isArray(rows)
+          ? rows.find(row => row && String(row.id) === String(order.id)) : null
         if (latest) this.setData({ displayOrder: shareOrderView(latest) })
         else await this.load()
       } catch (_) {

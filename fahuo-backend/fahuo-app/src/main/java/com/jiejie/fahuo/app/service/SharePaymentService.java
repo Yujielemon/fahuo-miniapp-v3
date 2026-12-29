@@ -278,16 +278,18 @@ public class SharePaymentService {
             }
             jdbc.update("""
                     UPDATE share_payment_transaction
-                    SET status='SUCCESS', transaction_id=?, success_time=?, updated_at=NOW(3)
+                    SET status='SUCCESS', transaction_id=?, success_time=?,
+                        payment_channel=?, updated_at=NOW(3)
                     WHERE id=? AND merchant_id=?
-                    """, transactionId, Timestamp.valueOf(successTime), attempt.id(),
-                    attempt.merchantId());
+                    """, transactionId, Timestamp.valueOf(successTime),
+                    mock ? "MOCK" : "WECHAT", attempt.id(), attempt.merchantId());
             // Unexpected late/extra receipts belong to this transaction only.
             // The locked SUCCESS check above makes callback replay a no-op.
             if (!attempt.purpose().equals(purposeOf(row))
                     || attempt.amount().compareTo(amountDue(row, attempt.purpose())) != 0) {
                 ShareOrderHooks.enqueuePaymentRefund(jdbc, attempt.merchantId(), attempt.shareOrderId(),
-                        attempt.customerId(), attempt.id(), attempt.amount(), "订单状态变化或重复到账，原路退回");
+                        attempt.customerId(), attempt.id(), attempt.amount(), "订单状态变化或重复到账，原路退回",
+                        "DUPLICATE");
                 return 0;
             }
             BigDecimal paidBefore = row.paidAmount() == null ? BigDecimal.ZERO : row.paidAmount();
@@ -328,26 +330,229 @@ public class SharePaymentService {
     }
 
     // ------------------------------------------------------------------
-    // Refund execution (queued by ShareOrderHooks.queueRefund)
+    // Refund execution (queued by ShareOrderHooks.queueRefund /
+    // enqueueAftersaleRefund). V55: share refunds are a first-class channel
+    // with the same state machine as payment_refund (AdminRefundService):
+    // PENDING is CAS-claimed then created at WeChat; PROCESSING only ever
+    // queries the original number (same-number resend only when WeChat has
+    // never seen it and no refund_id was ever acknowledged); ABNORMAL is
+    // queried, flagged manual_required and NEVER auto-rebuilt (staff confirm
+    // via confirmRebuildShareRefund); CLOSED is verified by query first and
+    // only a confirmed CLOSED auto-rebuilds under a new number, the old row
+    // superseded. Mock payments close the loop locally.
     // ------------------------------------------------------------------
+
+    private record ShareRefundRow(long id, long merchantId, long shareOrderId, long paymentId,
+                                  String outRefundNo, String refundId, BigDecimal amount,
+                                  String reason, String refundType, Long aftersaleCaseId,
+                                  Long operatorId, String idempotencyKey, String status,
+                                  int retryCount, boolean manualRequired, boolean superseded,
+                                  String outTradeNo, String transactionId, BigDecimal total,
+                                  String currency, String paymentChannel, long customerId) {}
+
+    private record ShareRefundOutcome(String outRefundNo, String status) {}
+
+    private static final String SHARE_REFUND_SELECT = """
+            SELECT r.id, r.merchant_id, r.share_order_id, r.share_payment_id,
+                   r.out_refund_no, r.refund_id, r.amount, r.reason, r.refund_type,
+                   r.aftersale_case_id, r.operator_id, r.idempotency_key, r.status,
+                   r.retry_count, r.manual_required, r.superseded,
+                   p.out_trade_no, p.transaction_id, p.amount AS total, p.currency,
+                   p.payment_channel, so.customer_id
+            FROM share_payment_refund r
+            JOIN share_payment_transaction p ON p.id=r.share_payment_id
+            JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+            """;
+
+    private ShareRefundRow mapShareRefund(java.sql.ResultSet r) throws java.sql.SQLException {
+        return new ShareRefundRow(r.getLong(1), r.getLong(2), r.getLong(3), r.getLong(4),
+                r.getString(5), r.getString(6), r.getBigDecimal(7), r.getString(8),
+                r.getString(9), r.getObject(10, Long.class), r.getObject(11, Long.class),
+                r.getString(12), r.getString(13), r.getInt(14), r.getInt(15) == 1,
+                r.getInt(16) == 1, r.getString(17), r.getString(18), r.getBigDecimal(19),
+                r.getString(20), r.getString(21), r.getLong(22));
+    }
+
+    private ShareRefundRow findShareRefund(long merchantId, String no, boolean lock) {
+        return jdbc.query(SHARE_REFUND_SELECT
+                        + " WHERE r.merchant_id=? AND r.out_refund_no=?"
+                        + (lock ? " FOR UPDATE OF r" : ""),
+                r -> r.next() ? mapShareRefund(r) : null, merchantId, no);
+    }
+
+    private ShareRefundRow requireShareRefund(long merchantId, String no) {
+        ShareRefundRow row = findShareRefund(merchantId, no, false);
+        if (row == null)
+            throw BusinessException.notFound("REFUND_NOT_FOUND", "退款单不存在");
+        return row;
+    }
+
+    private AdminRefundService.RefundView shareView(ShareRefundRow r) {
+        return new AdminRefundService.RefundView(r.outRefundNo(), r.outTradeNo(),
+                r.refundId(), r.amount(), r.reason(), r.status());
+    }
+
+    /** True when this refund number belongs to the share channel. */
+    public boolean isShareRefund(long merchantId, String no) {
+        if (no == null) return false;
+        Integer count = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM share_payment_refund
+                WHERE merchant_id=? AND out_refund_no=?
+                """, Integer.class, merchantId, no);
+        return count != null && count > 0;
+    }
+
+    /** Merchant owning a share refund number, or null (notification routing). */
+    public Long shareRefundMerchantId(String no) {
+        if (no == null) return null;
+        return jdbc.query("SELECT merchant_id FROM share_payment_refund WHERE out_refund_no=?",
+                r -> r.next() ? r.getLong(1) : null, no);
+    }
+
+    public AdminRefundService.RefundView shareRefundView(long merchantId, String no) {
+        return shareView(requireShareRefund(merchantId, no));
+    }
+
+    public List<AdminRefundService.RefundView> listShareRefunds(long merchantId,
+                                                                String tradeNo, int limit) {
+        String sql = SHARE_REFUND_SELECT + " WHERE r.merchant_id=?"
+                + (tradeNo == null || tradeNo.isBlank() ? "" : " AND p.out_trade_no=?")
+                + " ORDER BY r.id DESC LIMIT ?";
+        List<ShareRefundRow> rows = tradeNo == null || tradeNo.isBlank()
+                ? jdbc.query(sql, (r, n) -> mapShareRefund(r), merchantId, limit)
+                : jdbc.query(sql, (r, n) -> mapShareRefund(r), merchantId, tradeNo, limit);
+        return rows.stream().map(this::shareView).toList();
+    }
 
     @Scheduled(cron = "${fahuo.share.refund-cron:0 */2 * * * *}", zone = "Asia/Shanghai")
     public int executePendingRefunds() {
+        // PENDING runs immediately; PROCESSING/ABNORMAL/CLOSED back off
+        // exponentially (1,2,4,8,16 minutes by retry_count). Manual rows are
+        // left to staff; superseded rows only move via sync/notification.
         List<Object[]> pending = jdbc.query("""
-                SELECT r.id, r.merchant_id, r.share_order_id, r.out_refund_no, r.amount,
-                       r.reason, r.status, p.transaction_id, p.amount
-                FROM share_payment_refund r
-                JOIN share_payment_transaction p ON p.id=r.share_payment_id
-                WHERE r.status IN ('PENDING','PROCESSING')
-                ORDER BY r.id LIMIT 50
-                """, (r, n) -> new Object[]{r.getLong(1), r.getLong(2), r.getLong(3),
-                        r.getString(4), r.getBigDecimal(5), r.getString(6), r.getString(7),
-                        r.getString(8), r.getBigDecimal(9)});
+                SELECT merchant_id, out_refund_no FROM share_payment_refund
+                WHERE superseded=0 AND manual_required=0 AND (
+                    status='PENDING'
+                    OR (status IN ('PROCESSING','ABNORMAL','CLOSED')
+                        AND updated_at < DATE_SUB(NOW(3),
+                            INTERVAL (1 << LEAST(retry_count,4)) MINUTE)))
+                ORDER BY updated_at, id LIMIT 50
+                """, (r, n) -> new Object[]{r.getLong(1), r.getString(2)});
         int done = 0;
-        for (Object[] refund : pending) {
-            if (executeRefund(refund)) done++;
+        for (Object[] row : pending) {
+            try {
+                ShareRefundOutcome outcome =
+                        processShareRefund((Long) row[0], (String) row[1], false);
+                if (outcome != null && "SUCCESS".equals(outcome.status())) done++;
+            } catch (RuntimeException e) {
+                // Touch updated_at so the exponential backoff actually applies
+                // to query failures instead of rescanning every round.
+                jdbc.update("""
+                        UPDATE share_payment_refund SET updated_at=NOW(3)
+                        WHERE merchant_id=? AND out_refund_no=? AND superseded=0
+                        """, row[0], row[1]);
+                log.warn("share refund {} scan deferred: {}", row[1], e.getMessage());
+            }
         }
         return done;
+    }
+
+    // Review/cancel only queue refunds; executing them must not ride the
+    // HTTP thread nor sweep other merchants' refunds. A small bounded pool
+    // runs just this share order's pending rows right away, and anything it
+    // drops (queue full, process restart) is picked up by the scheduled
+    // executePendingRefunds sweep within two minutes.
+    private static final java.util.concurrent.ExecutorService REFUND_TRIGGER_POOL =
+            new java.util.concurrent.ThreadPoolExecutor(1, 2, 60, java.util.concurrent.TimeUnit.SECONDS,
+                    new java.util.concurrent.ArrayBlockingQueue<>(200),
+                    runnable -> {
+                        Thread thread = new Thread(runnable, "share-refund-trigger");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
+                    new java.util.concurrent.ThreadPoolExecutor.DiscardPolicy());
+
+    /** Fire-and-forget execution of one share order's queued refunds. */
+    public void triggerPendingRefunds(long merchantId, long shareOrderId) {
+        REFUND_TRIGGER_POOL.execute(() -> {
+            List<String> pending;
+            try {
+                pending = jdbc.query("""
+                        SELECT out_refund_no FROM share_payment_refund
+                        WHERE merchant_id=? AND share_order_id=? AND status='PENDING'
+                          AND superseded=0 AND manual_required=0
+                        ORDER BY id LIMIT 10
+                        """, (r, n) -> r.getString(1), merchantId, shareOrderId);
+            } catch (RuntimeException e) {
+                log.warn("share refund trigger lookup deferred merchant={} shareOrder={}: {}",
+                        merchantId, shareOrderId, e.getMessage());
+                return;
+            }
+            for (String no : pending) {
+                try {
+                    processShareRefund(merchantId, no, false);
+                } catch (RuntimeException e) {
+                    // The scheduled sweep retries with backoff.
+                    log.warn("share refund {} trigger deferred: {}", no, e.getMessage());
+                }
+            }
+        });
+    }
+
+    /** Staff sync (查单) for one share refund; dispatches from AdminRefundService. */
+    public AdminRefundService.RefundView syncShareRefund(long merchantId, String no) {
+        ShareRefundRow row = requireShareRefund(merchantId, no);
+        if ("SUCCESS".equals(row.status()) && !row.superseded()) return shareView(row);
+        ShareRefundOutcome outcome = processShareRefund(merchantId, no, true);
+        return shareRefundView(merchantId,
+                outcome == null ? no : outcome.outRefundNo());
+    }
+
+    /** Staff-confirmed rebuild of an ABNORMAL share refund (never automatic). */
+    public AdminRefundService.RefundView confirmRebuildShareRefund(long merchantId,
+                                                                   long operatorId,
+                                                                   String no) {
+        ShareRefundRow row = requireShareRefund(merchantId, no);
+        if (!"ABNORMAL".equals(row.status()) || row.superseded())
+            throw BusinessException.conflict("REFUND_NOT_ABNORMAL",
+                    "仅ABNORMAL退款可人工确认重建");
+        log.info("share refund {} ABNORMAL rebuild confirmed by operator={} amount={}",
+                no, operatorId, row.amount());
+        String fresh = rebuildShareRefund(merchantId, no, true);
+        if (fresh == null)
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED",
+                    "退款重建被阻断（已达重试上限或状态变化），请人工处理");
+        return shareRefundView(merchantId, fresh);
+    }
+
+    /**
+     * Executes every live aftersale leg of an approved SHARE case and returns
+     * the current leg views (a CLOSED leg may have been rebuilt meanwhile).
+     */
+    public List<AdminRefundService.RefundView> executeApprovedShareRefunds(long merchantId,
+                                                                           long caseId) {
+        String[] caseState = jdbc.query("""
+                SELECT status, refund_channel FROM aftersale_case
+                WHERE merchant_id=? AND id=?
+                """, r -> r.next() ? new String[]{r.getString(1), r.getString(2)} : null,
+                merchantId, caseId);
+        if (caseState == null)
+            throw BusinessException.notFound("AFTERSALE_NOT_FOUND", "售后单不存在");
+        if (!"APPROVED".equals(caseState[0]) || !"SHARE".equals(caseState[1]))
+            throw BusinessException.conflict("REFUND_APPROVAL_REQUIRED", "尚未批准退款");
+        List<String> legs = jdbc.query("""
+                SELECT out_refund_no FROM share_payment_refund
+                WHERE merchant_id=? AND aftersale_case_id=? AND refund_type='AFTERSALE'
+                  AND superseded=0 ORDER BY id
+                """, (r, n) -> r.getString(1), merchantId, caseId);
+        if (legs.isEmpty())
+            throw BusinessException.conflict("REFUND_NOT_FOUND", "退款记录缺失");
+        for (String no : legs) processShareRefund(merchantId, no, false);
+        return jdbc.query(SHARE_REFUND_SELECT + """
+                        WHERE r.merchant_id=? AND r.aftersale_case_id=?
+                          AND r.refund_type='AFTERSALE' AND r.superseded=0 ORDER BY r.id
+                        """, (r, n) -> mapShareRefund(r), merchantId, caseId)
+                .stream().map(this::shareView).toList();
     }
 
     private void notifyRefund(long merchantId, long shareOrderId, BigDecimal amount,
@@ -360,77 +565,420 @@ public class SharePaymentService {
                     "退款成功", reason, amount, "refund-" + refundRowId);
     }
 
-    private boolean executeRefund(Object[] refund) {
-        long refundRowId = (Long) refund[0];
-        long merchantId = (Long) refund[1];
-        long shareOrderId = (Long) refund[2];
-        String outRefundNo = (String) refund[3];
-        BigDecimal amount = (BigDecimal) refund[4];
-        String reason = (String) refund[5];
-        String status = (String) refund[6];
-        String transactionId = (String) refund[7];
-        BigDecimal total = (BigDecimal) refund[8];
-        if (transactionId != null && transactionId.startsWith("MOCK-")) {
+    private static boolean isMockRefund(ShareRefundRow row) {
+        return "MOCK".equals(row.paymentChannel())
+                || (row.transactionId() != null && row.transactionId().startsWith("MOCK-"));
+    }
+
+    /**
+     * One step of the share refund state machine. {@code staffSync} allows
+     * manual rows to be queried (and a confirmed CLOSED to rebuild) and makes
+     * PENDING query-first like the normal channel sync; automatic execution
+     * never touches manual rows. Returns the live refund number + status.
+     */
+    private ShareRefundOutcome processShareRefund(long merchantId, String no,
+                                                  boolean staffSync) {
+        ShareRefundRow row = findShareRefund(merchantId, no, false);
+        if (row == null) return null;
+        if ("SUCCESS".equals(row.status()) && !row.superseded())
+            return new ShareRefundOutcome(no, "SUCCESS");
+        if (row.superseded() && !staffSync)
+            return new ShareRefundOutcome(no, row.status());
+        if (row.manualRequired() && !staffSync
+                && !"ABNORMAL".equals(row.status()))
+            return new ShareRefundOutcome(no, row.status());
+
+        if (isMockRefund(row)) {
             // Mock prepayment: no real money moved, close the loop locally.
             Boolean done = inTx(() -> {
                 int changed = jdbc.update("""
-                        UPDATE share_payment_refund SET status='SUCCESS', updated_at=NOW(3)
-                        WHERE id=? AND status IN ('PENDING','PROCESSING')
-                        """, refundRowId);
+                        UPDATE share_payment_refund
+                        SET status='SUCCESS', manual_required=0, updated_at=NOW(3)
+                        WHERE id=? AND superseded=0
+                          AND status IN ('PENDING','PROCESSING','ABNORMAL','CLOSED')
+                        """, row.id());
                 if (changed == 1)
-                    ShareOrderHooks.log(jdbc, merchantId, shareOrderId, null, null,
+                    ShareOrderHooks.log(jdbc, merchantId, row.shareOrderId(), null, null,
                             "SYSTEM", null, "REFUND_SUCCESS",
-                            reason + " 模拟退款" + amount + " 退款单号" + outRefundNo);
+                            row.reason() + " 模拟退款" + row.amount() + " 退款单号" + no);
                 return changed == 1;
             });
             if (Boolean.TRUE.equals(done))
-                notifyRefund(merchantId, shareOrderId, amount, reason, refundRowId);
-            return Boolean.TRUE.equals(done);
+                notifyRefund(merchantId, row.shareOrderId(), row.amount(), row.reason(),
+                        row.id());
+            return new ShareRefundOutcome(no,
+                    Boolean.TRUE.equals(done) ? "SUCCESS" : row.status());
         }
-        if (!refunds.isEnabled() || !refunds.refundCreationEnabled()) {
-            log.warn("share refund {} pending: WeChat refund not enabled", outRefundNo);
-            return false;
+
+        if (!refunds.isEnabled()) {
+            if (staffSync)
+                throw BusinessException.conflict("REFUND_DISABLED",
+                        "微信退款尚未启用，无法查单");
+            // Rotate the scan queue so disabled rows cannot starve newer ones.
+            jdbc.update("UPDATE share_payment_refund SET updated_at=NOW(3) WHERE id=?",
+                    row.id());
+            log.warn("share refund {} pending: WeChat refund not enabled", no);
+            return new ShareRefundOutcome(no, row.status());
+        }
+
+        switch (row.status()) {
+            case "PENDING" -> {
+                if (staffSync) {
+                    // Query first (normal-channel sync semantics): a create
+                    // that actually landed is applied, never duplicated.
+                    try {
+                        return applyShareRefund(merchantId, no, refunds.queryRefund(no));
+                    } catch (WechatRefundGateway.RefundNotFoundException e) {
+                        return resendShareRefund(row);
+                    }
+                }
+                return createShareRefund(row);
+            }
+            case "PROCESSING" -> {
+                try {
+                    return applyShareRefund(merchantId, no, refunds.queryRefund(no));
+                } catch (WechatRefundGateway.RefundNotFoundException e) {
+                    return resendShareRefund(row);
+                }
+            }
+            case "ABNORMAL" -> {
+                // Query + flag manual + log; NEVER auto-rebuild. Only a staff
+                // confirm (confirmRebuildShareRefund) creates a new number.
+                flagShareManual(row, "退款ABNORMAL转人工确认重建");
+                try {
+                    return applyShareRefund(merchantId, no, refunds.queryRefund(no));
+                } catch (WechatRefundGateway.RefundNotFoundException e) {
+                    flagShareManual(row, "微信曾受理ABNORMAL后查无此单，禁止自动重建");
+                    log.error("share refund {} ABNORMAL but not found at WeChat; "
+                            + "manual handling required amount={}", no, row.amount());
+                    return new ShareRefundOutcome(no, "ABNORMAL");
+                }
+            }
+            case "CLOSED" -> {
+                WechatRefundGateway.RefundResult remote;
+                try {
+                    remote = refunds.queryRefund(no);
+                } catch (WechatRefundGateway.RefundNotFoundException e) {
+                    flagShareManual(row, "本地CLOSED但微信查无此单，禁止自动重建");
+                    log.error("share refund {} local CLOSED but not found at WeChat; "
+                            + "manual handling required amount={}", no, row.amount());
+                    return new ShareRefundOutcome(no, "CLOSED");
+                }
+                if (remote != null && "CLOSED".equals(remote.status())) {
+                    // Verified closed at WeChat: safe to rebuild automatically
+                    // (staff sync may also rebuild a manual-flagged CLOSED).
+                    applyShareRefund(merchantId, no, remote);
+                    String fresh = rebuildShareRefund(merchantId, no, staffSync);
+                    if (fresh == null) return new ShareRefundOutcome(no, "CLOSED");
+                    ShareRefundRow freshRow = findShareRefund(merchantId, fresh, false);
+                    return new ShareRefundOutcome(fresh,
+                            freshRow == null ? "PENDING" : freshRow.status());
+                }
+                // WeChat disagrees with local CLOSED: record the truth, flag
+                // manual, never rebuild (would double-refund).
+                return applyShareRefund(merchantId, no, remote);
+            }
+            default -> {
+                return new ShareRefundOutcome(no, row.status());
+            }
+        }
+    }
+
+    /** PENDING -> PROCESSING CAS claim, then create at WeChat exactly once. */
+    private ShareRefundOutcome createShareRefund(ShareRefundRow row) {
+        if (!refunds.refundCreationEnabled())
+            throw BusinessException.conflict("REFUND_DISABLED", "微信退款尚未启用");
+        int claimed = jdbc.update("""
+                UPDATE share_payment_refund SET status='PROCESSING', updated_at=NOW(3)
+                WHERE id=? AND status='PENDING' AND superseded=0 AND manual_required=0
+                """, row.id());
+        if (claimed != 1) {
+            ShareRefundRow current = findShareRefund(row.merchantId(), row.outRefundNo(),
+                    false);
+            return new ShareRefundOutcome(row.outRefundNo(),
+                    current == null ? row.status() : current.status());
         }
         try {
-            WechatRefundGateway.RefundResult result = "PROCESSING".equals(status)
-                    ? refunds.queryRefund(outRefundNo)
-                    : refunds.createRefund(transactionId, outRefundNo,
-                            amount.movePointRight(2).longValueExact(),
-                            total.movePointRight(2).longValueExact(), reason);
-            String next = switch (result.status() == null ? "" : result.status()) {
-                case "SUCCESS" -> "SUCCESS";
-                case "CLOSED" -> "CLOSED";
-                case "ABNORMAL" -> "ABNORMAL";
-                default -> "PROCESSING";
-            };
-            Boolean done = inTx(() -> {
-                int changed = jdbc.update("""
-                        UPDATE share_payment_refund
-                        SET status=?, refund_id=COALESCE(?,refund_id), updated_at=NOW(3)
-                        WHERE id=? AND status IN ('PENDING','PROCESSING')
-                        """, next, result.refundId(), refundRowId);
-                if (changed == 1)
-                    ShareOrderHooks.log(jdbc, merchantId, shareOrderId, null, null,
-                            "SYSTEM", null, "REFUND_" + next,
-                            reason + " 退款" + amount + " 退款单号" + outRefundNo);
-                return changed == 1 && "SUCCESS".equals(next);
-            });
-            if (Boolean.TRUE.equals(done))
-                notifyRefund(merchantId, shareOrderId, amount, reason, refundRowId);
-            return Boolean.TRUE.equals(done);
+            return applyShareRefund(row.merchantId(), row.outRefundNo(),
+                    refunds.createRefund(row.transactionId(), row.outRefundNo(),
+                            row.amount().movePointRight(2).longValueExact(),
+                            row.total().movePointRight(2).longValueExact(), row.reason()));
         } catch (WechatRefundGateway.RefundNotFoundException e) {
-            // Create never landed; safe to retry with the same number.
-            jdbc.update("UPDATE share_payment_refund SET status='PENDING', updated_at=NOW(3) WHERE id=? AND status='PROCESSING'",
-                    refundRowId);
-            return false;
+            return resendShareRefund(findShareRefund(row.merchantId(), row.outRefundNo(),
+                    false));
         } catch (RuntimeException e) {
-            log.warn("share refund {} execution deferred: {}", outRefundNo, e.getMessage());
+            // Uncertain outcome: stay PROCESSING and query the original
+            // number next round; never create a second refund.
+            log.warn("share refund {} create deferred: {}", row.outRefundNo(),
+                    e.getMessage());
+            jdbc.update("""
+                    UPDATE share_payment_refund SET failure_message=?, updated_at=NOW(3)
+                    WHERE id=? AND status='PROCESSING'
+                    """, truncate(e.getMessage(), 255), row.id());
+            return new ShareRefundOutcome(row.outRefundNo(), "PROCESSING");
+        }
+    }
+
+    /**
+     * WeChat has no refund under this number: the create never landed, so the
+     * SAME number is resent (idempotent at WeChat), capped at 3. A row WeChat
+     * already acknowledged (refund_id present) is never resent.
+     */
+    private ShareRefundOutcome resendShareRefund(ShareRefundRow row) {
+        if (row == null) return null;
+        if (row.superseded() || row.manualRequired())
+            return new ShareRefundOutcome(row.outRefundNo(), row.status());
+        if (!refunds.refundCreationEnabled()) {
+            log.warn("share refund {} not found at WeChat but refund creation disabled; "
+                    + "cannot resend", row.outRefundNo());
+            return new ShareRefundOutcome(row.outRefundNo(), row.status());
+        }
+        if (row.refundId() != null && !row.refundId().isBlank()) {
+            flagShareManual(row, "微信曾受理后查无此单，禁止自动重发");
+            return new ShareRefundOutcome(row.outRefundNo(), row.status());
+        }
+        if (row.retryCount() >= 3) {
+            flagShareManual(row, "微信查无此单且同号重发已达3次");
+            return new ShareRefundOutcome(row.outRefundNo(), row.status());
+        }
+        int changed = jdbc.update("""
+                UPDATE share_payment_refund
+                SET status='PENDING', retry_count=retry_count+1, updated_at=NOW(3)
+                WHERE id=? AND status IN ('PENDING','PROCESSING')
+                  AND superseded=0 AND manual_required=0
+                """, row.id());
+        if (changed != 1)
+            return new ShareRefundOutcome(row.outRefundNo(), row.status());
+        log.warn("share refund {} not found at WeChat; resending same out_refund_no "
+                + "attempt={} amount={}", row.outRefundNo(), row.retryCount() + 1,
+                row.amount());
+        ShareRefundRow fresh = findShareRefund(row.merchantId(), row.outRefundNo(), false);
+        return createShareRefund(fresh);
+    }
+
+    /**
+     * Rebuilds an ABNORMAL (staff-confirmed only) or verified-CLOSED share
+     * refund under a new number: old row superseded, aftersale_case_id /
+     * refund_type / operator_id copied, retry_count+1 (cap 3, then manual).
+     * The fresh row is executed immediately. Returns the new number or null.
+     */
+    private String rebuildShareRefund(long merchantId, String no, boolean manualConfirmed) {
+        String freshNo = inTx(() -> {
+            ShareRefundRow probe = findShareRefund(merchantId, no, false);
+            if (probe == null) return null;
+            // Lock share order -> payment -> refund, mirroring settle/approve.
+            jdbc.query("SELECT id FROM share_order WHERE merchant_id=? AND id=? FOR UPDATE",
+                    r -> r.next() ? r.getLong(1) : null, merchantId, probe.shareOrderId());
+            jdbc.query("SELECT id FROM share_payment_transaction WHERE id=? FOR UPDATE",
+                    r -> r.next() ? r.getLong(1) : null, probe.paymentId());
+            ShareRefundRow row = findShareRefund(merchantId, no, true);
+            if (row == null || row.superseded()
+                    || (row.manualRequired() && !manualConfirmed)
+                    || !List.of("ABNORMAL", "CLOSED").contains(row.status()))
+                return null;
+            if (row.retryCount() >= 3) {
+                jdbc.update("""
+                        UPDATE share_payment_refund
+                        SET manual_required=1, updated_at=NOW(3) WHERE id=?
+                        """, row.id());
+                log.error("share refund {} {} after {} rebuilds, manual handling "
+                        + "required amount={}", no, row.status(), row.retryCount(),
+                        row.amount());
+                ShareOrderHooks.log(jdbc, merchantId, row.shareOrderId(), null, null,
+                        "SYSTEM", null, "REFUND_MANUAL",
+                        row.reason() + " 退款重试3次转人工 退款单号" + no);
+                if (row.aftersaleCaseId() != null)
+                    jdbc.update("""
+                            INSERT INTO aftersale_event
+                                (merchant_id,case_id,actor_type,actor_id,action)
+                            VALUES(?,?,'SYSTEM',0,'REFUND_MANUAL')
+                            """, merchantId, row.aftersaleCaseId());
+                return null;
+            }
+            String fresh = "SHR" + row.shareOrderId() + "-"
+                    + UUID.randomUUID().toString().replace("-", "")
+                            .substring(0, 16).toUpperCase();
+            jdbc.update("""
+                    INSERT INTO share_payment_refund
+                        (merchant_id, share_order_id, share_payment_id, out_refund_no,
+                         amount, reason, refund_type, aftersale_case_id, operator_id,
+                         idempotency_key, retry_count, status)
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,'PENDING')
+                    """, merchantId, row.shareOrderId(), row.paymentId(), fresh,
+                    row.amount(), row.reason(), row.refundType(), row.aftersaleCaseId(),
+                    row.operatorId(), "retry-" + no + "-" + (row.retryCount() + 1),
+                    row.retryCount() + 1);
+            jdbc.update("""
+                    UPDATE share_payment_refund SET superseded=1, updated_at=NOW(3)
+                    WHERE id=?
+                    """, row.id());
+            ShareOrderHooks.log(jdbc, merchantId, row.shareOrderId(), null, null,
+                    "SYSTEM", null, "REFUND_RETRY",
+                    row.reason() + " 退款重建 原单号" + no + " 新单号" + fresh
+                            + " 第" + (row.retryCount() + 1) + "次");
+            if (row.aftersaleCaseId() != null)
+                jdbc.update("""
+                        INSERT INTO aftersale_event
+                            (merchant_id,case_id,actor_type,actor_id,action)
+                        VALUES(?,?,'SYSTEM',0,'REFUND_RETRY')
+                        """, merchantId, row.aftersaleCaseId());
+            log.info("share refund rebuilt old={} new={} retry={} amount={} type={}",
+                    no, fresh, row.retryCount() + 1, row.amount(), row.refundType());
+            return fresh;
+        });
+        if (freshNo != null) {
+            try {
+                processShareRefund(merchantId, freshNo, false);
+            } catch (RuntimeException e) {
+                log.warn("share refund {} rebuilt execution deferred: {}", freshNo,
+                        e.getMessage());
+            }
+        }
+        return freshNo;
+    }
+
+    private void flagShareManual(ShareRefundRow row, String why) {
+        int changed = jdbc.update("""
+                UPDATE share_payment_refund SET manual_required=1, updated_at=NOW(3)
+                WHERE id=? AND manual_required=0
+                """, row.id());
+        if (changed != 1) return;
+        log.error("share refund {} flagged manual_required: {} amount={} status={} "
+                + "retry={} type={}", row.outRefundNo(), why, row.amount(), row.status(),
+                row.retryCount(), row.refundType());
+        ShareOrderHooks.log(jdbc, row.merchantId(), row.shareOrderId(), null, null,
+                "SYSTEM", null, "REFUND_MANUAL",
+                row.reason() + " " + why + " 退款单号" + row.outRefundNo());
+        if (row.aftersaleCaseId() != null)
+            jdbc.update("""
+                    INSERT INTO aftersale_event
+                        (merchant_id,case_id,actor_type,actor_id,action)
+                    VALUES(?,?,'SYSTEM',0,'REFUND_MANUAL')
+                    """, row.merchantId(), row.aftersaleCaseId());
+    }
+
+    /**
+     * Applies a verified WeChat refund result after strict identity checks
+     * (outRefundNo/outTradeNo/transactionId/refundFen/totalFen/currency/
+     * refundId), mirroring AdminRefundService.apply.
+     */
+    private ShareRefundOutcome applyShareRefund(long merchantId, String no,
+                                                WechatRefundGateway.RefundResult remote) {
+        ShareRefundRow before = findShareRefund(merchantId, no, false);
+        String applied = inTx(() -> {
+            if (before == null)
+                throw BusinessException.conflict("REFUND_RESULT_MISMATCH",
+                        "微信退款结果与本地记录不一致");
+            jdbc.query("SELECT id FROM share_order WHERE merchant_id=? AND id=? FOR UPDATE",
+                    r -> r.next() ? r.getLong(1) : null, merchantId, before.shareOrderId());
+            jdbc.query("SELECT id FROM share_payment_transaction WHERE id=? FOR UPDATE",
+                    r -> r.next() ? r.getLong(1) : null, before.paymentId());
+            ShareRefundRow row = findShareRefund(merchantId, no, true);
+            if (row == null || remote == null || !no.equals(remote.outRefundNo())
+                    || !row.outTradeNo().equals(remote.outTradeNo())
+                    || row.transactionId() == null
+                    || !row.transactionId().equals(remote.transactionId())
+                    || remote.refundId() == null || remote.refundId().isBlank()
+                    || remote.refundFen() == null
+                    || remote.refundFen() != row.amount().movePointRight(2).longValueExact()
+                    || remote.totalFen() == null
+                    || remote.totalFen() != row.total().movePointRight(2).longValueExact()
+                    || !"CNY".equals(remote.currency()) || remote.status() == null
+                    || !List.of("PROCESSING", "SUCCESS", "CLOSED", "ABNORMAL")
+                            .contains(remote.status())
+                    || (row.refundId() != null && !row.refundId().equals(remote.refundId()))) {
+                log.error("share refund {} result mismatch remote={}", no, remote);
+                throw BusinessException.conflict("REFUND_RESULT_MISMATCH",
+                        "微信退款结果与本地记录不一致");
+            }
+            if ("SUCCESS".equals(row.status()) && !row.superseded())
+                return "SUCCESS";
+            if (row.superseded()) {
+                // A superseded row turning SUCCESS means the replacement may
+                // also succeed: record the truth, flag manual, shout.
+                jdbc.update("""
+                        UPDATE share_payment_refund
+                        SET status=?, refund_id=?, manual_required=1, updated_at=NOW(3)
+                        WHERE id=?
+                        """, remote.status(), remote.refundId(), row.id());
+                log.error("superseded share refund {} turned {} after rebuild; "
+                        + "check for double refund amount={}", no, remote.status(),
+                        row.amount());
+                ShareOrderHooks.log(jdbc, merchantId, row.shareOrderId(), null, null,
+                        "SYSTEM", null, "REFUND_MANUAL",
+                        row.reason() + " 已重建替代的退款单微信为" + remote.status()
+                                + "，须人工核实是否重复退款 退款单号" + no);
+                if (row.aftersaleCaseId() != null)
+                    jdbc.update("""
+                            INSERT INTO aftersale_event
+                                (merchant_id,case_id,actor_type,actor_id,action)
+                            VALUES(?,?,'SYSTEM',0,'REFUND_MANUAL')
+                            """, merchantId, row.aftersaleCaseId());
+                return remote.status();
+            }
+            if ("CLOSED".equals(row.status()) && !"CLOSED".equals(remote.status())) {
+                // Local CLOSED but WeChat says otherwise: record the truth and
+                // flag manual; rebuilding would double-refund.
+                jdbc.update("""
+                        UPDATE share_payment_refund
+                        SET status=?, refund_id=?, manual_required=1, updated_at=NOW(3)
+                        WHERE id=?
+                        """, remote.status(), remote.refundId(), row.id());
+                log.error("share refund {} local CLOSED but remote {}; recorded truth, "
+                        + "manual handling required, rebuild blocked amount={}",
+                        no, remote.status(), row.amount());
+                ShareOrderHooks.log(jdbc, merchantId, row.shareOrderId(), null, null,
+                        "SYSTEM", null, "REFUND_MANUAL",
+                        row.reason() + " 本地已关闭但微信为" + remote.status()
+                                + "，记录真相转人工 退款单号" + no);
+                if (row.aftersaleCaseId() != null)
+                    jdbc.update("""
+                            INSERT INTO aftersale_event
+                                (merchant_id,case_id,actor_type,actor_id,action)
+                            VALUES(?,?,'SYSTEM',0,'REFUND_MANUAL')
+                            """, merchantId, row.aftersaleCaseId());
+                return remote.status();
+            }
+            if ("ABNORMAL".equals(row.status()) && "PROCESSING".equals(remote.status())) {
+                jdbc.update("""
+                        UPDATE share_payment_refund
+                        SET refund_id=?, manual_required=1, updated_at=NOW(3) WHERE id=?
+                        """, remote.refundId(), row.id());
+                return "ABNORMAL";
+            }
+            // Once WeChat acknowledges the refund, same-number resend attempts
+            // no longer count against the rebuild budget; a rebuilt row keeps
+            // its rebuild count so the 3-rebuild cap stays reachable.
+            boolean rebuilt = row.idempotencyKey() != null
+                    && row.idempotencyKey().startsWith("retry-");
             jdbc.update("""
                     UPDATE share_payment_refund
-                    SET status='PROCESSING', failure_message=?, updated_at=NOW(3) WHERE id=? AND status IN ('PENDING','PROCESSING')
-                    """, truncate(e.getMessage(), 255), refundRowId);
-            return false;
-        }
+                    SET status=?, refund_id=?,
+                        manual_required=CASE WHEN ?='ABNORMAL' THEN 1
+                                             WHEN ?='SUCCESS' THEN 0
+                                             ELSE manual_required END,
+                        retry_count=IF(? IN ('PROCESSING','SUCCESS') AND ?=0,0,retry_count),
+                        failure_message=CASE WHEN ? IN ('PROCESSING','SUCCESS')
+                                             THEN NULL ELSE failure_message END,
+                        updated_at=NOW(3)
+                    WHERE id=?
+                    """, remote.status(), remote.refundId(), remote.status(),
+                    remote.status(), remote.status(), rebuilt ? 1 : 0, remote.status(),
+                    row.id());
+            if (!remote.status().equals(row.status()))
+                ShareOrderHooks.log(jdbc, merchantId, row.shareOrderId(), null, null,
+                        "SYSTEM", null, "REFUND_" + remote.status(),
+                        row.reason() + " 退款" + row.amount() + " 退款单号" + no);
+            if ("ABNORMAL".equals(remote.status()))
+                log.error("share refund {} ABNORMAL flagged manual_required, awaiting "
+                        + "staff confirm-rebuild amount={}", no, row.amount());
+            return remote.status();
+        });
+        if ("SUCCESS".equals(applied) && before != null
+                && !"SUCCESS".equals(before.status()) && !before.superseded())
+            notifyRefund(merchantId, before.shareOrderId(), before.amount(),
+                    before.reason(), before.id());
+        return new ShareRefundOutcome(no, applied);
     }
 
     // ------------------------------------------------------------------
@@ -470,10 +1018,28 @@ public class SharePaymentService {
                 """, (r, n) -> mapShare(r));
         int changed = 0;
         for (ShareRow row : overdue) {
-            Attempt latest = latestAttempt(row);
-            if (latest != null && List.of("PREPAY", "UNKNOWN", "CREATING").contains(latest.status())
-                    && wechat.isEnabled()) {
-                if ("WAIT".equals(reconcileAttempt(latest, true))) continue;
+            // Verify every open attempt with WeChat before expiring and
+            // releasing the stock hold, not just the latest: an older
+            // unresolved attempt could still settle, and expireIfUnpaid
+            // refuses while any attempt is open, so checking only the
+            // latest could pin the reservation forever.
+            List<Attempt> open = jdbc.query("""
+                    SELECT id, merchant_id, share_order_id, customer_id, purpose, out_trade_no,
+                           amount, status, request_payment_payload, transaction_id, created_at
+                    FROM share_payment_transaction
+                    WHERE merchant_id=? AND share_order_id=?
+                      AND status IN ('CREATING','PREPAY','UNKNOWN')
+                    ORDER BY attempt_no
+                    """, (r, n) -> mapAttempt(r), row.merchantId(), row.id());
+            if (!open.isEmpty() && wechat.isEnabled()) {
+                boolean waiting = false;
+                for (Attempt attempt : open) {
+                    if ("WAIT".equals(reconcileAttempt(attempt, true))) {
+                        waiting = true;
+                        break;
+                    }
+                }
+                if (waiting) continue;
                 ShareRow fresh = loadShare(row.merchantId(), row.id());
                 if (fresh == null || purposeOf(fresh) == null) { changed++; continue; }
                 if (expireIfUnpaid(fresh)) changed++;
@@ -497,6 +1063,12 @@ public class SharePaymentService {
                         UPDATE share_order SET status='EXPIRED', updated_at=NOW(3)
                         WHERE merchant_id=? AND id=? AND status='PENDING_PAYMENT'
                         """, row.merchantId(), row.id());
+                // Payment state was verified above (no open attempt), so
+                // the hold can return to the sellable pool. A receipt that
+                // still lands afterwards is refunded by settle() without
+                // reopening the order or re-reserving.
+                ShareStockReservation.release(jdbc, row.merchantId(), row.id(),
+                        "待付款超时释放预占", "SYSTEM", null);
                 ShareOrderHooks.log(jdbc, row.merchantId(), row.id(), null, row.customerId(),
                         "SYSTEM", null, "EXPIRED", "待付款超时未支付，分享单过期");
                 ShareOrderHooks.voidCustomerCodeIfOrphaned(jdbc, row.merchantId(),
