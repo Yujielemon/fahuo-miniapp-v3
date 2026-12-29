@@ -64,6 +64,8 @@ on:
       - "fahuo-backend/**"
       - "fahuo-admin/**"
       - "docs/**"
+      - "miniprogram/**"
+      - "scripts/**"
       - ".github/workflows/admin-backend-ci.yml"
 
 permissions:

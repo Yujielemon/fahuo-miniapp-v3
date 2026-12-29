@@ -1,0 +1,5 @@
+@import "../orders/index.wxss";
+.page { padding-top: 24rpx; }
+.name, .hint { white-space: normal; word-break: break-all; margin-top: 14rpx; }
+.amount { margin: 12rpx 0; }
+.state .primary { margin-top: 24rpx; }

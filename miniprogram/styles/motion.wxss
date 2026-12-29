@@ -21,9 +21,12 @@
 .fx-skel-line.price { width: 42%; height: 36rpx; margin-bottom: 0; }
 .fx-skeleton-static .fx-skel::after { animation: none; opacity: 0; }
 
-/* 2. 商品卡片滚动入场：淡入上浮，一次性（JS 加 .fx-in 后不再移除） */
-.fx-card { opacity: 0; transform: translateY(24rpx); }
-.fx-card.fx-in { opacity: 1; transform: translateY(0); transition: opacity 320ms ease-out, transform 320ms ease-out; }
+/* 卡片默认可见，动画不依赖视口回调。 */
+.fx-card { animation: fx-card-enter 320ms ease-out; }
+@keyframes fx-card-enter {
+  from { opacity: 0; transform: translateY(24rpx); }
+  to { opacity: 1; transform: translateY(0); }
+}
 
 /* 4. 规格选中弹性 */
 .fx-chip { transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease; }
@@ -73,7 +76,7 @@
   .fx-page, .fx-skel::after, .fx-chip.active, .fx-ripple::after,
   .fx-refresh-dot, .fx-badge-bounce, .fx-success-mask,
   .fx-check-circle, .fx-check-short, .fx-check-long { animation: none !important; }
-  .fx-card { opacity: 1; transform: none; transition: none; }
+  .fx-card { animation: none; }
   .fx-check-short { transform: rotate(45deg) scaleX(1); }
   .fx-check-long { transform: rotate(-45deg) scaleX(1); }
 }

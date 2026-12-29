@@ -8,6 +8,7 @@
     "pages/address/index",
     "pages/checkout/index",
     "pages/order-detail/index",
+    "pages/share-detail/index",
     "pages/orders/index",
     "pages/logistics/index",
     "pages/aftersale/index",

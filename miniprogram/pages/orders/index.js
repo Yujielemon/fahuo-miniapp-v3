@@ -84,6 +84,11 @@ Page({
   }catch(e){if(seq===this._seq){if(token!==getAccessToken()||e.statusCode===401){this._cursor=null;this.setData({items:[],hasMore:false,loaded:false,loginRequired:!getAccessToken()||e.statusCode===401,error:'登录状态已变化，请重新读取'})}else this.setData(cursor?{moreError:e.message||'加载失败'}:{error:e.message||'订单读取失败'})}}
   finally{if(seq===this._seq)this.setData({loading:false})}
  },
+ openShare(e){
+  if(this._token!==getAccessToken())return this.refresh()
+  const id=e.currentTarget.dataset.id
+  if(this.data.shareOrders.some(x=>String(x.id)===String(id)))wx.navigateTo({url:"/pages/share-detail/index?id="+encodeURIComponent(id)})
+ },
  openOrder(e){if(this._token!==getAccessToken())return this.refresh();const no=e.currentTarget.dataset.no;if(this.data.items.some(x=>x.orderNo===no))wx.navigateTo({url:'/pages/order-detail/index?orderNo='+encodeURIComponent(no)})},
  goLogin(){wx.navigateTo({url:'/pages/account/index'})},
  goHome(){wx.reLaunch({url:'/pages/index/index'})}
