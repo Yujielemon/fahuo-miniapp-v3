@@ -2,7 +2,9 @@ package com.jiejie.fahuo.app.integration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.app.service.AdminAftersaleService;
+import com.jiejie.fahuo.app.service.AdminRefundRestockService;
 import com.jiejie.fahuo.app.service.AdminRefundService;
+import com.jiejie.fahuo.app.service.AdminWarehouseService;
 import com.jiejie.fahuo.app.service.AdminSystemService;
 import com.jiejie.fahuo.app.service.ConsumerAddressService;
 import com.jiejie.fahuo.app.service.ConsumerOrderService;
@@ -30,6 +32,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Executors;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -56,19 +63,26 @@ class ShareAftersaleRefundIntegrationTest {
         long queryRefundFen;
         long queryTotalFen;
         boolean queryNotFound;
-        final List<String> created = new ArrayList<>();
-        final List<String> queried = new ArrayList<>();
+        boolean queryTimeout;
+        final Map<Long, String> createStatusByFen = new HashMap<>();
+        final Map<String, String> tradeNoByTransaction = new HashMap<>();
+        final List<String> created = Collections.synchronizedList(new ArrayList<>());
+        final List<String> queried = Collections.synchronizedList(new ArrayList<>());
 
         @Override public boolean refundCreationEnabled() { return true; }
         @Override public boolean isEnabled() { return true; }
         @Override public RefundResult createRefund(String transactionId, String outRefundNo,
                                                    long refundFen, long totalFen, String reason) {
             created.add(outRefundNo);
-            return new RefundResult(outRefundNo, expectedTradeNo, expectedTransactionId,
-                    "RF-" + outRefundNo, createStatus, refundFen, totalFen, "CNY");
+            return new RefundResult(outRefundNo,
+                    tradeNoByTransaction.getOrDefault(transactionId, expectedTradeNo),
+                    transactionId, "RF-" + outRefundNo,
+                    createStatusByFen.getOrDefault(refundFen, createStatus),
+                    refundFen, totalFen, "CNY");
         }
         @Override public RefundResult queryRefund(String outRefundNo) {
             queried.add(outRefundNo);
+            if (queryTimeout) throw new RuntimeException("query timeout");
             if (queryNotFound) throw new RefundNotFoundException(outRefundNo);
             return new RefundResult(outRefundNo, expectedTradeNo, expectedTransactionId,
                     "RF-" + outRefundNo, queryStatus, queryRefundFen, queryTotalFen, "CNY");
@@ -354,9 +368,21 @@ class ShareAftersaleRefundIntegrationTest {
         assertEquals(1L, todos.refundManual());
 
         f.gateway().createStatus = "SUCCESS";
+        // Remote ABNORMAL is non-terminal (funds in WeChat's intermediate
+        // account): rebuilding under a new number would double-refund.
         f.gateway().queryStatus = "ABNORMAL";
         f.gateway().queryRefundFen = 10000;
         f.gateway().queryTotalFen = 10000;
+        int createdBefore = f.gateway().created.size();
+        BusinessException abnormalBlocked = assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo));
+        assertEquals("REFUND_REBUILD_BLOCKED", abnormalBlocked.getCode());
+        assertEquals(createdBefore, f.gateway().created.size());
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_payment_refund WHERE refund_type='AFTERSALE'",
+                Integer.class));
+        // Only a remote-verified CLOSED may rebuild under a new number.
+        f.gateway().queryStatus = "CLOSED";
         var fresh = f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo);
         assertNotEquals(legNo, fresh.outRefundNo());
         assertEquals("SUCCESS", fresh.status());
@@ -471,5 +497,284 @@ class ShareAftersaleRefundIntegrationTest {
         assertEquals(0, f.jdbc().queryForObject(
                 "SELECT manual_required FROM share_payment_refund WHERE out_refund_no=?",
                 Integer.class, legNo));
+    }
+    @Test
+    void processingOrNotFoundOriginalBlocksRebuildAndCrossMerchantIsHidden() {
+        Fixture f = fixture();
+        long salesOrderId = convert(f, "100.00", "90.00", "10.00", "proc-key-1");
+        makeWechatLeg(f, "WX-TXN-PROC");
+        f.gateway().createStatus = "ABNORMAL";
+        var approved = approveWholeAftersale(f, salesOrderId);
+        String legNo = approved.refundNos().get(0);
+        assertEquals("ABNORMAL",
+                f.refunds().executeApproved(f.merchantId(), approved.id()).status());
+        int createdBefore = f.gateway().created.size();
+
+        // Remote PROCESSING behind local ABNORMAL: zero new refunds, and the
+        // local row now records the remote truth for query-only tracking.
+        f.gateway().queryStatus = "PROCESSING";
+        f.gateway().queryRefundFen = 10000;
+        f.gateway().queryTotalFen = 10000;
+        BusinessException blocked = assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo));
+        assertEquals("REFUND_REBUILD_BLOCKED", blocked.getCode());
+        assertEquals(createdBefore, f.gateway().created.size());
+        assertEquals("PROCESSING", legStatus(f, legNo));
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT manual_required FROM share_payment_refund WHERE out_refund_no=?",
+                Integer.class, legNo));
+
+        // Manual PROCESSING rows are still polled query-only and sync to
+        // SUCCESS, clearing the manual flag and the todo.
+        f.gateway().queryStatus = "SUCCESS";
+        f.jdbc().update("""
+                UPDATE share_payment_refund SET updated_at=DATE_SUB(NOW(3),INTERVAL 1 DAY)
+                WHERE out_refund_no=?
+                """, legNo);
+        f.sharePayments().executePendingRefunds();
+        assertEquals("SUCCESS", legStatus(f, legNo));
+        assertEquals(0, f.jdbc().queryForObject(
+                "SELECT manual_required FROM share_payment_refund WHERE out_refund_no=?",
+                Integer.class, legNo));
+        assertEquals(createdBefore, f.gateway().created.size());
+        assertEquals(0, f.refunds().exceptions(f.merchantId(), legNo, "", 1, 20).total());
+
+        // Cross-merchant access sees nothing.
+        assertEquals(0, f.refunds().exceptions(f.merchantId() + 999, legNo, "", 1, 20).total());
+        assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId() + 999, f.financeId(), legNo));
+    }
+
+    @Test
+    void notFoundOriginalBlocksRebuild() {
+        Fixture f = fixture();
+        convert(f, "100.00", "80.00", "10.00", "nf-key-1");
+        makeWechatLeg(f, "WX-TXN-NF");
+        f.gateway().createStatus = "CLOSED";
+        f.sharePayments().executePendingRefunds();
+        String legNo = f.jdbc().queryForObject(
+                "SELECT out_refund_no FROM share_payment_refund WHERE refund_type='PRICE_DIFF'",
+                String.class);
+        assertEquals("CLOSED", legStatus(f, legNo));
+        int createdBefore = f.gateway().created.size();
+        f.gateway().queryNotFound = true;
+        BusinessException blocked = assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo));
+        assertEquals("REFUND_REBUILD_BLOCKED", blocked.getCode());
+        assertEquals(createdBefore, f.gateway().created.size());
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_payment_refund", Integer.class));
+    }
+
+    @Test
+    void supersededSuccessFreezesSiblingRefunds() {
+        Fixture f = fixture();
+        long salesOrderId = convert(f, "100.00", "90.00", "10.00", "sup-key-1");
+        makeWechatLeg(f, "WX-TXN-SUP");
+        f.gateway().createStatus = "ABNORMAL";
+        var approved = approveWholeAftersale(f, salesOrderId);
+        String legNo = approved.refundNos().get(0);
+        f.refunds().executeApproved(f.merchantId(), approved.id());
+        // Simulate a replacement already created, then the superseded
+        // original turning SUCCESS at WeChat (possible double refund).
+        f.jdbc().update("""
+                INSERT INTO share_payment_refund
+                    (merchant_id,share_order_id,share_payment_id,out_refund_no,amount,
+                     reason,refund_type,aftersale_case_id,operator_id,idempotency_key,
+                     retry_count,status)
+                SELECT merchant_id,share_order_id,share_payment_id,'SHR-REPLACEMENT-1',
+                       amount,reason,refund_type,aftersale_case_id,operator_id,
+                       'retry-test-1',1,'PROCESSING'
+                FROM share_payment_refund WHERE out_refund_no=?
+                """, legNo);
+        f.jdbc().update(
+                "UPDATE share_payment_refund SET superseded=1 WHERE out_refund_no=?", legNo);
+        f.gateway().queryStatus = "SUCCESS";
+        f.gateway().queryRefundFen = 10000;
+        f.gateway().queryTotalFen = 10000;
+        assertEquals("SUCCESS", f.refunds().sync(f.merchantId(), legNo).status());
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT manual_required FROM share_payment_refund WHERE out_refund_no=?",
+                Integer.class, legNo));
+        assertEquals(1, f.jdbc().queryForObject(
+                "SELECT manual_required FROM share_payment_refund WHERE out_refund_no='SHR-REPLACEMENT-1'",
+                Integer.class));
+        // The unified inbox surfaces the superseded success for reconciliation.
+        var page = f.refunds().exceptions(f.merchantId(), legNo, "SUCCESS", 1, 20);
+        assertEquals(1, page.total());
+        assertTrue(page.items().get(0).superseded());
+    }
+
+    @Test
+    void legacyPrepaidShareDeductionRestocksExactlyOnce() {
+        Fixture f = fixture();
+        long salesOrderId = convert(f, "100.00", "90.00", "10.00", "legacy-restock-1");
+        assertEquals(9L, f.jdbc().queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND sku_id=?",
+                Long.class, f.merchantId(), f.skuId()));
+        // Rewrite the ledger to the historical pre-reservation shape:
+        // DEDUCT on_hand=-1, reserved=0, no share reservation detail.
+        f.jdbc().update("""
+                UPDATE inventory_txn SET reserved_delta=0,
+                    remark='分享单已预付，审核转单库存实物扣减'
+                WHERE merchant_id=? AND reference_type='SALES_ORDER'
+                  AND reference_id=? AND txn_type='DEDUCT'
+                """, f.merchantId(), salesOrderId);
+        f.jdbc().update("DELETE FROM share_order_reservation WHERE merchant_id=?",
+                f.merchantId());
+        f.jdbc().update("""
+                DELETE FROM inventory_txn WHERE merchant_id=?
+                  AND reference_type='SHARE_ORDER' AND txn_type='RESERVE'
+                """, f.merchantId());
+
+        var approved = approveWholeAftersale(f, salesOrderId);
+        assertEquals("SUCCESS",
+                f.refunds().executeApproved(f.merchantId(), approved.id()).status());
+
+        var logs = new OperationLogService(f.jdbc());
+        var restock = new AdminRefundRestockService(f.jdbc(), f.manager(),
+                new AdminWarehouseService(f.jdbc(), f.manager(), logs), logs);
+        var submitted = restock.submit(f.merchantId(), f.actorId(),
+                new AdminRefundRestockService.Command(orderNo(f, salesOrderId),
+                        "legacy-restock-key-1", "实物已回原仓且可售", true));
+        var reviewed = restock.review(f.merchantId(), submitted.id(), f.financeId(),
+                true, true, "复核实物可售");
+        assertEquals("APPROVED", reviewed.status());
+        assertEquals(10L, f.jdbc().queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND sku_id=?",
+                Long.class, f.merchantId(), f.skuId()));
+        // Repeat approval is an idempotent replay: no second restock.
+        var replay = restock.review(f.merchantId(), submitted.id(), f.financeId(),
+                true, true, "复核实物可售");
+        assertEquals("APPROVED", replay.status());
+        assertEquals(10L, f.jdbc().queryForObject(
+                "SELECT on_hand_qty FROM inventory WHERE merchant_id=? AND sku_id=?",
+                Long.class, f.merchantId(), f.skuId()));
+    }
+    @Test
+    void timeoutBlocksRebuildAndOutOfOrderCallbackDoesNotRegress() {
+        Fixture f = fixture();
+        long salesOrderId = convert(f, "100.00", "90.00", "10.00", "timeout-key-1");
+        makeWechatLeg(f, "WX-TXN-TIMEOUT");
+        f.gateway().createStatus = "CLOSED";
+        var approved = approveWholeAftersale(f, salesOrderId);
+        String legNo = approved.refundNos().get(0);
+        f.refunds().executeApproved(f.merchantId(), approved.id());
+        assertEquals("CLOSED", legStatus(f, legNo));
+        int createdBefore = f.gateway().created.size();
+        f.gateway().queryTimeout = true;
+        BusinessException blocked = assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId(), f.financeId(), legNo));
+        assertEquals("REFUND_REBUILD_BLOCKED", blocked.getCode());
+        assertEquals(createdBefore, f.gateway().created.size());
+        f.gateway().queryTimeout = false;
+
+        // Callback SUCCESS, then a stale PROCESSING result must not regress.
+        f.gateway().queryStatus = "SUCCESS";
+        f.gateway().queryRefundFen = 10000;
+        f.gateway().queryTotalFen = 10000;
+        f.refunds().verifiedNotification(legNo);
+        assertEquals("SUCCESS", legStatus(f, legNo));
+        f.gateway().queryStatus = "PROCESSING";
+        f.refunds().verifiedNotification(legNo);
+        assertEquals("SUCCESS", f.refunds().sync(f.merchantId(), legNo).status());
+        assertEquals("SUCCESS", legStatus(f, legNo));
+    }
+
+    @Test
+    void duplicateConfirmClickCreatesExactlyOneReplacement() throws Exception {
+        Fixture f = fixture();
+        long salesOrderId = convert(f, "100.00", "90.00", "10.00", "dup-click-1");
+        makeWechatLeg(f, "WX-TXN-DUP");
+        f.gateway().createStatus = "CLOSED";
+        var approved = approveWholeAftersale(f, salesOrderId);
+        String legNo = approved.refundNos().get(0);
+        f.refunds().executeApproved(f.merchantId(), approved.id());
+        f.gateway().queryStatus = "CLOSED";
+        f.gateway().queryRefundFen = 10000;
+        f.gateway().queryTotalFen = 10000;
+        f.gateway().createStatus = "SUCCESS";
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<String> click = () -> {
+                try {
+                    return "OK:" + f.refunds()
+                            .confirmRebuild(f.merchantId(), f.financeId(), legNo)
+                            .outRefundNo();
+                } catch (BusinessException e) {
+                    return "BLOCKED:" + e.getCode();
+                }
+            };
+            var results = pool.invokeAll(List.of(click, click)).stream()
+                    .map(future -> {
+                        try { return future.get(); }
+                        catch (Exception e) { throw new IllegalStateException(e); }
+                    }).toList();
+            assertEquals(1, results.stream().filter(r -> r.startsWith("OK:")).count(),
+                    results.toString());
+            assertEquals(2, f.jdbc().queryForObject(
+                    "SELECT COUNT(*) FROM share_payment_refund WHERE refund_type='AFTERSALE'",
+                    Integer.class));
+            assertEquals(1, f.jdbc().queryForObject("""
+                    SELECT COUNT(*) FROM share_payment_refund
+                    WHERE refund_type='AFTERSALE' AND status='SUCCESS' AND superseded=0
+                    """, Integer.class));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void topUpLegsPartialSuccessThenClosedLegRebuildsWithinCap() {
+        Fixture f = fixture();
+        long salesOrderId = convert(f, "100.00", "120.00", "10.00", "topup-partial-1");
+        // Both legs become real WeChat payments with distinct identities.
+        f.jdbc().update("""
+                UPDATE share_payment_transaction
+                SET payment_channel='WECHAT',
+                    transaction_id=CONCAT('WX-TXN-', id) WHERE status='SUCCESS'
+                """);
+        f.jdbc().query("""
+                SELECT out_trade_no, transaction_id, amount
+                FROM share_payment_transaction WHERE status='SUCCESS'
+                """, rs -> {
+                    f.gateway().tradeNoByTransaction.put(rs.getString(2), rs.getString(1));
+                    if (rs.getBigDecimal(3).compareTo(new BigDecimal("100.00")) == 0) {
+                        f.gateway().expectedTradeNo = rs.getString(1);
+                        f.gateway().expectedTransactionId = rs.getString(2);
+                    }
+                });
+        var approved = approveWholeAftersale(f, salesOrderId);
+        assertEquals(2, approved.refundNos().size());
+        // 30.00 top-up leg succeeds, 100.00 prepayment leg goes ABNORMAL.
+        f.gateway().createStatusByFen.put(3000L, "SUCCESS");
+        f.gateway().createStatusByFen.put(10000L, "ABNORMAL");
+        assertEquals("ABNORMAL",
+                f.refunds().executeApproved(f.merchantId(), approved.id()).status());
+        assertEquals(new BigDecimal("30.00"), f.jdbc().queryForObject("""
+                SELECT COALESCE(SUM(amount),0) FROM share_payment_refund
+                WHERE status='SUCCESS' AND superseded=0
+                """, BigDecimal.class));
+        String abnormalLeg = f.jdbc().queryForObject("""
+                SELECT out_refund_no FROM share_payment_refund
+                WHERE status='ABNORMAL' AND superseded=0
+                """, String.class);
+        // Remote ABNORMAL cannot rebuild; remote CLOSED can, exactly once.
+        f.gateway().queryStatus = "ABNORMAL";
+        f.gateway().queryRefundFen = 10000;
+        f.gateway().queryTotalFen = 10000;
+        assertThrows(BusinessException.class, () ->
+                f.refunds().confirmRebuild(f.merchantId(), f.financeId(), abnormalLeg));
+        f.gateway().queryStatus = "CLOSED";
+        f.gateway().createStatusByFen.put(10000L, "SUCCESS");
+        assertEquals("SUCCESS", f.refunds()
+                .confirmRebuild(f.merchantId(), f.financeId(), abnormalLeg).status());
+        assertEquals(new BigDecimal("130.00"), f.jdbc().queryForObject("""
+                SELECT COALESCE(SUM(amount),0) FROM share_payment_refund
+                WHERE status='SUCCESS' AND superseded=0
+                """, BigDecimal.class));
+        // Over-cap: a second whole-order aftersale after full refund is refused.
+        assertThrows(BusinessException.class, () ->
+                f.aftersale().submit(f.principal(), orderNo(f, salesOrderId), "再退一次"));
     }
 }

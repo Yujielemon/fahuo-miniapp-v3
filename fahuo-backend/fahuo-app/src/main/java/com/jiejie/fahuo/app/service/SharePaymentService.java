@@ -431,7 +431,8 @@ public class SharePaymentService {
         // left to staff; superseded rows only move via sync/notification.
         List<Object[]> pending = jdbc.query("""
                 SELECT merchant_id, out_refund_no FROM share_payment_refund
-                WHERE superseded=0 AND (manual_required=0 OR status='ABNORMAL') AND (
+                WHERE (superseded=0 OR status IN ('PROCESSING','ABNORMAL'))
+                  AND (manual_required=0 OR status IN ('PROCESSING','ABNORMAL')) AND (
                     status='PENDING'
                     OR (status IN ('PROCESSING','ABNORMAL','CLOSED')
                         AND updated_at < DATE_SUB(NOW(3),
@@ -508,23 +509,50 @@ public class SharePaymentService {
                 outcome == null ? no : outcome.outRefundNo());
     }
 
-    /** Staff-confirmed rebuild of an ABNORMAL share refund (never automatic). */
+    /**
+     * Staff-confirmed rebuild. Per WeChat refund rules only a remote CLOSED
+     * refund may be re-applied under a new out_refund_no: SUCCESS is done,
+     * PROCESSING may still succeed, and ABNORMAL is non-terminal (funds in
+     * the intermediate account; must go through the abnormal-refund API or
+     * the merchant console), so rebuilding any of those double-refunds.
+     * Not-found / network / identity mismatch also block: the original is
+     * re-queried outside locks and applied with strict identity checks
+     * before any new number is created.
+     */
     public AdminRefundService.RefundView confirmRebuildShareRefund(long merchantId,
                                                                    long operatorId,
                                                                    String no) {
         ShareRefundRow row = requireShareRefund(merchantId, no);
-        if (row.superseded() || !List.of("ABNORMAL","CLOSED").contains(row.status()))
+        if (row.superseded() || !List.of("ABNORMAL", "CLOSED").contains(row.status()))
             throw BusinessException.conflict("REFUND_NOT_ABNORMAL",
-                    "仅ABNORMAL/CLOSED退款可人工确认重建");
-        // Verify original first; sync of CLOSED may itself rebuild once
-        // WeChat confirms CLOSED, in which case return that fresh row.
-        AdminRefundService.RefundView verified = syncShareRefund(merchantId, no);
-        if (!no.equals(verified.outRefundNo())) return verified;
-        if (!List.of("ABNORMAL","CLOSED").contains(verified.status()))
+                    "仅ABNORMAL/CLOSED退款可人工核实重建");
+        if (isMockRefund(row))
             throw BusinessException.conflict("REFUND_REBUILD_BLOCKED",
-                    "原退款微信状态为" + verified.status() + "，禁止重建防重复退款");
+                    "模拟退款无真实资金，无需重建");
+        if (!refunds.isEnabled())
+            throw BusinessException.conflict("REFUND_DISABLED",
+                    "微信退款尚未启用，无法查单核实原退款");
+        WechatRefundGateway.RefundResult remote;
+        try {
+            remote = refunds.queryRefund(no);
+        } catch (WechatRefundGateway.RefundNotFoundException e) {
+            flagShareManual(row, "人工重建前查无原退款，禁止换号重建");
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED",
+                    "微信查无原退款单，禁止换号重建，请人工核对");
+        } catch (RuntimeException e) {
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED",
+                    "查询微信原退款失败，结果未知，禁止重建：" + e.getMessage());
+        }
+        // Strict identity validation + record remote truth (lock order inside).
+        ShareRefundOutcome applied = applyShareRefund(merchantId, no, remote);
+        if (!"CLOSED".equals(applied.status()))
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED",
+                    "原退款微信状态为" + applied.status()
+                            + ("ABNORMAL".equals(applied.status())
+                                ? "（退款异常，资金在微信中间账户，须走发起异常退款或商户平台处理，禁止换号重建）"
+                                : "，禁止重建防重复退款"));
         row = requireShareRefund(merchantId, no);
-        log.info("share refund {} ABNORMAL rebuild confirmed by operator={} amount={}",
+        log.info("share refund {} remote CLOSED verified, rebuild confirmed by operator={} amount={}",
                 no, operatorId, row.amount());
         String fresh = rebuildShareRefund(merchantId, no, true);
         if (fresh == null)
@@ -590,10 +618,15 @@ public class SharePaymentService {
         if (row == null) return null;
         if ("SUCCESS".equals(row.status()) && !row.superseded())
             return new ShareRefundOutcome(no, "SUCCESS");
-        if (row.superseded() && !staffSync)
+        // Manual / superseded PROCESSING and ABNORMAL rows stay query-only
+        // tracked: the remote result can still turn SUCCESS (ABNORMAL funds
+        // sit in WeChat's intermediate account), and staff must see it.
+        // Querying never creates or rebuilds a refund.
+        if (row.superseded() && !staffSync
+                && !List.of("PROCESSING", "ABNORMAL").contains(row.status()))
             return new ShareRefundOutcome(no, row.status());
         if (row.manualRequired() && !staffSync
-                && !"ABNORMAL".equals(row.status()))
+                && !List.of("PROCESSING", "ABNORMAL").contains(row.status()))
             return new ShareRefundOutcome(no, row.status());
 
         if (isMockRefund(row)) {
@@ -673,10 +706,12 @@ public class SharePaymentService {
                     return new ShareRefundOutcome(no, "CLOSED");
                 }
                 if (remote != null && "CLOSED".equals(remote.status())) {
-                    // Verified closed at WeChat: safe to rebuild automatically
-                    // (staff sync may also rebuild a manual-flagged CLOSED).
+                    // Verified closed at WeChat: the automatic scan may rebuild
+                    // under a new number. Staff sync is read-only query; the
+                    // rebuild itself goes through confirmRebuildShareRefund.
                     applyShareRefund(merchantId, no, remote);
-                    String fresh = rebuildShareRefund(merchantId, no, staffSync);
+                    if (staffSync) return new ShareRefundOutcome(no, "CLOSED");
+                    String fresh = rebuildShareRefund(merchantId, no, false);
                     if (fresh == null) return new ShareRefundOutcome(no, "CLOSED");
                     ShareRefundRow freshRow = findShareRefund(merchantId, fresh, false);
                     return new ShareRefundOutcome(fresh,
@@ -782,7 +817,7 @@ public class SharePaymentService {
             ShareRefundRow row = findShareRefund(merchantId, no, true);
             if (row == null || row.superseded()
                     || (row.manualRequired() && !manualConfirmed)
-                    || !List.of("ABNORMAL", "CLOSED").contains(row.status()))
+                    || !"CLOSED".equals(row.status()))
                 return null;
             if (row.retryCount() >= 3) {
                 jdbc.update("""
@@ -922,6 +957,19 @@ public class SharePaymentService {
                                 (merchant_id,case_id,actor_type,actor_id,action)
                             VALUES(?,?,'SYSTEM',0,'REFUND_MANUAL')
                             """, merchantId, row.aftersaleCaseId());
+                if ("SUCCESS".equals(remote.status())) {
+                    // Possible double refund: freeze every other live refund
+                    // on this payment until staff reconcile.
+                    int frozen = jdbc.update("""
+                            UPDATE share_payment_refund SET manual_required=1, updated_at=NOW(3)
+                            WHERE merchant_id=? AND share_payment_id=? AND id<>?
+                              AND superseded=0
+                              AND status IN ('PENDING','PROCESSING','ABNORMAL','CLOSED')
+                            """, merchantId, row.paymentId(), row.id());
+                    if (frozen > 0)
+                        log.error("share refund {} superseded SUCCESS froze {} sibling refunds on payment {}",
+                                no, frozen, row.paymentId());
+                }
                 return remote.status();
             }
             if ("CLOSED".equals(row.status()) && !"CLOSED".equals(remote.status())) {
@@ -948,11 +996,14 @@ public class SharePaymentService {
                 return remote.status();
             }
             if ("ABNORMAL".equals(row.status()) && "PROCESSING".equals(remote.status())) {
+                // Record the remote truth: keeping local ABNORMAL hid a
+                // still-processing refund behind the rebuild entry point.
                 jdbc.update("""
                         UPDATE share_payment_refund
-                        SET refund_id=?, manual_required=1, updated_at=NOW(3) WHERE id=?
+                        SET status='PROCESSING', refund_id=?, manual_required=1,
+                            updated_at=NOW(3) WHERE id=?
                         """, remote.refundId(), row.id());
-                return "ABNORMAL";
+                return "PROCESSING";
             }
             // Once WeChat acknowledges the refund, same-number resend attempts
             // no longer count against the rebuild budget; a rebuilt row keeps

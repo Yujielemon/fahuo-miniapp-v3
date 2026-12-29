@@ -340,7 +340,7 @@ public class AdminRefundService {
         String st=status==null?"":status.trim().toUpperCase();
         if(!st.isEmpty()&&!Set.of("ABNORMAL","CLOSED","PROCESSING","SUCCESS","PENDING","CREATING","UNKNOWN").contains(st))
             throw BusinessException.badRequest("REFUND_STATUS","退款状态无效");
-        String like="%"+kw+"%";
+        String like="%"+kw.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%";
         String union="""
             SELECT 'PAYMENT' source,r.out_refund_no,r.refund_id,p.out_trade_no,p.transaction_id,
               r.amount,r.reason,NULL refund_type,r.status,r.manual_required,r.superseded,r.retry_count,
@@ -365,8 +365,8 @@ public class AdminRefundService {
             LEFT JOIN customer c ON c.id=p.customer_id AND c.merchant_id=r.merchant_id
             WHERE r.merchant_id=? AND (r.manual_required=1 OR r.status IN ('ABNORMAL','CLOSED'))
             """;
-        String where=" WHERE (?='' OR status=?) AND (?='' OR out_refund_no LIKE ? OR out_trade_no LIKE ? OR order_no LIKE ? OR customer_no LIKE ?)";
-        Object[] args={merchantId,merchantId,st,st,kw,like,like,like,like};
+        String where=" WHERE (?='' OR status=?) AND (?='' OR out_refund_no LIKE ? ESCAPE '\\\\' OR out_trade_no LIKE ? ESCAPE '\\\\' OR order_no LIKE ? ESCAPE '\\\\' OR customer_no LIKE ? ESCAPE '\\\\' OR CAST(share_order_id AS CHAR)=?)";
+        Object[] args={merchantId,merchantId,st,st,kw,like,like,like,like,kw};
         Long total=jdbc.queryForObject("SELECT COUNT(*) FROM ("+union+") x"+where,Long.class,args);
         Object[] pageArgs=java.util.Arrays.copyOf(args,args.length+2);
         pageArgs[args.length]=size;pageArgs[args.length+1]=(long)(page-1)*size;
@@ -419,9 +419,9 @@ public class AdminRefundService {
         if (!gateway.isEnabled()) return;
         List<Pending> rows=jdbc.query("""
                 SELECT merchant_id,out_refund_no FROM payment_refund
-                WHERE status IN ('CREATING','UNKNOWN','PROCESSING')
-                  AND manual_required=0
-                   OR (status='ABNORMAL' AND superseded=0)
+                WHERE status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL')
+                  AND (manual_required=0 OR status IN ('PROCESSING','ABNORMAL'))
+                  AND (superseded=0 OR status IN ('PROCESSING','ABNORMAL'))
                   AND updated_at < DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
                 ORDER BY updated_at,id LIMIT 30
                 """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
@@ -531,31 +531,66 @@ public class AdminRefundService {
                 ORDER BY updated_at,id LIMIT 30
                 """,(rs,n)->new Pending(rs.getLong(1),rs.getString(2)));
         for (Pending row:rows) {
-            try { rebuildOne(row.merchantId(),row.no(),false); }
-            catch (RuntimeException ex) {
+            try {
+                // Local CLOSED is not proof: only a remote-verified CLOSED
+                // may be rebuilt under a new number (WeChat refund rules).
+                RefundResult remote;
+                try { remote=gateway.queryRefund(row.no()); }
+                catch (WechatRefundGateway.RefundNotFoundException ex) {
+                    jdbc.update("UPDATE payment_refund SET manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                            row.merchantId(),row.no());
+                    log.error("refund {} local CLOSED but not found at WeChat; manual handling, no rebuild",row.no());
+                    continue;
+                }
+                apply(row.merchantId(),row.no(),remote);
+                if ("CLOSED".equals(remote.status())) rebuildOne(row.merchantId(),row.no(),false);
+                else log.warn("refund {} local CLOSED but remote {}; no rebuild",row.no(),remote.status());
+            } catch (RuntimeException ex) {
+                jdbc.update("UPDATE payment_refund SET updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=? AND status='CLOSED'",
+                        row.merchantId(),row.no());
                 log.warn("退款异常重建失败，退款单号={}",row.no(),ex);
             }
         }
     }
-    /** Staff-confirmed rebuild of an ABNORMAL refund flagged manual. */
+    /**
+     * Staff-confirmed rebuild. Per WeChat refund rules only a remote CLOSED
+     * refund may be re-applied under a new out_refund_no: SUCCESS is done,
+     * PROCESSING may still succeed, ABNORMAL is non-terminal (funds in the
+     * intermediate account; abnormal-refund API / merchant console), and
+     * not-found / network / identity mismatch leave the original unknown.
+     * All of those block rebuilding. The original is re-queried outside
+     * locks and applied with strict identity checks first.
+     */
     public RefundView confirmRebuild(long merchantId,long operatorId,String no) {
         if(isShareRefund(merchantId,no)){
             RefundView fresh=shareEngine().confirmRebuildShareRefund(merchantId,operatorId,no);
-            opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建分享ABNORMAL退款 "+no+" 新单号"+fresh.outRefundNo());
+            opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建分享退款 "+no+" 新单号"+fresh.outRefundNo());
             return fresh;
         }
         RefundRow r=find(merchantId,no,false);
         if(r==null)throw BusinessException.notFound("REFUND_NOT_FOUND","退款单不存在");
         if(r.superseded()||!Set.of("ABNORMAL","CLOSED").contains(r.status()))
-            throw BusinessException.conflict("REFUND_NOT_ABNORMAL","仅ABNORMAL/CLOSED退款可人工确认重建");
-        // Verify the original at WeChat before creating a new number:
-        // SUCCESS/PROCESSING there means rebuilding would double-refund.
-        RefundView verified=sync(merchantId,no);
-        if(!Set.of("ABNORMAL","CLOSED").contains(verified.status()))
-            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","原退款微信状态为"+verified.status()+"，禁止重建防重复退款");
+            throw BusinessException.conflict("REFUND_NOT_ABNORMAL","仅ABNORMAL/CLOSED退款可人工核实重建");
+        if(!gateway.isEnabled())
+            throw BusinessException.conflict("REFUND_DISABLED","微信退款尚未启用，无法查单核实原退款");
+        RefundResult remote;
+        try { remote=gateway.queryRefund(no); }
+        catch (WechatRefundGateway.RefundNotFoundException ex) {
+            jdbc.update("UPDATE payment_refund SET manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                    merchantId,no);
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","微信查无原退款单，禁止换号重建，请人工核对");
+        } catch (RuntimeException ex) {
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","查询微信原退款失败，结果未知，禁止重建："+ex.getMessage());
+        }
+        apply(merchantId,no,remote);
+        if(!"CLOSED".equals(remote.status()))
+            throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","原退款微信状态为"+remote.status()
+                +("ABNORMAL".equals(remote.status())
+                    ?"（退款异常，资金在微信中间账户，须走发起异常退款或商户平台处理，禁止换号重建）"
+                    :"，禁止重建防重复退款"));
         r=find(merchantId,no,false);
-        log.info("refund {} ABNORMAL rebuild confirmed by operator={} amount={}",no,operatorId,r.amount());
-        opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建ABNORMAL退款 "+no+" 金额"+r.amount());
+        log.info("refund {} remote CLOSED verified, rebuild confirmed by operator={} amount={}",no,operatorId,r.amount());
+        opLog(merchantId,operatorId,"REFUND_REBUILD_CONFIRM","人工确认重建退款 "+no+" 金额"+r.amount());
         String fresh=rebuildOne(merchantId,no,true);
         if(fresh==null)throw BusinessException.conflict("REFUND_REBUILD_BLOCKED","退款重建被阻断（已达重试上限或状态变化），请人工处理");
         return get(merchantId,fresh);
@@ -574,7 +609,7 @@ public class AdminRefundService {
                     r->r.next()?r.getLong(1):null,merchantId,locator[1],locator[0])==null)return null;
             RefundRow r=find(merchantId,no,true);
             if(r==null||r.superseded()||(r.manualRequired()&&!manualConfirmed)
-                    ||!Set.of("ABNORMAL","CLOSED").contains(r.status()))return null;
+                    ||!"CLOSED".equals(r.status()))return null;
             if(r.retryCount()>=3){
                 jdbc.update("UPDATE payment_refund SET manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
                         merchantId,no);
@@ -640,12 +675,23 @@ public class AdminRefundService {
                     || (r.refundId()!=null && !r.refundId().equals(remote.refundId())))
                 throw BusinessException.conflict("REFUND_RESULT_MISMATCH","微信退款结果与本地记录不一致");
             if ("SUCCESS".equals(r.status())) return;
-            if (r.superseded() && "SUCCESS".equals(remote.status())) {
+            if (r.superseded()) {
                 // The rebuilt replacement may also succeed: record the truth,
-                // flag manual handling and shout in the log.
-                jdbc.update("UPDATE payment_refund SET status='SUCCESS',refund_id=?,manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
-                        remote.refundId(),merchantId,no);
-                log.error("superseded refund {} turned SUCCESS after rebuild; check for double refund",no);
+                // flag manual handling and shout in the log. On SUCCESS freeze
+                // every other live refund on this payment until reconciled.
+                jdbc.update("UPDATE payment_refund SET status=?,refund_id=?,manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                        remote.status(),remote.refundId(),merchantId,no);
+                log.error("superseded refund {} turned {} after rebuild; check for double refund",no,remote.status());
+                if ("SUCCESS".equals(remote.status())) {
+                    int frozen=jdbc.update("""
+                            UPDATE payment_refund SET manual_required=1,updated_at=NOW(3)
+                            WHERE merchant_id=? AND payment_id=? AND out_refund_no<>?
+                              AND superseded=0
+                              AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL','CLOSED')
+                            """,merchantId,r.paymentId(),no);
+                    if (frozen>0) log.error("superseded refund {} SUCCESS froze {} sibling refunds on payment {}",
+                            no,frozen,r.paymentId());
+                }
                 return;
             }
             if ("CLOSED".equals(r.status()) && !"CLOSED".equals(remote.status())) {
@@ -667,7 +713,13 @@ public class AdminRefundService {
                         "["+orderNo+"] 退款本地已关闭但微信为"+remote.status()+"，记录真相转人工 "+no+" 金额"+r.amount());
                 return;
             }
-            if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) return;
+            if ("ABNORMAL".equals(r.status()) && "PROCESSING".equals(remote.status())) {
+                // Record remote truth; keeping local ABNORMAL hid a
+                // still-processing refund behind the rebuild entry point.
+                jdbc.update("UPDATE payment_refund SET status='PROCESSING',refund_id=?,manual_required=1,updated_at=NOW(3) WHERE merchant_id=? AND out_refund_no=?",
+                        remote.refundId(),merchantId,no);
+                return;
+            }
             // Once WeChat acknowledges the refund, not-found resend attempts
             // no longer count against the ABNORMAL/CLOSED rebuild budget.
             // A rebuilt row (idempotency_key 'retry-...') keeps its rebuild

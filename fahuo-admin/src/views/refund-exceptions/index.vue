@@ -26,7 +26,7 @@ async function load(){loading.value=true;try{
 function search(){page.value=1;void load()}
 async function act(row:Row,kind:'sync'|'confirm-rebuild'){
   if(kind==='confirm-rebuild')await ElMessageBox.confirm(
-    '将先查询微信原退款状态，确认未成功/未处理中后才以新单号重建，防止重复退款。','确认重建异常退款')
+    '将先查询微信原退款，仅微信确认已关闭（CLOSED）才以新单号重建；处理中/异常/查无结果均禁止重建，防止重复退款。','确认重建异常退款')
   busy.value=row.outRefundNo+kind;try{
     const {data}=await http.post<ApiResponse<{outRefundNo:string;status:string}>>(
       `/v1/admin/finance/refunds/${row.outRefundNo}/${kind}`,{})
@@ -60,7 +60,8 @@ onMounted(load)
         <el-tag :type="row.status==='ABNORMAL'?'danger':row.status==='SUCCESS'?'success':'warning'">
           {{labels[row.status]||row.status}}</el-tag>
         <div v-if="row.manualRequired">转人工</div><div v-if="row.superseded">已被重建替代</div>
-        <div v-if="row.failureMessage" style="color:#f56c6c">{{row.failureMessage}}</div></template></el-table-column>
+        <div v-if="row.failureMessage" style="color:#f56c6c">{{row.failureMessage}}</div>
+        <div style="color:#909399">{{row.superseded&&row.status==='SUCCESS'?'疑似重复退款：已冻结同支付其余退款，人工核对':row.status==='ABNORMAL'?'下一步：发起异常退款/商户平台处理，禁止换号重建':row.status==='CLOSED'?'下一步：查单确认关闭后可换号重建':row.status==='PROCESSING'?'下一步：等待/查单跟踪，禁止重建':''}}</div></template></el-table-column>
       <el-table-column label="客户/订单" min-width="170"><template #default="{row}">
         {{row.customerNo||''}} {{row.customerName||''}}
         <div>{{row.orderNo||(row.shareOrderId?'分享单 #'+row.shareOrderId:'—')}}
@@ -72,7 +73,7 @@ onMounted(load)
           :loading="busy===row.outRefundNo+'sync'" @click="act(row,'sync')">查询微信原退款</el-button>
         <el-button v-if="auth.hasPermission('REFUND_MANAGE')&&!row.superseded&&['ABNORMAL','CLOSED'].includes(row.status)"
           size="small" type="warning" :loading="busy===row.outRefundNo+'confirm-rebuild'"
-          @click="act(row,'confirm-rebuild')">核实后重建</el-button>
+          @click="act(row,'confirm-rebuild')">核实关闭后重建</el-button>
       </template></el-table-column>
     </el-table>
     <el-pagination style="margin-top:12px" layout="total,prev,pager,next" :total="total" :page-size="20"
