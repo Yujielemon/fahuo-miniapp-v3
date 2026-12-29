@@ -271,27 +271,86 @@ public class AdminRefundRestockService {
             if((!multi&&d.warehouse()!=o.warehouseId())||d.onHand()>=0||d.onHand()!=d.reserved()||deducted.putIfAbsent(new StockKey(d.warehouse(),d.sku()),-d.onHand())!=null)bad("RESTOCK_DEDUCTION","原库存扣减流水异常");
         }
         if(partialRestock){
-            // Only the cancelled unshipped packages come back, per original
-            // warehouse; shipped packages keep their deduction.
+            // B batch #2: only the packages structurally linked to this
+            // case at approval time (aftersale_cancelled_package, V56)
+            // come back, per original warehouse; shipped packages keep
+            // their deduction. The old aggregation joined
+            // order_fulfillment_event on fulfillment_id + note LIKE, so K
+            // cancelled packages under one task matched all K events and
+            // quantities were multiplied by K, and historical manually
+            // cancelled draft packages under the same task were swept in.
             Map<StockKey,Long> unshipped=new TreeMap<>(Comparator.comparingLong(StockKey::warehouseId).thenComparingLong(StockKey::skuId));
+            var linked=jdbc.query("""
+                SELECT cp.package_id,p.status,p.order_id,p.warehouse_id,cp.warehouse_id
+                FROM aftersale_cancelled_package cp
+                JOIN logistics_package p ON p.merchant_id=cp.merchant_id AND p.id=cp.package_id
+                WHERE cp.merchant_id=? AND cp.case_id=? ORDER BY cp.package_id FOR UPDATE OF cp,p
+                """,(r,n)->new Object[]{r.getLong(1),r.getString(2),r.getLong(3),r.getLong(4),r.getLong(5)},
+                m,partialCaseId);
+            if(linked.isEmpty()){
+                // No structured link: either this case never cancelled a
+                // package, or it predates V56 and the migration backfill
+                // could not uniquely prove which packages it cancelled.
+                // Legacy PACKAGE_CANCEL events naming this case mean the
+                // latter — never guess from task-level events.
+                long legacyEvents=Objects.requireNonNull(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM order_fulfillment_event
+                    WHERE merchant_id=? AND order_id=? AND action='PACKAGE_CANCEL'
+                      AND note LIKE ?
+                    """,Long.class,m,o.id(),"%售后单 #"+partialCaseId+" %"));
+                if(legacyEvents>0){
+                    log.warn("[{}] partial restock blocked: case {} has {} legacy cancel events but no unique package link",
+                            o.orderNo(),partialCaseId,legacyEvents);
+                    bad("RESTOCK_ITEMS","历史部分退款取消包裹无法唯一还原，须人工核实后再恢复库存");
+                }
+                bad("RESTOCK_ITEMS","没有已取消的未发货包裹可恢复");
+            }
+            for(Object[] row:linked){
+                if(!"CANCELLED".equals(row[1])||(Long)row[2]!=o.id()||!row[3].equals(row[4])){
+                    log.warn("[{}] partial restock blocked: linked package {} status={} order={} warehouse={}/{}",
+                            o.orderNo(),row[0],row[1],row[2],row[3],row[4]);
+                    bad("RESTOCK_ITEMS","售后取消包裹关联与包裹状态不一致，须人工核实");
+                }
+            }
             var rows=jdbc.query("""
                 SELECT p.warehouse_id,i.sku_id,SUM(pi.quantity)
-                FROM logistics_package p
+                FROM aftersale_cancelled_package cp
+                JOIN logistics_package p ON p.merchant_id=cp.merchant_id AND p.id=cp.package_id
                 JOIN logistics_package_item pi ON pi.merchant_id=p.merchant_id AND pi.package_id=p.id
                 JOIN sales_order_item i ON i.merchant_id=p.merchant_id AND i.id=pi.order_item_id
-                JOIN order_fulfillment_event e ON e.merchant_id=p.merchant_id
-                  AND e.fulfillment_id=p.fulfillment_id AND e.order_id=p.order_id
-                  AND e.action='PACKAGE_CANCEL' AND e.note LIKE ?
-                WHERE p.merchant_id=? AND p.order_id=? AND p.status='CANCELLED'
+                WHERE cp.merchant_id=? AND cp.case_id=? AND p.order_id=? AND p.status='CANCELLED'
                 GROUP BY p.warehouse_id,i.sku_id ORDER BY p.warehouse_id,i.sku_id
                 """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getLong(3)},
-                "%售后单 #"+partialCaseId+" %",m,o.id());
+                m,partialCaseId,o.id());
             for(Object[] row:rows)unshipped.merge(new StockKey((Long)row[0],(Long)row[1]),(Long)row[2],Math::addExact);
             if(unshipped.isEmpty())bad("RESTOCK_ITEMS","没有已取消的未发货包裹可恢复");
+            // Cross-check against the quantity occupation written at
+            // approval: linked package contents per order line must equal
+            // aftersale_item for this case, so a tampered/partial link set
+            // cannot restock more (or less) than was refunded.
+            var occupation=jdbc.query("""
+                SELECT order_item_id,quantity FROM aftersale_item
+                WHERE merchant_id=? AND case_id=? ORDER BY order_item_id FOR UPDATE
+                """,(r,n)->new Object[]{r.getLong(1),r.getLong(2)},m,partialCaseId);
+            var linkedByLine=jdbc.query("""
+                SELECT pi.order_item_id,SUM(pi.quantity)
+                FROM aftersale_cancelled_package cp
+                JOIN logistics_package_item pi ON pi.merchant_id=cp.merchant_id AND pi.package_id=cp.package_id
+                WHERE cp.merchant_id=? AND cp.case_id=?
+                GROUP BY pi.order_item_id ORDER BY pi.order_item_id
+                """,(r,n)->new Object[]{r.getLong(1),r.getLong(2)},m,partialCaseId);
+            Map<Long,Long> occupied=new TreeMap<>(),linkedQty=new TreeMap<>();
+            for(Object[] row:occupation)occupied.merge((Long)row[0],(Long)row[1],Math::addExact);
+            for(Object[] row:linkedByLine)linkedQty.merge((Long)row[0],(Long)row[1],Math::addExact);
+            if(!occupied.equals(linkedQty)){
+                log.warn("[{}] partial restock blocked: occupation {} != linked package quantities {} caseId={}",
+                        o.orderNo(),occupied,linkedQty,partialCaseId);
+                bad("RESTOCK_ITEMS","售后取消包裹数量与退款占用数量不一致，须人工核实");
+            }
             for(var e:unshipped.entrySet())
                 if(deducted.getOrDefault(e.getKey(),0L)<e.getValue())
                     bad("RESTOCK_DEDUCTION","原库存扣减流水与未发包裹不一致");
-            log.info("[{}] partial restock quantities={}",o.orderNo(),unshipped);
+            log.info("[{}] partial restock quantities={} linkedPackages={}",o.orderNo(),unshipped,linked.size());
             return new Plan(unshipped,true,false);
         }
         if(!deducted.equals(quantities))bad("RESTOCK_DEDUCTION","原库存扣减流水与订单不一致");
