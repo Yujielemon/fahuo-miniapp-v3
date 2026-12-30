@@ -495,6 +495,43 @@ test('share details work before approval and link to the matching formal order',
  assert.equal(nav,'/pages/order-detail/index?orderNo=ORDER-2')
 })
 
+test('reopening a share link starts a new order while retries keep the same key',async t=>{
+ const api=require(root+'/api/share-order')
+ t.mock.method(api,'getShareLink',async()=>ok({existingOrder:{id:99,status:'PENDING_PAYMENT'},
+  variants:[{skuId:1,available:true}]}))
+ t.mock.method(require(root+'/api/address'),'getAddresses',async()=>ok([{id:3}]))
+ const keys=[]
+ t.mock.method(api,'createShareOrder',async data=>{
+  keys.push(data.idempotencyKey)
+  if(keys.length===1) throw Error('timeout')
+  return ok({order:{id:keys.length,status:'PENDING_REVIEW'}})
+ })
+ wx.showModal=o=>o.success({confirm:true})
+ t.after(()=>{delete wx.showModal})
+ for(let i=0;i<2;i++){
+  const p=page('/pages/share-order/index.js')
+  p.ensureLogin=async()=>{}
+  await p.onLoad({code:'abcdefghijkl'})
+  assert.equal(p.data.displayOrder,null)
+  assert.equal(p.data.selectedAddressId,3)
+  // Hot-start reuse: reloading the same page instance must blank the
+  // previous form and drop its submission key.
+  p.setData({amount:'99',remark:'old'})
+  p._idempotencyKey='stale-key'
+  await p.load()
+  assert.equal(p.data.amount,'')
+  assert.equal(p.data.remark,'')
+  assert.equal(p._idempotencyKey,null)
+  p.setData({amount:'12',selectedSkuId:1})
+  if(i===0) await p.submit()
+  await p.submit()
+  assert.equal(p.data.displayOrder.id,i+2)
+ }
+ assert.ok(keys[0])
+ assert.equal(keys[0],keys[1])
+ assert.notEqual(keys[1],keys[2])
+})
+
 test('share submission only allows available variants and never auto-pays a duplicate',async t=>{
  const api=require(root+'/api/share-order')
  const {linkView,validateAmount}=require(root+'/utils/share-order')
@@ -596,19 +633,18 @@ test('share detail offers cancel and price confirmation like the order list',asy
  assert.equal(detail.data.order.status,'CANCELLED')
 })
 
-test('share-order pay refresh tolerates a non-array mine response',async t=>{
+test('share-order payment refreshes the submitted order by id',async t=>{
  const api=require(root+'/api/share-order')
  const {shareOrderView}=require(root+'/utils/share-order')
- t.mock.method(api,'listMyShareOrders',async()=>ok({unexpected:true}))
+ t.mock.method(api,'getShareOrder',async id=>ok({id,status:'PENDING_REVIEW',amountInput:25}))
  t.mock.method(api,'startSharePayment',async()=>ok({shareOrderId:9,status:'PENDING_PAYMENT',purpose:'INITIAL',amountDue:25,mock:true}))
  t.mock.method(api,'mockSharePaySuccess',async()=>ok({shareOrderId:9,status:'PENDING_REVIEW'}))
  delete require.cache[require.resolve(root+'/utils/share-payment')]
  const p=page('/pages/share-order/index.js')
- let reloaded=false
- p.load=async()=>{reloaded=true}
  p.setData({displayOrder:shareOrderView({id:9,status:'PENDING_PAYMENT',amountInput:25})})
  await p.pay()
- assert.equal(reloaded,true)
+ assert.equal(p.data.displayOrder.id,9)
+ assert.equal(p.data.displayOrder.status,'PENDING_REVIEW')
  assert.equal(p.data.error,'')
  assert.equal(p.data.paying,false)
 })
@@ -721,3 +757,345 @@ test('share-order privacy rejection never calls chooseAddress and preserves addr
 
 // 管理后台竞态守卫契约（C 批 #8/#9/#13），借本作业在 CI 中运行
 require('./test-admin-race-guards.cjs')
+test('unknown payment result only re-queries the same order, never a new form or payment',async t=>{
+ const api=require(root+'/api/share-order')
+ const {shareOrderView}=require(root+'/utils/share-order')
+ let queries=0,payments=0,creates=0,links=0
+ const queriedIds=[]
+ t.mock.method(api,'getShareOrder',async id=>{
+  queries++;queriedIds.push(id)
+  if(queries<3) throw Error('timeout')
+  return ok({id,status:'PENDING_REVIEW',amountInput:25,paidAmount:25})
+ })
+ t.mock.method(api,'createShareOrder',async()=>{creates++;return ok({order:{id:10,status:'PENDING_PAYMENT'}})})
+ t.mock.method(api,'getShareLink',async()=>{links++;return ok({variants:[{skuId:1,available:true}]})})
+ t.mock.method(api,'startSharePayment',async()=>{payments++;return ok({shareOrderId:9,status:'PENDING_PAYMENT',purpose:'INITIAL',amountDue:25,mock:true})})
+ t.mock.method(api,'mockSharePaySuccess',async()=>ok({shareOrderId:9,status:'PENDING_REVIEW'}))
+ delete require.cache[require.resolve(root+'/utils/share-payment')]
+ const p=page('/pages/share-order/index.js')
+ p.ensureLogin=async()=>{}
+ p.setData({code:'abcdefghijkl',link:{productName:'商品',variants:[{skuId:1,available:true}]},
+  displayOrder:shareOrderView({id:9,status:'PENDING_PAYMENT',amountInput:25})})
+ await p.pay()
+ assert.equal(payments,1)
+ assert.equal(p.data.verifyOrderId,9)
+ assert.match(p.data.verifyError,/请勿重新下单或再次支付/)
+ assert.equal(p.data.error,'')
+ assert.equal(p.data.displayOrder.id,9)
+ // Stale link reload, resubmit and repay are all blocked while unverified.
+ await p.load()
+ assert.equal(links,0)
+ assert.equal(p.data.verifyOrderId,9)
+ p.setData({amount:'25',selectedSkuId:1,selectedAddressId:3,
+  addresses:[{id:3,recipientName:'张三',phone:'13800138000',province:'浙江',city:'杭州',district:'西湖',detailAddress:'测试路'}]})
+ await p.submit()
+ await p.continuePay()
+ assert.equal(creates,0)
+ assert.equal(payments,1)
+ assert.equal(p.data.verifyOrderId,9)
+ await p.retryVerify()
+ assert.equal(p.data.verifyOrderId,null)
+ assert.equal(p.data.displayOrder.id,9)
+ assert.equal(p.data.displayOrder.status,'PENDING_REVIEW')
+ assert.deepEqual(queriedIds,[9,9,9])
+ const wxml=require('node:fs').readFileSync(root+'/pages/share-order/index.wxml','utf8')
+ assert.match(wxml,/verifyError[\s\S]*bindtap="retryVerify"[\s\S]*bindtap="goMyShareOrders"/)
+ assert.doesNotMatch(wxml,/verifyError[^<]*bindtap="load"/)
+})
+
+test('share entry events distinguish card re-entry from payment and background returns',async t=>{
+ const api=require(root+'/api/share-order')
+ const {shareOrderView}=require(root+'/utils/share-order')
+ const linkCodes=[]
+ t.mock.method(api,'getShareLink',async code=>{linkCodes.push(code);return ok({productName:code,variants:[{skuId:1,available:true}]})})
+ t.mock.method(require(root+'/api/address'),'getAddresses',async()=>ok([{id:3}]))
+ let appConfig
+ global.App=x=>{appConfig=x}
+ delete require.cache[require.resolve(root+'/app.js')]
+ require(root+'/app.js')
+ const app={...appConfig,globalData:structuredClone(appConfig.globalData)}
+ global.getApp=()=>app
+ t.after(()=>{delete global.getApp;delete global.App})
+ const p=page('/pages/share-order/index.js')
+ p.ensureLogin=async()=>{}
+ // Cold start from a card: App.onShow marks entry, onLoad consumes it,
+ // page onShow must not load a second time.
+ app.onShow({path:'pages/share-order/index',query:{code:'code-a'},scene:1007})
+ await p.onLoad({code:'code-a'})
+ await p.onShow()
+ assert.deepEqual(linkCodes,['code-a'])
+ // Draft + retry key survive plain hide/show (background, address, payment sheets).
+ p.setData({amount:'66',remark:'draft'})
+ p._idempotencyKey='retry-key'
+ p.onHide();await p.onShow()
+ assert.equal(p.data.amount,'66')
+ assert.equal(p.data.remark,'draft')
+ assert.equal(p._idempotencyKey,'retry-key')
+ assert.deepEqual(linkCodes,['code-a'])
+ // Current order survives plain hide/show too.
+ p.setData({displayOrder:shareOrderView({id:9,status:'PENDING_REVIEW',amountInput:25})})
+ p.onHide();await p.onShow()
+ assert.equal(p.data.displayOrder.id,9)
+ // Non-share foreground scene records no entry.
+ app.onShow({path:'pages/share-order/index',query:{code:'code-a'},scene:1001})
+ await p.onShow()
+ assert.equal(p.data.displayOrder.id,9)
+ // Same card re-entry on a reused page: blank new form, same code.
+ app.onShow({path:'pages/share-order/index',query:{code:'code-a'},scene:1008})
+ await p.onShow()
+ assert.equal(p.data.code,'code-a')
+ assert.equal(p.data.displayOrder,null)
+ assert.equal(p.data.amount,'')
+ assert.equal(p._idempotencyKey,null)
+ // Different card on a reused page: blank form for the new code.
+ p.setData({amount:'88',displayOrder:shareOrderView({id:10,status:'PENDING_PAYMENT',amountInput:88})})
+ app.onShow({path:'pages/share-order/index',query:{code:'code-b'},scene:1044})
+ await p.onShow()
+ assert.equal(p.data.code,'code-b')
+ assert.equal(p.data.displayOrder,null)
+ assert.equal(p.data.amount,'')
+ assert.deepEqual(linkCodes,['code-a','code-a','code-b'])
+})
+
+function shareApp(t){
+ let appConfig
+ global.App=x=>{appConfig=x}
+ delete require.cache[require.resolve(root+'/app.js')]
+ require(root+'/app.js')
+ const app={...appConfig,globalData:structuredClone(appConfig.globalData)}
+ global.getApp=()=>app
+ t.after(()=>{delete global.getApp;delete global.App})
+ return app
+}
+const shareAddress={id:3,recipientName:'张三',phone:'13800138000',province:'浙江',city:'杭州',district:'西湖',detailAddress:'测试路'}
+
+test('stale share link responses cannot overwrite a newer entry',async t=>{
+ const api=require(root+'/api/share-order')
+ const app=shareApp(t)
+ const pending=new Map()
+ t.mock.method(api,'getShareLink',code=>{const d=deferred();pending.set(code,d);return d.promise})
+ t.mock.method(require(root+'/api/address'),'getAddresses',async()=>ok([shareAddress]))
+ const submitted=[]
+ t.mock.method(api,'createShareOrder',async data=>{submitted.push(data);return ok({order:{id:20,status:'PENDING_REVIEW',amountInput:88}})})
+ wx.showModal=o=>o.success({confirm:true})
+ t.after(()=>{delete wx.showModal})
+ const tick=()=>new Promise(r=>setImmediate(r))
+ const p=page('/pages/share-order/index.js')
+ p.ensureLogin=async()=>{}
+ // A hangs, B opens on the same reused page and loads first.
+ const loadA=p.onLoad({code:'code-a'})
+ await tick()
+ app.onShow({path:'pages/share-order/index',query:{code:'code-b'},scene:1007})
+ const loadB=p.onShow()
+ await tick()
+ pending.get('code-b').resolve(ok({productName:'商品B',variants:[{skuId:2,available:true,sizeName:'M'}]}))
+ await loadB
+ assert.equal(p.data.code,'code-b')
+ assert.equal(p.data.link.productName,'商品B')
+ assert.equal(p.data.invalid,false)
+ p.setData({amount:'88',selectedSkuId:2})
+ // A succeeds late: product, form and busy state stay with B.
+ pending.get('code-a').resolve(ok({productName:'商品A',variants:[{skuId:1,available:true,sizeName:'S'}]}))
+ await loadA
+ assert.equal(p.data.code,'code-b')
+ assert.equal(p.data.link.productName,'商品B')
+ assert.equal(p.data.amount,'88')
+ assert.equal(p.data.selectedSkuId,2)
+ assert.equal(p.data.loading,false)
+ await p.submit()
+ assert.equal(submitted.length,1)
+ assert.equal(submitted[0].shareCode,'code-b')
+ assert.equal(submitted[0].skuId,2)
+ assert.equal(submitted[0].amount,'88.00')
+ assert.equal(p.data.displayOrder.id,20)
+ // A errors late (404): B stays valid and error-free.
+ const p2=page('/pages/share-order/index.js')
+ p2.ensureLogin=async()=>{}
+ const loadA2=p2.onLoad({code:'code-a'})
+ await tick()
+ app.onShow({path:'pages/share-order/index',query:{code:'code-b'},scene:1008})
+ const loadB2=p2.onShow()
+ await tick()
+ pending.get('code-b').resolve(ok({productName:'商品B',variants:[{skuId:2,available:true}]}))
+ await loadB2
+ const notFound=Error('not found');notFound.statusCode=404
+ pending.get('code-a').resolve(Promise.reject(notFound))
+ await loadA2
+ assert.equal(p2.data.link.productName,'商品B')
+ assert.equal(p2.data.invalid,false)
+ assert.equal(p2.data.error,'')
+ // Same code re-entry is a new entry: the first response is stale.
+ const p3=page('/pages/share-order/index.js')
+ p3.ensureLogin=async()=>{}
+ const first=p3.onLoad({code:'code-a'})
+ await tick()
+ const firstPending=pending.get('code-a')
+ app.onShow({path:'pages/share-order/index',query:{code:'code-a'},scene:1044})
+ const second=p3.onShow()
+ await tick()
+ pending.get('code-a').resolve(ok({productName:'新入口',variants:[{skuId:5,available:true}]}))
+ await second
+ firstPending.resolve(ok({productName:'旧入口',variants:[{skuId:1,available:true}]}))
+ await first
+ assert.equal(p3.data.code,'code-a')
+ assert.equal(p3.data.link.productName,'新入口')
+ assert.equal(p3.data.link.variants[0].skuId,5)
+})
+
+test('invalid or missing share link does not hide the next valid entry',async t=>{
+ const api=require(root+'/api/share-order')
+ const app=shareApp(t)
+ t.mock.method(api,'getShareLink',async code=>{
+  if(code==='code-dead') return ok({valid:false})
+  if(code==='code-404'){const e=Error('gone');e.statusCode=404;throw e}
+  return ok({productName:'有效商品',variants:[{skuId:2,available:true}]})
+ })
+ t.mock.method(require(root+'/api/address'),'getAddresses',async()=>ok([shareAddress]))
+ const p=page('/pages/share-order/index.js')
+ p.ensureLogin=async()=>{}
+ await p.onLoad({code:'code-dead'})
+ assert.equal(p.data.invalid,true)
+ app.onShow({path:'pages/share-order/index',query:{code:'code-b'},scene:1007})
+ await p.onShow()
+ assert.equal(p.data.invalid,false)
+ assert.equal(p.data.link.productName,'有效商品')
+ assert.equal(p.data.loading,false)
+ const p2=page('/pages/share-order/index.js')
+ p2.ensureLogin=async()=>{}
+ await p2.onLoad({code:'code-404'})
+ assert.equal(p2.data.invalid,true)
+ app.onShow({path:'pages/share-order/index',query:{code:'code-b'},scene:1096})
+ await p2.onShow()
+ assert.equal(p2.data.invalid,false)
+ assert.equal(p2.data.link.productName,'有效商品')
+})
+
+test('stale verify, payment, modal, submit and address callbacks cannot touch a newer entry',async t=>{
+ const api=require(root+'/api/share-order')
+ const {shareOrderView}=require(root+'/utils/share-order')
+ const app=shareApp(t)
+ t.mock.method(api,'getShareLink',async code=>ok({productName:code,variants:[{skuId:2,available:true}]}))
+ const addressCalls=[]
+ t.mock.method(require(root+'/api/address'),'getAddresses',()=>{
+  const d=deferred();addressCalls.push(d);return d.promise
+ })
+ const tick=()=>new Promise(r=>setImmediate(r))
+ const openB=async p=>{
+  app.onShow({path:'pages/share-order/index',query:{code:'code-b'},scene:1007})
+  const loading=p.onShow()
+  await tick()
+  addressCalls[addressCalls.length-1].resolve(ok([{...shareAddress,id:5}]))
+  await loading
+  assert.equal(p.data.code,'code-b')
+  assert.equal(p.data.selectedAddressId,5)
+ }
+ // Old order verification resolving late must not replace B's form.
+ const verify=deferred()
+ let orderQueries=0
+ t.mock.method(api,'getShareOrder',()=>{orderQueries++;return verify.promise})
+ const p=page('/pages/share-order/index.js')
+ p.ensureLogin=async()=>{}
+ p.setData({code:'code-a',verifyOrderId:9,verifyError:'待核实',
+  displayOrder:shareOrderView({id:9,status:'PENDING_PAYMENT',amountInput:25})})
+ const verifying=p.retryVerify()
+ await tick()
+ await openB(p)
+ verify.resolve(ok({id:9,status:'PENDING_REVIEW',amountInput:25}))
+ await verifying
+ assert.equal(p.data.link.productName,'code-b')
+ assert.equal(p.data.displayOrder,null)
+ assert.equal(p.data.verifyOrderId,null)
+ assert.equal(p.data.verifyError,'')
+ assert.equal(p.data.verifying,false)
+ // Old payment finishing late must not re-query or display its order on B.
+ let payments=0
+ const launch=deferred()
+ t.mock.method(api,'startSharePayment',()=>{payments++;return launch.promise})
+ t.mock.method(api,'mockSharePaySuccess',async()=>ok({shareOrderId:9,status:'PENDING_REVIEW'}))
+ delete require.cache[require.resolve(root+'/utils/share-payment')]
+ const p2=page('/pages/share-order/index.js')
+ p2.ensureLogin=async()=>{}
+ p2.setData({code:'code-a',displayOrder:shareOrderView({id:9,status:'PENDING_PAYMENT',amountInput:25})})
+ const paying=p2.pay()
+ await openB(p2)
+ launch.resolve(ok({shareOrderId:9,status:'PENDING_PAYMENT',purpose:'INITIAL',amountDue:25,mock:true}))
+ await paying
+ assert.equal(payments,1)
+ assert.equal(orderQueries,1)
+ assert.equal(p2.data.displayOrder,null)
+ assert.equal(p2.data.paying,false)
+ // Old confirmation modal must not submit anything to B.
+ let creates=0,modal,createImpl=async()=>ok({order:{id:30,status:'PENDING_REVIEW'}})
+ t.mock.method(api,'createShareOrder',data=>{creates++;return createImpl(data)})
+ wx.showModal=o=>{modal=o}
+ t.after(()=>{delete wx.showModal})
+ const p3=page('/pages/share-order/index.js')
+ p3.ensureLogin=async()=>{}
+ const loadA3=p3.onLoad({code:'code-a'})
+ await tick();addressCalls[addressCalls.length-1].resolve(ok([shareAddress]))
+ await loadA3
+ p3.setData({amount:'25',selectedSkuId:2})
+ const submitting=p3.submit()
+ await openB(p3)
+ modal.success({confirm:true})
+ await submitting
+ assert.equal(creates,0)
+ assert.equal(p3.data.displayOrder,null)
+ assert.equal(p3.data.submitting,false)
+ // Old create resolving late must not display or auto-pay on B.
+ const create=deferred()
+ createImpl=()=>create.promise
+ wx.showModal=o=>o.success({confirm:true})
+ const p4=page('/pages/share-order/index.js')
+ p4.ensureLogin=async()=>{}
+ const loadA4=p4.onLoad({code:'code-a'})
+ await tick();addressCalls[addressCalls.length-1].resolve(ok([shareAddress]))
+ await loadA4
+ p4.setData({amount:'25',selectedSkuId:2})
+ const submitting4=p4.submit()
+ await tick()
+ await openB(p4)
+ create.resolve(ok({order:{id:31,status:'PENDING_PAYMENT',amountInput:25}}))
+ await submitting4
+ assert.equal(creates,1)
+ assert.equal(payments,1)
+ assert.equal(p4.data.displayOrder,null)
+ assert.equal(p4.data.submitting,false)
+ // Old address list resolving late must not replace B's addresses.
+ const p5=page('/pages/share-order/index.js')
+ p5.ensureLogin=async()=>{}
+ const loadA5=p5.onLoad({code:'code-a'})
+ await tick()
+ const staleAddresses=addressCalls[addressCalls.length-1]
+ await openB(p5)
+ staleAddresses.resolve(ok([shareAddress]))
+ await loadA5
+ assert.equal(p5.data.selectedAddressId,5)
+ assert.equal(p5.data.addresses[0].id,5)
+})
+
+test('share link reload button retries with the original code, not the tap event',async t=>{
+ const api=require(root+'/api/share-order')
+ const codes=[]
+ t.mock.method(api,'getShareLink',async code=>{
+  codes.push(code)
+  if(codes.length===1) throw Error('网络异常，请重试')
+  return ok({productName:'保温杯',variants:[{skuId:1,available:true,sizeName:'M'}]})
+ })
+ t.mock.method(require(root+'/api/address'),'getAddresses',async()=>ok([shareAddress]))
+ const p=page('/pages/share-order/index.js')
+ p.ensureLogin=async()=>{}
+ await p.onLoad({code:'A4Mv3fiBCbxr'})
+ assert.equal(p.data.error,'网络异常，请重试')
+ assert.equal(p.data.link,null)
+ // WeChat passes the tap event as the first argument to the bound handler.
+ await p.reloadLink({type:'tap',currentTarget:{dataset:{}},detail:{}})
+ assert.deepEqual(codes,['A4Mv3fiBCbxr','A4Mv3fiBCbxr'])
+ assert.equal(p.data.code,'A4Mv3fiBCbxr')
+ assert.equal(p.data.error,'')
+ assert.equal(p.data.link.productName,'保温杯')
+ assert.equal(p.data.loading,false)
+ const wxml=require('node:fs').readFileSync(root+'/pages/share-order/index.wxml','utf8')
+ assert.match(wxml,/bindtap="reloadLink">重新加载/)
+ assert.doesNotMatch(wxml,/bindtap="load"/)
+})

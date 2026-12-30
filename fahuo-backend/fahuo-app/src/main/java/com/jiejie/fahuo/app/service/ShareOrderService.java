@@ -188,27 +188,17 @@ public class ShareOrderService {
     // Consumer landing + submission
     // ------------------------------------------------------------------
 
-    private Long liveOrder(long merchantId, long customerId, long linkId) {
-        return jdbc.query("""
-                    SELECT id FROM share_order
-                    WHERE merchant_id=? AND customer_id=? AND share_link_id=?
-                      AND status IN ('PENDING_PAYMENT','PENDING_REVIEW','PRICE_CONFIRMING','APPROVED')
-                    ORDER BY id DESC LIMIT 1
-                    """, r -> r.next() ? r.getLong(1) : null, merchantId, customerId, linkId);
-    }
-
-    /** Landing page data: available variants and the current customer’s order for this link. */
     public LandingView landing(ConsumerPrincipal principal, String code) {
         requireConsumer(principal);
         var row = jdbc.query("""
                 SELECT l.status, l.expire_at, l.title, l.image_url,
-                       p.product_name, p.cover_image_url, l.id, p.id
+                       p.product_name, p.cover_image_url, p.id
                 FROM share_link l
                 JOIN product p ON p.merchant_id=l.merchant_id AND p.id=l.product_id
                 WHERE l.merchant_id=? AND l.share_code=? AND p.deleted=0
                 """, r -> r.next() ? new Object[]{r.getString(1),
                         r.getObject(2, LocalDateTime.class), r.getString(3), r.getString(4),
-                        r.getString(5), r.getString(6), r.getLong(7), r.getLong(8)} : null,
+                        r.getString(5), r.getString(6), r.getLong(7)} : null,
                 principal.merchantId(), code == null ? "" : code.trim());
         if (row == null)
             throw BusinessException.notFound("SHARE_LINK_NOT_FOUND", "链接已失效，请联系客服");
@@ -217,20 +207,17 @@ public class ShareOrderService {
         if (!enabled)
             return new LandingView(code, "DISABLED", null, null, List.of(), null);
         long merchantId = principal.merchantId();
-        Long live = liveOrder(merchantId, principal.customerId(), (Long) row[6]);
-        var options = productOptions(merchantId, (Long) row[7]).stream()
+        var options = productOptions(merchantId, (Long) row[6]).stream()
                 .map(v -> new Variant(v.skuId(), v.colorName(), v.sizeName(), v.availableQuantity() > 0))
                 .toList();
         return new LandingView(code, "ENABLED",
                 row[2] != null ? (String) row[2] : (String) row[4],
-                row[3] != null ? (String) row[3] : (String) row[5], options,
-                live == null ? null : consumerView(merchantId, live));
+                row[3] != null ? (String) row[3] : (String) row[5], options, null);
     }
 
     /**
      * Submits a share order into PENDING_PAYMENT. Idempotent on
-     * idempotencyKey; a second live order for the same link returns the
-     * original with duplicate=true instead of creating another (Q6).
+     * idempotencyKey. Each new key may create another order on the same link.
      * Address: an existing addressId, or inline fields saved to the address
      * book with source WECHAT_IMPORT (chooseAddress) / MANUAL (typed).
      */
@@ -248,7 +235,7 @@ public class ShareOrderService {
         // Concurrent submissions for the last unit contend on the same
         // inventory row and address/order index gap locks; InnoDB may pick
         // a deadlock victim even though the stock update itself is atomic.
-        // The idempotency key and live-order check make a whole-transaction
+        // The idempotency key makes a whole-transaction
         // retry safe, so retry instead of surfacing a 500 to the consumer.
         for (int attempt = 1; ; attempt++) {
             try {
@@ -311,10 +298,6 @@ public class ShareOrderService {
                 throw BusinessException.notFound("SHARE_LINK_NOT_FOUND", "链接已失效，请联系客服");
             long linkId = (Long) link[0];
             long productId = (Long) link[1];
-
-            // Q6: one live order per customer per link; show the original.
-            Long live = liveOrder(merchantId, customerId, linkId);
-            if (live != null) return new SubmitResult(consumerView(merchantId, live), true);
 
             SkuOption selected = requireOption(merchantId, productId, command.skuId());
             String color = selected.colorName() == null ? "无" : selected.colorName();
