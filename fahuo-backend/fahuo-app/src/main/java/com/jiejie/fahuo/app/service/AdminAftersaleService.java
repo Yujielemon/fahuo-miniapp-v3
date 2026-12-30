@@ -4,6 +4,7 @@ import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -32,6 +33,15 @@ public class AdminAftersaleService {
     public AdminAftersaleService(JdbcTemplate jdbc,PlatformTransactionManager manager,
             com.jiejie.fahuo.system.service.OperationLogService logs,AdminWarehouseService warehouse){
         this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.logs=logs;this.warehouse=warehouse;
+        // B batch #4: lockCaseOrder()/createSystemReturnCase() do a plain
+        // SELECT before locking sales_order. Under MySQL's default
+        // REPEATABLE READ that pins an MVCC snapshot, so later non-locking
+        // reads (claimedQty, package counts, restockSellable) can see stale
+        // state while a concurrent ship/aftersale commits. READ_COMMITTED
+        // (as in AdminFulfillmentService/AdminRefundService) makes every
+        // statement read the latest committed data; row locks still
+        // serialize writers in sales_order -> case -> task/package order.
+        this.tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
     // Staff actions land in sys_operation_log (operator FK needs a real staff
     // id); system actions (actor 0) land in aftersale_event + slf4j instead.
@@ -368,7 +378,13 @@ public class AdminAftersaleService {
     }
     public Case approve(long m,long id,long actor,String note){
         String n=note(note,255);
-        return tx.execute(s->{
+        return tx.execute(s->approveInTx(m,id,actor,n));
+    }
+    // Finance approval body; caller must already hold a transaction. Split
+    // out so consumer cancel (autoApproveCancelRefund) can cancel
+    // fulfillment, create the case and write the local refund obligation in
+    // ONE transaction instead of committing the cancellation first.
+    private Case approveInTx(long m,long id,long actor,String n){
             Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
             if("APPROVED".equals(c.status())){if(actor==0||(Objects.equals(c.financeBy(),actor)&&n.equals(c.financeNote())))return c;bad("AFTERSALE_STATE","资金已审批");}
             // System auto-approval (consumer cancel, actor 0) bypasses the
@@ -467,7 +483,6 @@ String refund=null;
             opLog(m,actor,"FINANCE_APPROVE",id,"["+o.orderNo()+"] 售后资金审批 "+c.type()+" 金额"+c.amount()+" 通道"+funding.channel()+" 退款单"+refundNos);
             log.info("[{}] aftersale finance approved caseId={} type={} channel={} refundNos={}",o.orderNo(),id,c.type(),funding.channel(),refundNos);
             return require(m,id,false);
-        });
     }
     public record ItemQty(long orderItemId,int quantity){}
     private boolean hasItems(long m,long caseId){
@@ -663,10 +678,22 @@ String refund=null;
      * tasks and unshipped packages, then system review + system finance
      * approval (actor 0). Unresolved/ACTIVE labels block with an explicit
      * error instead of refunding against a live waybill. The caller executes
-     * the approved refund. Returns the APPROVED case.
+     * the approved refund remotely AFTER this returns, i.e. after commit.
+     * Returns the APPROVED case.
+     *
+     * B batch #4: cancelling fulfillment, creating/reusing the case, system
+     * review, finance approval and writing the local refund obligation
+     * (payment_refund / share legs) all commit or roll back together in one
+     * READ_COMMITTED transaction under the sales_order row lock. Previously
+     * the cancellation committed first and approve() ran in a second
+     * transaction, so an approval failure or process crash in between left
+     * a permanently CANCELLED fulfillment with no refund obligation.
+     * Re-entry is idempotent: a duplicate/concurrent cancel serializes on
+     * the order lock, then sees the APPROVED REFUND_ONLY case and returns
+     * it without writing a second refund.
      */
     public Case autoApproveCancelRefund(long m,String orderNo,long customerId){
-        long caseId=Objects.requireNonNull(tx.execute(s->{
+        return tx.execute(s->{
             Order o=lockOrder(m,orderNo);
             if(o.customer()!=customerId)missing();
             if(!"PAID".equals(o.status())||!Set.of("UNFULFILLED","PACKED").contains(o.fulfillment())){
@@ -677,13 +704,16 @@ String refund=null;
             }
             Case prior=priorActive(m,o.id());
             if(prior!=null){
-                if("APPROVED".equals(prior.status())&&"REFUND_ONLY".equals(prior.type()))return prior.id();
+                if("APPROVED".equals(prior.status())&&"REFUND_ONLY".equals(prior.type()))
+                    return approveInTx(m,prior.id(),0,"系统自动资金审批");
                 if(!"REFUND_ONLY".equals(prior.type())||!"PENDING".equals(prior.status()))
                     bad("AFTERSALE_EXISTS","已有售后申请处理中，不能直接取消");
             }
             validatePayment(m,o,"REFUND_ONLY",o.payable());
             requireNoUnresolvedLabels(m,o);
-            cancelUnshippedFulfillment(m,o,0,prior==null?0:prior.id());
+            // Create/reuse the case BEFORE cancelling packages so every
+            // cancelled package can be linked to this case in the same
+            // transaction (aftersale_cancelled_package, V56).
             long id;
             if(prior==null){
                 jdbc.update("""
@@ -701,10 +731,24 @@ String refund=null;
                     """,m,id);
                 event(m,id,"SYSTEM",0,"AUTO_CANCEL");
             }
+            cancelUnshippedFulfillment(m,o,0,id);
+            Case approved=approveInTx(m,id,0,"系统自动资金审批");
             log.info("[{}] consumer cancel auto-approved aftersale caseId={} amount={}",o.orderNo(),id,o.payable());
-            return id;
-        }));
-        return approve(m,caseId,0,"系统自动资金审批");
+            return approved;
+        });
+    }
+    // V56 structured link: record that this case cancelled this package.
+    // Written in the approval transaction; the (merchant,package) primary
+    // key makes a package claimable by exactly one case, so partial-refund
+    // restock aggregates exactly these packages and nothing else.
+    private void linkCancelledPackage(long m,long caseId,long packageId,long fulfillmentId,
+            long orderId,long warehouseId){
+        if(caseId<=0)return;
+        jdbc.update("""
+            INSERT INTO aftersale_cancelled_package
+                (merchant_id,case_id,package_id,fulfillment_id,order_id,warehouse_id)
+            VALUES(?,?,?,?,?,?)
+            """,m,caseId,packageId,fulfillmentId,orderId,warehouseId);
     }
     // Unresolved (PENDING/UNKNOWN) labels and ACTIVE waybills, SINGLE and
     // MULTI, must be reconciled/cancelled before a cancel refund moves money.
@@ -773,6 +817,7 @@ String refund=null;
                 VALUES(?,?,?,?,?,?,'PACKAGE_CANCEL',?)
                 """,m,parcel[1],o.id(),parcel[2],actor==0?null:actor,actor==0?"SYSTEM":"STAFF",
                     "["+o.orderNo()+"/"+parcel[4]+"] 消费者取消订单自动退款，取消未发货包裹");
+            linkCancelledPackage(m,caseId,(Long)parcel[0],(Long)parcel[1],o.id(),(Long)parcel[2]);
             log.info("[{}/{}] consumer cancel cancelled unshipped package",o.orderNo(),parcel[4]);
         }
         var fulfillments=jdbc.query("""
@@ -1156,6 +1201,7 @@ String refund=null;
                 VALUES(?,?,?,?,?,'STAFF','PACKAGE_CANCEL',?)
                 """,m,parcel[1],o.id(),parcel[2],actor,
                     "["+o.orderNo()+"/"+parcel[4]+"] 部分发货退未发部分，售后单 #"+c.id()+" 资金审批取消未发货包裹");
+            linkCancelledPackage(m,c.id(),(Long)parcel[0],(Long)parcel[1],o.id(),(Long)parcel[2]);
             log.info("[{}/{}] partial refund cancelled unshipped package caseId={}",o.orderNo(),parcel[4],c.id());
         }
         // Tasks whose packages are now all cancelled/shipped keep shipped
