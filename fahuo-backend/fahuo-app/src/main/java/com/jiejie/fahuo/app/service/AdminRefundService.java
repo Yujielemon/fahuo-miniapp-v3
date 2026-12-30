@@ -731,9 +731,48 @@ public class AdminRefundService {
             // V46: only once a PAYMENT_REVIEW refund is confirmed SUCCESS may
             // the order's still-RESERVED reservations be released. Stock is
             // never released on refund creation, PROCESSING, or failure.
-            if ("SUCCESS".equals(remote.status()) && !"SUCCESS".equals(r.status()))
+            if ("SUCCESS".equals(remote.status()) && !"SUCCESS".equals(r.status())) {
                 releaseReviewOrderReservations(merchantId, locator[0]);
+                cancelUnshippedAfterFullRefund(merchantId, locator[0], orderNo, r);
+            }
         });
+    }
+
+    /**
+     * P1 B2: once cumulative SUCCESS refunds cover the whole payment and
+     * the order is still unshipped, cancel its unshipped shipping task /
+     * packages / warehouse tasks in this same transaction, so no WAITING
+     * task survives a confirmed whole-order refund (direct refunds never
+     * cancelled anything before; aftersale approvals cancel at approval
+     * time, making this a no-op there). Partial refunds cancel nothing:
+     * they carry no item linkage, and the shipment guard keeps blocking
+     * picking until the merchant resolves the order manually. Inventory
+     * is untouched; manual restock restores it. Runs under the order lock
+     * apply() already holds; no remote call under the lock.
+     */
+    private void cancelUnshippedAfterFullRefund(long merchantId, long orderId,
+                                                String orderNo, RefundRow r) {
+        String[] state = SalesOrderLock.byId(jdbc, merchantId, orderId,
+                "order_status,fulfillment_status",
+                rs -> rs.next() ? new String[]{rs.getString(1), rs.getString(2)} : null);
+        if (state == null || !"PAID".equals(state[0])
+                || !Set.of("UNFULFILLED", "PACKED").contains(state[1])) return;
+        BigDecimal succeeded = jdbc.query("""
+                SELECT COALESCE(SUM(amount),0) FROM payment_refund
+                WHERE merchant_id=? AND payment_id=? AND status='SUCCESS' FOR UPDATE
+                """, rs -> rs.next() ? rs.getBigDecimal(1) : BigDecimal.ZERO,
+                merchantId, r.paymentId());
+        if (succeeded == null || succeeded.compareTo(r.total()) < 0) {
+            log.info("[{}] refund {} SUCCESS but cumulative {} < total {}; unshipped fulfillment kept",
+                    orderNo, r.no(), succeeded, r.total());
+            return;
+        }
+        UnshippedFulfillmentCanceller.cancel(jdbc, merchantId, orderId, orderNo,
+                r.operatorId(), 0,
+                "[" + orderNo + "/%s] 全额退款成功，取消未发货包裹",
+                "[" + orderNo + "] 全额退款成功，取消未发货任务", false);
+        log.info("[{}] full refund SUCCESS cancelled unshipped fulfillment refundNo={}",
+                orderNo, r.no());
     }
 
     /**

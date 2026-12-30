@@ -3,6 +3,7 @@ const {getAccessToken}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const env=require('../../config/env')
 const {view,remaining,countdown,validLaunch}=require('../../utils/payment-state')
+const {trackTime}=require('../../utils/shipment')
 
 const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
@@ -80,7 +81,9 @@ Page({
       if(seq!==this._seq||this._hidden)return
       if(token!==getAccessToken()||order.orderNo!==this.orderNo)throw Error('登录状态或订单已变化，请刷新')
       const shipment=order.shipment
-      if(shipment&&Array.isArray(shipment.tracks))shipment.tracks=shipment.tracks.map((t,i)=>({...t,key:i,displayTime:new Date(t.time*1000+8*3600000).toISOString().slice(0,19).replace('T',' ')}))
+      // Illegal/empty/out-of-range track times degrade to 时间待同步
+      // (shared trackTime); they must never throw and blank the order.
+      if(shipment&&Array.isArray(shipment.tracks))shipment.tracks=shipment.tracks.map((t,i)=>{const row=t&&typeof t==='object'?t:{};return {...row,key:i,displayTime:trackTime(row.time)}})
       this._token=token
       this.setData({order,statusLabel:STATUS_LABELS[order.orderStatus]||order.orderStatus,loading:false})
       if(order.orderStatus==='PENDING_PAYMENT')await this.checkPayment()

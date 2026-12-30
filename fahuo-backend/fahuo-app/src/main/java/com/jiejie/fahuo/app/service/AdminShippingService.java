@@ -94,8 +94,14 @@ public class AdminShippingService {
     private static final String SELECT="""
         SELECT o.id,o.order_no,o.warehouse_id,w.warehouse_name,o.order_status,o.payment_status,o.fulfillment_status,
         o.payment_review_reason,t.id AS task_id,t.status AS task_status,t.carrier_code,t.tracking_no,t.packed_at,t.shipped_at,o.created_at,
-        EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
-          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) AS has_refund
+        -- P1 B2: share AFTERSALE refunds count too; share price-difference
+        -- refunds do not (they never block shipment).
+        (EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+          WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id)
+         OR EXISTS(SELECT 1 FROM share_payment_refund r
+          JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+          WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id
+            AND r.refund_type='AFTERSALE' AND r.superseded=0)) AS has_refund
         FROM sales_order o JOIN warehouse w ON w.merchant_id=o.merchant_id AND w.id=o.warehouse_id
         LEFT JOIN shipping_task t ON t.merchant_id=o.merchant_id AND t.order_id=o.id
         """;

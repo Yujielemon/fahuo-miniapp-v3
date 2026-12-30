@@ -444,6 +444,14 @@ public class AdminAftersaleService {
                         bad("AFTERSALE_PACKAGE_WAYBILL_ACTIVE","仍有有效包裹电子面单，须先取消并核实所有包裹运单");
                     }
                 }
+                // P1 B2: mirror consumer cancel — a whole-order refund
+                // approval cancels the unshipped packages/tasks in the same
+                // transaction, so no WAITING task survives the refund
+                // obligation. Idempotent when consumer cancel already did
+                // it. Inventory is untouched; manual restock restores it.
+                UnshippedFulfillmentCanceller.cancel(jdbc,m,o.id(),o.orderNo(),actor,id,
+                    "["+o.orderNo()+"/%s] 整单售后退款资金审批，取消未发货包裹",
+                    "["+o.orderNo()+"] 整单售后退款资金审批，取消未发货任务",true);
             }
 String refund=null;
             List<String> refundNos=new ArrayList<>();
@@ -794,52 +802,9 @@ String refund=null;
     // nothing can ship after the cancel refund. Caller holds the order lock
     // and has already verified no unresolved/ACTIVE labels.
     private void cancelUnshippedFulfillment(long m,Order o,long actor,long caseId){
-        var tasks=jdbc.query("SELECT id,status FROM shipping_task WHERE merchant_id=? AND order_id=? FOR UPDATE",
-            (r,k)->new Task(r.getLong(1),r.getString(2)),m,o.id());
-        for(Task t:tasks){
-            if("CANCELLED".equals(t.status()))continue;
-            if("SHIPPED".equals(t.status()))bad("ORDER_CANCEL_SHIPPED","订单已发货，不能直接取消，请申请售后退货退款");
-            jdbc.update("UPDATE shipping_task SET status='CANCELLED' WHERE merchant_id=? AND id=?",m,t.id());
-            log.info("[{}] consumer cancel cancelled shipping task {} (was {})",o.orderNo(),t.id(),t.status());
-        }
-        var packages=jdbc.query("""
-            SELECT id,fulfillment_id,warehouse_id,status,package_no FROM logistics_package
-            WHERE merchant_id=? AND order_id=? AND status IN ('DRAFT','PACKED')
-            ORDER BY fulfillment_id,id FOR UPDATE
-            """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5)},m,o.id());
-        for(Object[] parcel:packages){
-            if(jdbc.update("UPDATE logistics_package SET status='CANCELLED',cancelled_by=?,cancelled_at=NOW(3) WHERE merchant_id=? AND fulfillment_id=? AND id=? AND status=?",
-                    actor==0?null:actor,m,parcel[1],parcel[0],parcel[3])!=1)
-                throw new IllegalStateException("取消订单时包裹状态发生变化");
-            jdbc.update("""
-                INSERT INTO order_fulfillment_event
-                    (merchant_id,fulfillment_id,order_id,warehouse_id,operator_id,actor_type,action,note)
-                VALUES(?,?,?,?,?,?,'PACKAGE_CANCEL',?)
-                """,m,parcel[1],o.id(),parcel[2],actor==0?null:actor,actor==0?"SYSTEM":"STAFF",
-                    "["+o.orderNo()+"/"+parcel[4]+"] 消费者取消订单自动退款，取消未发货包裹");
-            linkCancelledPackage(m,caseId,(Long)parcel[0],(Long)parcel[1],o.id(),(Long)parcel[2]);
-            log.info("[{}/{}] consumer cancel cancelled unshipped package",o.orderNo(),parcel[4]);
-        }
-        var fulfillments=jdbc.query("""
-            SELECT id,warehouse_id,status FROM order_fulfillment
-            WHERE merchant_id=? AND order_id=? AND status<>'CANCELLED'
-            ORDER BY id FOR UPDATE
-            """,(r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getString(3)},m,o.id());
-        for(Object[] task:fulfillments){
-            long shippedPkgs=Objects.requireNonNull(jdbc.queryForObject("""
-                SELECT COUNT(*) FROM logistics_package
-                WHERE merchant_id=? AND fulfillment_id=? AND status IN ('SHIPPED','SIGNED')
-                """,Long.class,m,task[0]));
-            if(shippedPkgs>0)bad("ORDER_CANCEL_SHIPPED","订单已有包裹发货，不能直接取消，请申请售后退货退款");
-            if(jdbc.update("UPDATE order_fulfillment SET status='CANCELLED' WHERE merchant_id=? AND id=? AND status=?",
-                    m,task[0],task[2])!=1)throw new IllegalStateException("取消订单时履约任务状态发生变化");
-            jdbc.update("""
-                INSERT INTO order_fulfillment_event
-                    (merchant_id,fulfillment_id,order_id,warehouse_id,operator_id,actor_type,action,note)
-                VALUES(?,?,?,?,?,?,'CANCEL_REFUND',?)
-                """,m,task[0],o.id(),task[1],actor==0?null:actor,actor==0?"SYSTEM":"STAFF",
-                    "["+o.orderNo()+"] 消费者取消订单自动退款，取消未发货任务");
-        }
+        UnshippedFulfillmentCanceller.cancel(jdbc,m,o.id(),o.orderNo(),actor,caseId,
+            "["+o.orderNo()+"/%s] 消费者取消订单自动退款，取消未发货包裹",
+            "["+o.orderNo()+"] 消费者取消订单自动退款，取消未发货任务",true);
     }
     /**
      * V51 P1 system-created return case for intercept returns and refusals:

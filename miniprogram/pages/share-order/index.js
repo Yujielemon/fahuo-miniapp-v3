@@ -225,7 +225,18 @@ Page({
       if (!this._isCurrent(seq, code)) return
       // 同幂等键参数已变：作废旧键，下次提交生成新键，避免一直撞冲突
       if (e && e.code === 'SHARE_ORDER_REQUEST_CONFLICT') this._idempotencyKey = null
-      if (e && e.statusCode === 409) { wx.showToast({ title: e.message || '订单状态已变化，请刷新', icon: 'none' }); await this.load() }
+      if (e && e.authExpired) {
+        // Create was not replayed. Explicit re-login entry; afterwards the
+        // user checks existing orders before deciding to submit again
+        // (the idempotency key is kept, so a deliberate resubmit is safe).
+        wx.showModal({
+          title: '登录状态已失效',
+          content: '提交未自动重试。请重新登录后核对订单状态，再决定是否再次提交。',
+          confirmText: '去登录',
+          success: r => { if (r.confirm) wx.navigateTo({ url: '/pages/account/index' }) },
+        })
+      }
+      else if (e && e.statusCode === 409) { wx.showToast({ title: e.message || '订单状态已变化，请刷新', icon: 'none' }); await this.load() }
       else wx.showToast({ title: (e && e.message) || '提交失败，请重试', icon: 'none', duration: 2500 })
     } finally { if (this._isCurrent(seq, code)) this.setData({ submitting: false }) }
   },
