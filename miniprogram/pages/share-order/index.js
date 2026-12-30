@@ -1,4 +1,4 @@
-const { getShareLink, createShareOrder, listMyShareOrders } = require('../../api/share-order')
+const { getShareLink, createShareOrder, getShareOrder } = require('../../api/share-order')
 const { getAddresses } = require('../../api/address')
 const { loginWithWechatCode } = require('../../api/auth')
 const { getAccessToken, storeAuthSession } = require('../../utils/request')
@@ -20,19 +20,65 @@ function loginCode() {
 Page({
   data: {
     code: '', loading: true, submitting: false, paying: false, error: '', invalid: false,
-    link: null, existingOrder: null, submittedOrder: null, displayOrder: null,
+    verifyOrderId: null, verifyError: '', verifying: false,
+    link: null, submittedOrder: null, displayOrder: null,
     amount: '', selectedSkuId: null, remark: '',
     addresses: [], selectedAddressId: null, addressSource: 'EXISTING',
     manual: emptyManual(), manualVisible: false,
     merchantWechatId: env.merchantWechatId || '',
   },
   onLoad(options) {
-    this.setData({ code: (options && options.code) || '' })
-    return this.load()
+    // A fresh page from a share card is a new entry: drop any pending
+    // app-level entry marker for this code so onShow does not reload twice.
+    this._consumeShareEntry((options && options.code) || '')
+    return this.load((options && options.code) || '')
+  },
+  // Every new entry (cold load, card re-entry on a reused page, manual
+  // reload) gets a fresh sequence number, even for the same code. Async
+  // work captures its sequence and code; once a newer entry begins, the
+  // old entry's success, error and finally paths must not touch the page.
+  _beginEntry(code) {
+    const seq = (this._entrySeq || 0) + 1
+    this._entrySeq = seq
+    this._idempotencyKey = null
+    this._importingAddress = false
+    this.setData({ code, loading: true, invalid: false, error: '',
+      submitting: false, paying: false, verifying: false,
+      verifyOrderId: null, verifyError: '', link: null,
+      submittedOrder: null, displayOrder: null, selectedSkuId: null,
+      amount: '', remark: '', manual: emptyManual(), manualVisible: false,
+      addresses: [], selectedAddressId: null, addressSource: 'EXISTING' })
+    return seq
+  },
+  _isCurrent(seq, code) {
+    return seq === (this._entrySeq || 0) && (code === undefined || code === this.data.code)
+  },
+  _consumeShareEntry(code) {
+    if (typeof getApp !== 'function') return null
+    const app = getApp()
+    const entry = app && app.globalData && app.globalData.pendingShareEntry
+    if (!entry) return null
+    if (code && entry.code !== code) return null
+    app.globalData.pendingShareEntry = null
+    return entry
   },
   onShow() {
-    if (this._refreshOnReturn) { this._refreshOnReturn = false; this.load() }
     this._hidden = false
+    // Hot-start reuse: App.onShow records a pending entry only for a share
+    // card scene (see app.js). Payment, address picking and plain
+    // foreground returns record nothing, so drafts and the current order
+    // survive those; a card re-entry starts a blank form for its code.
+    const entry = this._consumeShareEntry('')
+    if (entry) {
+      this._refreshOnReturn = false
+      return this.load(entry.code)
+    }
+    if (this._refreshOnReturn) {
+      this._refreshOnReturn = false
+      // Returning from my orders must not clear an unverified payment.
+      if (this.data.verifyOrderId) return this.retryVerify()
+      return this.load()
+    }
   },
   onHide() { this._hidden = true },
   async ensureLogin() {
@@ -40,30 +86,41 @@ Page({
     const session = payload(await loginWithWechatCode(await loginCode()))
     storeAuthSession(session)
   },
-  async load() {
-    if (!this.data.code) { this.setData({ loading: false, invalid: true }); return }
-    this.setData({ loading: true, error: '' })
+  // Button handler: the tap event must never be passed as the share code.
+  reloadLink() { return this.load() },
+  async load(code) {
+    // Link reload must never clear an unverified payment into a new form.
+    // An explicit code is a new entry and supersedes the old one instead.
+    if (code === undefined && this.data.verifyOrderId) return this.retryVerify()
+    const seq = this._beginEntry(code === undefined ? this.data.code : code)
+    const entryCode = this.data.code
+    if (!entryCode) { this.setData({ loading: false, invalid: true }); return }
     try {
       await this.ensureLogin()
-      const link = linkView(payload(await getShareLink(this.data.code)))
+      if (!this._isCurrent(seq, entryCode)) return
+      const link = linkView(payload(await getShareLink(entryCode)))
+      if (!this._isCurrent(seq, entryCode)) return
       if (!link || !link.valid) { this.setData({ loading: false, invalid: true, link: null }); return }
-      if (this.data.displayOrder && !link.existingOrder) this._idempotencyKey = null
-      this.setData({ link, existingOrder: link.existingOrder, displayOrder: link.existingOrder,
-        submittedOrder: null, selectedSkuId: null, loading: false })
-      if (!link.existingOrder) await this.loadAddresses()
+      this.setData({ link, loading: false })
+      await this.loadAddresses(seq, entryCode)
     } catch (e) {
+      if (!this._isCurrent(seq, entryCode)) return
       // 链接不存在/停用/过期后端以 404/410 返回时按失效处理，不暴露商品信息
-      if (e && (e.statusCode === 404 || e.statusCode === 410)) this.setData({ loading: false, invalid: true })
+      if (e && (e.statusCode === 404 || e.statusCode === 410)) this.setData({ loading: false, invalid: true, link: null })
       else this.setData({ loading: false, error: (e && e.message) || '加载失败，请重试' })
     }
   },
-  async loadAddresses() {
+  async loadAddresses(seq, code) {
+    if (seq === undefined) { seq = this._entrySeq || 0; code = this.data.code }
     try {
       const result = payload(await getAddresses())
+      if (!this._isCurrent(seq, code)) return
       const addresses = Array.isArray(result) ? result : (result.items || [])
       const preferred = addresses.find(a => a.isDefault) || addresses[0]
       this.setData({ addresses, selectedAddressId: preferred ? preferred.id : null, manualVisible: !addresses.length })
-    } catch (_) { this.setData({ addresses: [], manualVisible: true }) }
+    } catch (_) {
+      if (this._isCurrent(seq, code)) this.setData({ addresses: [], manualVisible: true })
+    }
   },
   inputAmount(e) { this.setData({ amount: e.detail.value }) },
   inputRemark(e) { this.setData({ remark: e.detail.value }) },
@@ -82,22 +139,23 @@ Page({
     if (typeof wx.chooseAddress !== 'function') { wx.showToast({ title: '当前微信版本不支持导入，请手动填写', icon: 'none' }); return }
     this._importingAddress = true
     const done = () => { this._importingAddress = false }
-    const choose = () => wx.chooseAddress({
-      success: r => { done(); this.setData({
+    const seq = this._entrySeq || 0, code = this.data.code
+    const choose = () => { if (!this._isCurrent(seq, code)) { done(); return } wx.chooseAddress({
+      success: r => { done(); if (this._isCurrent(seq, code)) this.setData({
         manualVisible: true, addressSource: 'WECHAT_IMPORT',
         manual: {
           recipientName: r.userName || '', phone: r.telNumber || '', province: r.provinceName || '',
           city: r.cityName || '', district: r.countyName || '', detailAddress: r.detailInfo || '', postalCode: r.postalCode || '',
         },
       }) },
-      // 取消选择或导入失败都不覆盖原地址
-      fail: () => { done(); wx.showToast({ title: '未导入地址，可手动填写', icon: 'none' }) },
-    })
+      // 取消选择或导入失败都不覆盖原地址；旧入口的回调不触碰新页面
+      fail: () => { done(); if (this._isCurrent(seq, code)) wx.showToast({ title: '未导入地址，可手动填写', icon: 'none' }) },
+    }) }
     if (typeof wx.requirePrivacyAuthorize === 'function') {
       wx.requirePrivacyAuthorize({
         success: choose,
         // 拒绝隐私授权立即停止，绝不拉起 chooseAddress，也不改动已有地址
-        fail: () => { done(); wx.showToast({ title: '未同意隐私协议，可手动填写', icon: 'none' }) },
+        fail: () => { done(); if (this._isCurrent(seq, code)) wx.showToast({ title: '未同意隐私协议，可手动填写', icon: 'none' }) },
       })
     } else choose()
   },
@@ -110,7 +168,8 @@ Page({
     return ''
   },
   async submit() {
-    if (this.data.submitting) return
+    if (this.data.submitting || this.data.verifyOrderId) return
+    const seq = this._entrySeq || 0, code = this.data.code
     const checked = validateAmount(this.data.amount)
     const variant = this.data.link.variants.find(v => v.available && v.skuId === this.data.selectedSkuId)
     if (!variant) { wx.showToast({ title: '请选择可购买的规格', icon: 'none' }); return }
@@ -120,68 +179,97 @@ Page({
       const message = this.validateManual()
       if (message) { wx.showToast({ title: message, icon: 'none' }); return }
     }
+    const address = useManual ? { ...this.data.manual }
+      : this.data.addresses.find(a => a.id === this.data.selectedAddressId)
+    const remark = this.data.remark.trim()
+    const addressSource = this.data.addressSource
+    const productName = this.data.link.productName
     this.setData({ submitting: true })
     try {
-      const address = useManual ? this.data.manual : this.data.addresses.find(a => a.id === this.data.selectedAddressId)
       if (!address) throw new Error('请选择收货地址')
       const confirmed = await new Promise(resolve => wx.showModal({
         title: '确认分享单',
-        content: [this.data.link.productName, variant.label + ' × 1', '预付 ¥' + checked.amount + '，审核后多退少补',
+        content: [productName, variant.label + ' × 1', '预付 ¥' + checked.amount + '，审核后多退少补',
           address.recipientName + ' ' + address.phone,
           address.province + address.city + address.district + address.detailAddress].join('\n'),
         confirmText: '确认支付', success: r => resolve(r.confirm), fail: () => resolve(false),
       }))
-      if (!confirmed) return
+      // A confirmation for the old entry must never submit to the new link.
+      if (!confirmed || !this._isCurrent(seq, code)) return
       await this.ensureLogin()
+      if (!this._isCurrent(seq, code)) return
       // 后端契约：地址字段平铺（recipientName/detailAddress 等现有风格），
       // addressSource 仅 WECHAT_IMPORT/MANUAL，已有地址只传 addressId；
-      // idempotencyKey 必填，同链接已有活单时后端返回 duplicate=true 的原单。
+      // idempotencyKey 必填，同一次提交重试时复用，重新打开链接后使用新键。
       if (!this._idempotencyKey) this._idempotencyKey = 'share-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10)
       const body = {
-        shareCode: this.data.code,
+        shareCode: code,
         amount: checked.amount,
         skuId: variant.skuId,
-        remark: this.data.remark.trim(),
+        remark,
         idempotencyKey: this._idempotencyKey,
       }
-      if (useManual) Object.assign(body, { ...this.data.manual, addressSource: this.data.addressSource === 'WECHAT_IMPORT' ? 'WECHAT_IMPORT' : 'MANUAL' })
-      else body.addressId = this.data.selectedAddressId
+      if (useManual) Object.assign(body, { ...address, addressSource: addressSource === 'WECHAT_IMPORT' ? 'WECHAT_IMPORT' : 'MANUAL' })
+      else body.addressId = address.id
       const result = payload(await createShareOrder(body))
+      if (!this._isCurrent(seq, code)) return
       const order = shareOrderView(result.order || result)
-      this.setData({ submittedOrder: result.duplicate ? null : order, existingOrder: order, displayOrder: order })
+      this._idempotencyKey = null
+      this.setData({ submittedOrder: result.duplicate ? null : order, displayOrder: order })
       if (result.duplicate) {
         wx.showToast({ title: '已返回原单，请核对后操作', icon: 'none' })
         return
       }
-      if (order && order.canPay && order.amountDueText === checked.amount) await this.pay()
+      if (order && order.canPay && order.amountDueText === checked.amount) await this.pay(seq, code)
     } catch (e) {
+      if (!this._isCurrent(seq, code)) return
       // 同幂等键参数已变：作废旧键，下次提交生成新键，避免一直撞冲突
       if (e && e.code === 'SHARE_ORDER_REQUEST_CONFLICT') this._idempotencyKey = null
       if (e && e.statusCode === 409) { wx.showToast({ title: e.message || '订单状态已变化，请刷新', icon: 'none' }); await this.load() }
       else wx.showToast({ title: (e && e.message) || '提交失败，请重试', icon: 'none', duration: 2500 })
-    } finally { this.setData({ submitting: false }) }
+    } finally { if (this._isCurrent(seq, code)) this.setData({ submitting: false }) }
   },
-  async pay() {
+  async pay(seq, code) {
     const order = this.data.displayOrder
-    if (!order || !order.canPay || this.data.paying) return
+    if (!order || !order.canPay || this.data.paying || this.data.verifyOrderId) return
+    if (seq === undefined) { seq = this._entrySeq || 0; code = this.data.code }
     this.setData({ paying: true })
     try {
       const status = await payShareOrder(order.id, order.amountDueText, order.status)
-      wx.showToast({ title: paymentMessage(status), icon: 'none', duration: 2500 })
+      if (this._isCurrent(seq, code)) wx.showToast({ title: paymentMessage(status), icon: 'none', duration: 2500 })
     } catch (e) {
-      wx.showToast({ title: e.message || '请先核实订单状态', icon: 'none', duration: 2500 })
-    } finally {
-      try {
-        const rows = payload(await listMyShareOrders())
-        const latest = Array.isArray(rows)
-          ? rows.find(row => row && String(row.id) === String(order.id)) : null
-        if (latest) this.setData({ displayOrder: shareOrderView(latest) })
-        else await this.load()
-      } catch (_) {
-        this.setData({ error: '订单状态待核实，请刷新后再操作' })
-      }
-      this.setData({ paying: false })
+      if (this._isCurrent(seq, code)) wx.showToast({ title: e.message || '请先核实订单状态', icon: 'none', duration: 2500 })
     }
+    if (!this._isCurrent(seq, code)) return
+    try {
+      const latest = payload(await getShareOrder(order.id))
+      if (!this._isCurrent(seq, code)) return
+      this.setData({ displayOrder: shareOrderView(latest), verifyOrderId: null, verifyError: '' })
+    } catch (_) {
+      if (!this._isCurrent(seq, code)) return
+      // Payment result unknown: keep this order id and only re-query it.
+      // Never fall back to the link form, which invites a second order
+      // and a second payment for the same purchase.
+      this.setData({ verifyOrderId: order.id, error: '',
+        verifyError: '订单状态待核实，请勿重新下单或再次支付' })
+    } finally {
+      if (this._isCurrent(seq, code)) this.setData({ paying: false })
+    }
+  },
+  async retryVerify() {
+    const id = this.data.verifyOrderId
+    if (!id || this.data.verifying) return
+    const seq = this._entrySeq || 0, code = this.data.code
+    this.setData({ verifying: true })
+    try {
+      await this.ensureLogin()
+      if (!this._isCurrent(seq, code)) return
+      const latest = payload(await getShareOrder(id))
+      if (!this._isCurrent(seq, code)) return
+      this.setData({ displayOrder: shareOrderView(latest), verifyOrderId: null, verifyError: '' })
+    } catch (_) {
+      if (this._isCurrent(seq, code)) this.setData({ verifyError: '订单状态待核实，请勿重新下单或再次支付' })
+    } finally { if (this._isCurrent(seq, code)) this.setData({ verifying: false }) }
   },
   continuePay() { return this.pay() },
   goMyShareOrders() { this._refreshOnReturn = true; wx.navigateTo({ url: '/pages/orders/index' }) },

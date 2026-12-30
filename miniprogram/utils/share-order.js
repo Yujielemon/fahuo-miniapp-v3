@@ -85,7 +85,6 @@ function linkView(raw) {
     productName: raw.productName || raw.title || '',
     coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
     title: raw.title || raw.productName || '',
-    existingOrder: shareOrderView(raw.existingOrder || raw.pendingOrder || raw.myPendingOrder),
     customerServiceWechat: raw.customerServiceWechat || '',
   }
 }

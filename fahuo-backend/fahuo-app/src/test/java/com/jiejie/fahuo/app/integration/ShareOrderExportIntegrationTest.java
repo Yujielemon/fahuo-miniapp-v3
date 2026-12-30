@@ -217,7 +217,7 @@ class ShareOrderExportIntegrationTest {
     }
 
     @Test
-    void submitIsIdempotentAndDuplicateReturnsOriginal() {
+    void sameLinkAllowsNewOrdersAndRetriesAreIdempotent() {
         Fixture f = fixture();
         var first = submit(f, "88.50", "share-submit-key-1");
         assertFalse(first.duplicate());
@@ -234,12 +234,51 @@ class ShareOrderExportIntegrationTest {
         assertTrue(replay.duplicate());
         assertEquals(first.order().id(), replay.order().id());
         var second = submit(f, "99.00", "share-submit-key-2");
-        assertTrue(second.duplicate());
-        assertEquals(first.order().id(), second.order().id());
-        assertEquals(1, f.jdbc().queryForObject("SELECT COUNT(*) FROM share_order", Integer.class));
+        assertFalse(second.duplicate());
+        assertNotEquals(first.order().id(), second.order().id());
+        assertEquals(2, f.jdbc().queryForObject("SELECT COUNT(*) FROM share_order", Integer.class));
         // Amount format: no bound, but >0 and two decimals only.
         assertThrows(BusinessException.class, () -> submit(f, "0", "share-submit-key-3"));
         assertThrows(BusinessException.class, () -> submit(f, "1.234", "share-submit-key-4"));
+    }
+
+    @Test
+    void sameLinkSameVariantTwoOrdersReserveTwoAndCancelReleasesOne() {
+        Fixture f = fixture();
+        // Same customer, same link, same variant, same amount: only the
+        // idempotency key differs, so these are two independent orders.
+        var first = submit(f, "50.00", "repeat-order-key-1");
+        var second = submit(f, "50.00", "repeat-order-key-2");
+        assertFalse(first.duplicate());
+        assertFalse(second.duplicate());
+        assertNotEquals(first.order().id(), second.order().id());
+        assertEquals(2L, f.jdbc().queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE sku_id=?", Long.class, f.skuId()));
+        assertNull(f.share().landing(f.principal(), f.shareCode()).existingOrder());
+        assertEquals(2, f.share().mine(f.principal()).size());
+
+        // Cancelling one releases exactly its unit; the other still pays.
+        f.share().cancel(f.principal(), first.order().id());
+        assertEquals("CANCELLED", shareStatus(f, first.order().id()));
+        assertEquals(1L, f.jdbc().queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE sku_id=?", Long.class, f.skuId()));
+        payShare(f, second.order().id());
+        assertEquals("PENDING_REVIEW", shareStatus(f, second.order().id()));
+        assertEquals(1L, f.jdbc().queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE sku_id=?", Long.class, f.skuId()));
+
+        // One sellable unit left: the next order takes it, and the one
+        // after that is out of stock - it must not return an earlier order.
+        f.jdbc().update("UPDATE inventory SET on_hand_qty=2 WHERE sku_id=?", f.skuId());
+        var third = submit(f, "50.00", "repeat-order-key-3");
+        assertFalse(third.duplicate());
+        assertEquals(2L, f.jdbc().queryForObject(
+                "SELECT reserved_qty FROM inventory WHERE sku_id=?", Long.class, f.skuId()));
+        var shortage = assertThrows(BusinessException.class,
+                () -> submit(f, "50.00", "repeat-order-key-4"));
+        assertEquals("ORDER_STOCK_NOT_ENOUGH", shortage.getCode());
+        assertEquals(3, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM share_order", Integer.class));
     }
 
     @Test
@@ -258,8 +297,10 @@ class ShareOrderExportIntegrationTest {
                 "李四", "13800138001", "浙江省", "杭州市", "西湖区", "测试路2号", null));
         assertFalse(second.duplicate());
         assertNotEquals(id, second.order().id());
-        assertEquals(id, f.share().landing(f.principal(), f.shareCode()).existingOrder().id());
-        assertEquals(second.order().id(), f.share().landing(other, f.shareCode()).existingOrder().id());
+        assertNull(f.share().landing(f.principal(), f.shareCode()).existingOrder());
+        assertEquals(id, f.share().mine(f.principal()).getFirst().id());
+        assertNull(f.share().landing(other, f.shareCode()).existingOrder());
+        assertEquals(second.order().id(), f.share().mine(other).getFirst().id());
         assertThrows(BusinessException.class, () -> f.share().cancel(other, id));
     }
 
