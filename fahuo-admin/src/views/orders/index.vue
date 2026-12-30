@@ -6,11 +6,12 @@ import { http } from '../../api/http'
 import { getErrorMessage } from '../../api/error'
 import type { ApiResponse } from '../../api/types'
 import { useAuthStore } from '../../stores/auth'
+import { canRegenerateTasks, tasksMissingButRefundBlocked, regenerateBlockReasonText, refundBlockState, orderStateLabel, refundStatusLabel, refundPurposeLabel } from '../../utils/refundGate'
 interface Order {id:number;orderNo:string;customerId:number;warehouseId:number;warehouseName:string;orderStatus:string;paymentStatus:string;fulfillmentStatus:string;currency:string;itemAmount:number;discountAmount:number;shippingFee:number;payableAmount:number;paidAmount:number;refundedAmount:number;refundCount:number;reviewReason:string|null;merchantRemark:string|null;customerRemark:string|null;createdAt:string;paymentDeadlineAt:string;paidAt:string|null;closedAt:string|null}
 interface Item {id:number;productName:string;styleCode:string;skuCode:string;specification:{colorName?:string;sizeName?:string};unitPrice:number;quantity:number;lineAmount:number;priceSource:string}
 interface Payment {outTradeNo:string;attemptNo:number;amount:number;status:string;successTime:string|null}
-interface Refund {outRefundNo:string;outTradeNo:string;amount:number;status:string;createdAt:string}
-interface Detail {order:Order;items:Item[];payments:Payment[];refunds:Refund[];fulfillmentBlockReason:string|null;fulfillmentMode:string;fulfillmentTaskCount:number;deductedWarehouseCount:number}
+interface Refund {outRefundNo:string;outTradeNo:string;amount:number;status:string;purpose?:string|null;createdAt:string}
+interface Detail {order:Order;items:Item[];payments:Payment[];refunds:Refund[];fulfillmentBlockReason:string|null;fulfillmentMode:string;fulfillmentTaskCount:number;deductedWarehouseCount:number;regenerateAvailable?:boolean|null;regenerateBlockReason?:string|null}
 interface RegenerateResult {orderNo:string;scenario:string;taskCount:number;orderStatus:string}
 interface Page {items:Order[];total:number}
 interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
@@ -21,8 +22,19 @@ const orderNo=ref(''),orderStatus=ref(''),paymentStatus=ref(''),fulfillmentStatu
 const visible=ref(false), detail=ref<Detail|null>(null),address=ref<Address|null>(null),remark=ref('')
 const warehouses=ref<Warehouse[]>([]), assignWarehouseId=ref<number>()
 let generation=0, detailGeneration=0
-const states:Record<string,string>={PENDING_PAYMENT:'待付款',PAID:'已付款',CLOSED:'已关闭',REFUNDED:'已全额退款并恢复库存',PAYMENT_REVIEW:'支付待核实',UNPAID:'未付款',UNFULFILLED:'未发货',SHIPPED:'已发货'}
-const label=(s:string)=>states[s]||s
+const label=(s:string)=>orderStateLabel(s)
+// 全额退款成功后（回库审批前订单仍 PAID）顶部提示须明说不可发货，不能只说须核实售后
+function detailAlert(){const d=detail.value;if(!d)return{title:'',type:'info' as const}
+  const state=refundBlockState(d.refunds,d.order.refundedAmount,d.order.paidAmount)
+  if(d.order.orderStatus==='REFUNDED'||state==='full-success')
+    return{title:'该订单已全额售后退款，不可再生成履约任务或发货；以下为历史记录。',type:'error' as const}
+  if(state==='in-flight')
+    return{title:'该订单售后退款处理中（含待执行），退款结果确认前不可生成履约任务或发货。',type:'warning' as const}
+  if(state==='partial-success')
+    return{title:'该订单已部分售后退款，不可按整单生成履约任务或发货，请先人工核实剩余商品。',type:'warning' as const}
+  if(state==='closed-only')
+    return{title:'该订单售后退款已关闭或失败，资金未退确认前不可生成履约任务或发货，请人工核实。',type:'warning' as const}
+  return{title:d.fulfillmentBlockReason||'当前基础履约校验通过',type:(d.fulfillmentBlockReason?'warning':'success') as 'warning'|'success'}}
 async function load(){
   const n=++generation;loading.value=true
   try{const {data}=await http.get<ApiResponse<Page>>('/v1/admin/orders',{params:{orderNo:orderNo.value.trim()||undefined,orderStatus:orderStatus.value||undefined,paymentStatus:paymentStatus.value||undefined,fulfillmentStatus:fulfillmentStatus.value||undefined,warehouseId:warehouseId.value,customerId:customerId.value,from:dates.value?.[0],to:dates.value?.[1],page:page.value,pageSize:20}})
@@ -57,12 +69,6 @@ async function assignWarehouse(){
     ElMessage.success('已指定发货仓库');await load();if(visible.value&&detail.value?.order.orderNo===no)await open(no)
   }catch(e){ElMessage.error(getErrorMessage(e))}
   finally{busy.value=false}
-}
-function tasksMissing(){
-  const d=detail.value
-  return !!d&&d.fulfillmentMode==='MULTI'&&d.order.orderStatus==='PAID'&&d.order.paymentStatus==='PAID'
-    &&d.order.fulfillmentStatus==='UNFULFILLED'&&!d.order.reviewReason
-    &&d.fulfillmentTaskCount!==d.deductedWarehouseCount
 }
 async function regenerateTasks(){
   const no=detail.value?.order.orderNo;if(!no||busy.value)return
@@ -118,7 +124,7 @@ watch(()=>route.query.orderNo,(value)=>{
       <el-form-item label="订单号"><el-input v-model="orderNo" maxlength="32" clearable /></el-form-item>
       <el-form-item label="订单状态"><el-select v-model="orderStatus" clearable style="width:150px"><el-option v-for="s in ['PENDING_PAYMENT','PAID','PAYMENT_REVIEW','CLOSED','SHIPPED','REFUNDED']" :key="s" :label="label(s)" :value="s"/></el-select></el-form-item>
       <el-form-item label="付款状态"><el-select v-model="paymentStatus" clearable style="width:120px"><el-option v-for="s in ['UNPAID','PAID']" :key="s" :label="label(s)" :value="s"/></el-select></el-form-item>
-      <el-form-item label="履约状态"><el-select v-model="fulfillmentStatus" clearable style="width:120px"><el-option label="未发货" value="UNFULFILLED"/><el-option label="已发货" value="SHIPPED"/></el-select></el-form-item>
+      <el-form-item label="履约状态"><el-select v-model="fulfillmentStatus" clearable style="width:120px"><el-option label="未发货" value="UNFULFILLED"/><el-option label="已打包" value="PACKED"/><el-option label="部分发货" value="PARTIALLY_SHIPPED"/><el-option label="已发货" value="SHIPPED"/><el-option label="已签收" value="SIGNED"/></el-select></el-form-item>
       <el-form-item label="客户ID"><el-input-number v-model="customerId" :min="1" :controls="false" /></el-form-item>
       <el-form-item label="仓库ID"><el-input-number v-model="warehouseId" :min="1" :controls="false" /></el-form-item>
       <el-form-item label="下单日期"><el-date-picker v-model="dates" type="daterange" value-format="YYYY-MM-DD"/></el-form-item>
@@ -136,7 +142,7 @@ watch(()=>route.query.orderNo,(value)=>{
     <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total, prev, pager, next" @current-change="load"/>
     <el-dialog v-model="visible" title="订单详情" width="min(1050px, 96vw)" @closed="detailGeneration++;detail=null;address=null;warehouses=[];assignWarehouseId=undefined">
       <template v-if="detail">
-        <el-alert :title="detail.fulfillmentBlockReason||'当前基础履约校验通过（尚未开放发货接口）'" :type="detail.fulfillmentBlockReason?'warning':'success'" :closable="false"/>
+        <el-alert :title="detailAlert().title" :type="detailAlert().type" :closable="false"/>
         <el-descriptions :column="2" border style="margin-top:12px">
           <el-descriptions-item label="订单号">{{detail.order.orderNo}}</el-descriptions-item>
           <el-descriptions-item label="仓库">{{detail.order.warehouseName}}</el-descriptions-item>
@@ -157,7 +163,7 @@ watch(()=>route.query.orderNo,(value)=>{
         <h3>商品明细</h3>
         <el-table :data="detail.items"><el-table-column prop="productName" label="商品" min-width="140"/><el-table-column prop="styleCode" label="款号"/><el-table-column prop="skuCode" label="规格号"/><el-table-column label="颜色/尺码"><template #default="{row}">{{row.specification?.colorName}} / {{row.specification?.sizeName}}</template></el-table-column><el-table-column prop="unitPrice" label="单价"/><el-table-column prop="quantity" label="数量"/><el-table-column prop="lineAmount" label="小计"/><el-table-column prop="priceSource" label="价格来源" min-width="125"/></el-table>
         <h3>支付记录</h3><el-table :data="detail.payments"><el-table-column prop="outTradeNo" label="支付单号" min-width="240"/><el-table-column prop="amount" label="金额"/><el-table-column prop="status" label="状态"/><el-table-column prop="successTime" label="成功时间" min-width="180"/></el-table>
-        <h3>退款记录</h3><el-table :data="detail.refunds"><el-table-column prop="outRefundNo" label="退款单号" min-width="240"/><el-table-column prop="amount" label="申请金额"/><el-table-column prop="status" label="状态"/></el-table>
+        <h3>退款记录</h3><el-table :data="detail.refunds"><el-table-column prop="outRefundNo" label="退款单号" min-width="240"/><el-table-column prop="amount" label="申请金额"/><el-table-column label="用途"><template #default="{row}">{{refundPurposeLabel(row.purpose)}}</template></el-table-column><el-table-column label="状态"><template #default="{row}">{{refundStatusLabel(row.status)}}</template></el-table-column></el-table>
         <h3>指定发货仓库</h3>
         <div v-if="auth.hasPermission('ORDER_WAREHOUSE_ASSIGN')&&detail.order.orderStatus==='PENDING_PAYMENT'&&detail.order.paymentStatus==='UNPAID'">
           <el-alert title="仅未付款订单可以指定仓库，目标仓库必须能满足整单全部商品，否则会被拒绝。" type="info" :closable="false" style="margin-bottom:8px"/>
@@ -167,11 +173,15 @@ watch(()=>route.query.orderNo,(value)=>{
           <el-button type="primary" :loading="busy" :disabled="!assignWarehouseId||assignWarehouseId===detail.order.warehouseId" @click="assignWarehouse" style="margin-left:8px">指定发货仓库</el-button>
         </div>
         <div v-else-if="detail.order.orderStatus!=='PENDING_PAYMENT'||detail.order.paymentStatus!=='UNPAID'">仅未付款订单可以指定发货仓库。</div>
-        <template v-if="tasksMissing()">
+        <template v-if="canRegenerateTasks(detail)">
           <h3>履约任务补偿</h3>
           <el-alert :title="'多仓订单履约任务缺失或不一致：应有 '+detail.deductedWarehouseCount+' 个（按扣减仓库），现有 '+detail.fulfillmentTaskCount+' 个。定时扫尾会自动补偿，也可在此手动补生成，操作会记录日志。'" type="warning" :closable="false" style="margin-bottom:8px"/>
           <el-button v-if="auth.hasPermission('ORDER_FULFILLMENT_REPAIR')" type="primary" :loading="busy" @click="regenerateTasks">补生成履约任务</el-button>
           <div v-else>当前账号没有补生成履约任务的权限（ORDER_FULFILLMENT_REPAIR），请联系管理员处理。</div>
+        </template>
+        <template v-else-if="tasksMissingButRefundBlocked(detail)">
+          <h3>履约任务补偿</h3>
+          <el-alert :title="regenerateBlockReasonText(detail)||'该多仓订单存在售后退款记录（含处理中、已关闭），履约任务不完整也不能补生成可发任务；请先在售后/退款流程人工核实，历史发货记录不受影响。退差退款不阻断补生成。'" type="warning" :closable="false"/>
         </template>
         <h3>商家内部备注</h3>
         <el-input v-model="remark" type="textarea" maxlength="500" show-word-limit :disabled="!auth.hasPermission('ORDER_REMARK')" />

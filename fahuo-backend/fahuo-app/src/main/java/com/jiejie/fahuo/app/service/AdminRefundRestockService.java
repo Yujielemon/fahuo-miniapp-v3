@@ -122,7 +122,10 @@ public class AdminRefundRestockService {
                 SELECT id,warehouse_id,status FROM order_fulfillment
                 WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
                 """,(r,n)->new MultiTask(r.getLong(1),r.getLong(2),r.getString(3)),m,o.id());
-            if(fulfillmentTasks.stream().anyMatch(t->!Set.of("WAITING","PICKING","PACKED").contains(t.status()))) {
+            // P1 B2: consumer cancel / aftersale approval / confirmed full
+            // refund already cancel the tasks; restock must accept that
+            // state (it is the safest one) instead of demanding WAITING.
+            if(fulfillmentTasks.stream().anyMatch(t->!Set.of("WAITING","PICKING","PACKED","CANCELLED").contains(t.status()))) {
                 log.warn("[{}] restock blocked: MULTI task beyond PACKED {}",o.orderNo(),
                         fulfillmentTasks.stream().map(t->t.id()+":"+t.status()).toList());
                 bad("RESTOCK_MULTI_FULFILLMENT","多仓任务已进入发货阶段，不能按未发货流程恢复库存");
@@ -400,6 +403,8 @@ public class AdminRefundRestockService {
             WHERE merchant_id=? AND order_id=? ORDER BY warehouse_id,id FOR UPDATE
             """,(r,n)->new MultiTask(r.getLong(1),r.getLong(2),r.getString(3)),m,orderId);
         for(MultiTask task:tasks){
+            // P1 B2: already cancelled by the refund flow; nothing to do.
+            if("CANCELLED".equals(task.status()))continue;
             if(!Set.of("WAITING","PICKING","PACKED").contains(task.status()))
                 bad("RESTOCK_MULTI_FULFILLMENT","履约任务状态已变化，请重新核实");
             if(jdbc.update("""

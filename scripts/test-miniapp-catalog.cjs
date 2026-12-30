@@ -757,6 +757,8 @@ test('share-order privacy rejection never calls chooseAddress and preserves addr
 
 // 管理后台竞态守卫契约（C 批 #8/#9/#13），借本作业在 CI 中运行
 require('./test-admin-race-guards.cjs')
+// P1 第二批管理端退款按钮判定，借本作业在 CI 中运行
+require('./test-admin-refund-gate.cjs')
 test('unknown payment result only re-queries the same order, never a new form or payment',async t=>{
  const api=require(root+'/api/share-order')
  const {shareOrderView}=require(root+'/utils/share-order')

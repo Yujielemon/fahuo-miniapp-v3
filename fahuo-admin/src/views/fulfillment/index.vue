@@ -6,12 +6,13 @@ import { http } from '../../api/http'
 import type { ApiResponse } from '../../api/types'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
+import { orderOperable, orderStateLabel } from '../../utils/refundGate'
 
 const auth=useAuthStore(),base='/v1/admin/fulfillments'
 interface Warehouse {id:number;code:string;name:string;status:number;isDefault:boolean}
 interface TaskRow {
   fulfillmentId:number;orderId:number;orderNo:string;warehouseId:number;warehouseName:string
-  orderStatus:string;paymentStatus:string;orderFulfillmentStatus:string;status:string
+  orderStatus:string;paymentStatus:string;orderFulfillmentStatus:string;status:string;fulfillmentBlocked?:boolean
   itemCount:number;totalQuantity:number;packageCount:number;packedPackageCount:number;createdAt:string;startedAt:string|null;packedAt:string|null
 }
 interface TaskItem {orderItemId:number;productName:string;styleCode:string;skuCode:string;specification:string;quantity:number}
@@ -94,6 +95,7 @@ const statusLabels:Record<string,string>={
   PACKAGE_CREATE:'创建包裹',PACKAGE_UPDATE:'修改包裹',PACKAGE_PACK:'完成包裹打包',PACKAGE_CANCEL:'取消包裹'
 }
 const eventLabel=(action:string)=>statusLabels[action]||action
+const orderLabel=(status:string)=>orderStateLabel(status)
 const packageStatusLabel=(status:string)=>status==='PACKED'?'已打包':formatStatus(status)
 function formatTrackSummary(raw:string|null){
   if(!raw)return '暂无轨迹'
@@ -538,7 +540,7 @@ onMounted(async()=>{
       <el-table-column label="分配总数量" width="110"><template #default="{row}">{{row.totalQuantity}}</template></el-table-column>
       <el-table-column label="包裹进度" width="115"><template #default="{row}">{{row.packedPackageCount}} / {{row.packageCount}}</template></el-table-column>
       <el-table-column label="任务状态" width="150"><template #default="{row}"><el-tag :type="tagType(row.status)">{{formatStatus(row.status)}}</el-tag></template></el-table-column>
-      <el-table-column label="订单状态" width="110"><template #default="{row}">{{formatStatus(row.orderStatus)}}</template></el-table-column>
+      <el-table-column label="订单状态" width="110"><template #default="{row}">{{orderLabel(row.orderStatus)}}</template></el-table-column>
       <el-table-column prop="createdAt" label="生成时间" min-width="175"/>
       <el-table-column prop="startedAt" label="开始拣货" min-width="175"/>
       <el-table-column prop="packedAt" label="打包时间" min-width="175"/>
@@ -555,10 +557,12 @@ onMounted(async()=>{
           <el-descriptions-item label="订单号">{{detail.task.orderNo}}</el-descriptions-item>
           <el-descriptions-item label="履约仓库">{{detail.task.warehouseName}}</el-descriptions-item>
           <el-descriptions-item label="仓库任务状态"><el-tag :type="tagType(detail.task.status)">{{formatStatus(detail.task.status)}}</el-tag></el-descriptions-item>
-          <el-descriptions-item label="订单支付状态">{{formatStatus(detail.task.paymentStatus)}}</el-descriptions-item>
+          <el-descriptions-item label="订单状态">{{orderLabel(detail.task.orderStatus)}}</el-descriptions-item>
+          <el-descriptions-item label="订单支付状态">{{orderLabel(detail.task.paymentStatus)}}</el-descriptions-item>
           <el-descriptions-item label="商品种类">{{detail.task.itemCount}}</el-descriptions-item>
           <el-descriptions-item label="本仓分配总数量">{{detail.task.totalQuantity}}</el-descriptions-item>
         </el-descriptions>
+        <el-alert v-if="!orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)" :title="'该订单当前状态为'+orderLabel(detail.task.orderStatus)+'，不可拣货、打包、申请面单或发货；以下仅为历史任务与包裹记录。'" type="error" :closable="false" style="margin-top:12px"/>
         <h3>收货信息</h3>
         <el-button v-if="auth.hasPermission('ORDER_READ')&&auth.hasPermission('ORDER_ADDRESS_READ')&&!address" :loading="busy" @click="revealAddress">查看历史收货地址（记录审计）</el-button>
         <div v-if="address" style="margin:8px 0;color:#606266">
@@ -568,7 +572,7 @@ onMounted(async()=>{
 
         <div style="display:flex;align-items:center;justify-content:space-between;margin-top:20px">
           <h3 style="margin:0">本仓商品分配及包裹数量</h3>
-          <el-button v-if="detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" type="primary" @click="openPackageEditor()">新增包裹</el-button>
+          <el-button v-if="detail.task.status==='PICKING'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('SHIPPING_PREPARE')" type="primary" @click="openPackageEditor()">新增包裹</el-button>
         </div>
         <el-table :data="workspace.allocations" border style="margin-top:10px">
           <el-table-column prop="productName" label="商品名称" min-width="140"/>
@@ -602,17 +606,17 @@ onMounted(async()=>{
           <el-table-column prop="packedAt" label="打包时间" min-width="175"/>
           <el-table-column label="操作" min-width="330" fixed="right">
             <template #default="{row}">
-              <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="primary" @click="openPackageEditor(row)">编辑</el-button>
-              <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="success" :loading="busy" @click="packPackage(row)">完成打包</el-button>
-              <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&auth.hasPermission('SHIPPING_PREPARE')" link type="danger" :loading="busy" @click="cancelPackage(row)">取消草稿</el-button>
+              <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('SHIPPING_PREPARE')" link type="primary" @click="openPackageEditor(row)">编辑</el-button>
+              <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('SHIPPING_PREPARE')" link type="success" :loading="busy" @click="packPackage(row)">完成打包</el-button>
+              <el-button v-if="row.status==='DRAFT'&&detail.task.status==='PICKING'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('SHIPPING_PREPARE')" link type="danger" :loading="busy" @click="cancelPackage(row)">取消草稿</el-button>
               <el-button v-if="['PACKED','SHIPPED','SIGNED'].includes(row.status)&&auth.hasPermission('SHIPPING_READ')" link type="primary" @click="openWaybillManager(row)">面单 / 物流</el-button>
-              <el-button v-if="row.status==='PACKED'&&auth.hasPermission('SHIPPING_READ')&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="success" @click="shipPackage(row)">确认发货</el-button>
+              <el-button v-if="row.status==='PACKED'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('SHIPPING_READ')&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="success" @click="shipPackage(row)">确认发货</el-button>
             </template>
           </el-table-column>
         </el-table>
         <el-alert v-if="detail.task.status==='PICKING'" title="仓库任务仍在处理中。请先把每件商品的分配数量全部放入包裹，再逐个完成包裹打包；草稿包裹不会计入已打包数量。" type="warning" :closable="false" style="margin-top:12px"/>
         <el-alert v-if="detail.task.status==='PACKED'" title="本仓库所有商品数量已完整分配到包裹，且所有有效包裹均已完成打包。V40 尚未申请快递100面单或确认发货。" type="success" :closable="false" style="margin-top:12px"/>
-        <div v-if="detail.task.status==='WAITING'&&auth.hasPermission('SHIPPING_PREPARE')" style="margin-top:18px">
+        <div v-if="detail.task.status==='WAITING'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('SHIPPING_PREPARE')" style="margin-top:18px">
           <el-button type="primary" :loading="busy" @click="startPicking">开始拣货</el-button>
         </div>
         <h3>任务操作记录</h3>
@@ -634,7 +638,7 @@ onMounted(async()=>{
           <el-descriptions-item label="订单号">{{detail.task.orderNo}}</el-descriptions-item>
           <el-descriptions-item label="发货仓库">{{detail.task.warehouseName}}</el-descriptions-item>
         </el-descriptions>
-        <el-form v-if="activeParcel.status==='PACKED'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CREATE')" inline style="margin-top:16px">
+        <el-form v-if="activeParcel.status==='PACKED'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CREATE')" inline style="margin-top:16px">
           <el-form-item label="快递公司">
             <el-select v-model="selectedCarrier" clearable filterable placeholder="按仓库优先级自动选择" style="width:230px">
               <el-option v-for="carrier in carriers" :key="carrier.carrierCode" :label="carrier.carrierName" :value="carrier.carrierCode"/>
@@ -677,13 +681,13 @@ onMounted(async()=>{
           </el-table-column>
           <el-table-column label="操作" min-width="310">
             <template #default="{row}">
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['IMAGE','HTML'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus!=='SUCCESS'&&row.printStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType==='NON'&&row.printStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&!['PENDING','UNKNOWN'].includes(row.printStatus??'')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['IMAGE','HTML'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus!=='SUCCESS'&&row.printStatus!=='UNKNOWN'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,false)">确认本地打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType==='NON'&&row.printStatus!=='UNKNOWN'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="success" @click="confirmPackagePrint(row,true)">确认网点打印</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&!['PENDING','UNKNOWN'].includes(row.printStatus??'')&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="primary" @click="reprintPackageWaybill(row)">云打印复打</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&(row.printStatus==='UNKNOWN'||(['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus==='PENDING'))&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_PRINT')" link type="warning" @click="openWaybillResolution(row,'PRINT')">核对打印结果</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus==='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="warning" @click="openWaybillResolution(row,'CANCEL')">核对取消结果</el-button>
               <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&row.printStatus!=='UNKNOWN'&&!(['CLOUD','ORDERFIRST'].includes(labelAttempts.find(x=>x.labelOrderId===row.labelOrderId)?.printType??'')&&row.printStatus==='PENDING')&&auth.hasPermission('LOGISTICS_PACKAGE_LABEL_CANCEL')" link type="danger" @click="cancelPackageWaybill(row)">取消面单</el-button>
-              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
+              <el-button v-if="row.status==='ACTIVE'&&activeParcel.status==='PACKED'&&row.printStatus==='SUCCESS'&&row.cancelStatus!=='PENDING'&&row.cancelStatus!=='UNKNOWN'&&orderOperable(detail.task.orderStatus,detail.task.paymentStatus,detail.task.fulfillmentBlocked)&&auth.hasPermission('LOGISTICS_PACKAGE_SHIP')" link type="primary" @click="shipPackage()">确认发货</el-button>
               <el-button v-if="row.status==='ACTIVE'&&['SHIPPED','SIGNED'].includes(activeParcel.status)&&auth.hasPermission('LOGISTICS_SYNC')" link type="primary" @click="syncPackageTracking(row)">查询物流轨迹</el-button>
               <el-button v-if="row.status==='ACTIVE'&&['SHIPPED','SIGNED'].includes(activeParcel.status)&&row.subscriptionStatus==='DEAD'&&auth.hasPermission('LOGISTICS_SYNC')" link type="warning" @click="retryPackageTracking(row)">重试轨迹订阅</el-button>
             </template>

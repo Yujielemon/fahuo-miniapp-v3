@@ -887,6 +887,15 @@ public class ConsumerPaymentService {
      * Runs inside the caller's settlement transaction.
      */
     private boolean retryReviewSettlement(PaymentRow payment, OrderPaymentRow order, LocalDateTime successTime) {
+        // P1 B2: never re-settle (deduct + mark PAID + generate tasks) while
+        // a refund/aftersale obligation is in flight; the order stays in
+        // PAYMENT_REVIEW for the refund/manual path.
+        String refundBlock = OrderFulfillmentTaskGenerator.refundBlockReason(
+                jdbc, payment.merchantId(), payment.orderId());
+        if (refundBlock != null) {
+            log.warn("支付异常订单自动修复跳过：{}，订单ID={}", refundBlock, payment.orderId());
+            return false;
+        }
         Long deducted = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM sales_order_item_reservation
                 WHERE merchant_id=? AND order_id=? AND status='DEDUCTED'
@@ -1155,6 +1164,27 @@ public class ConsumerPaymentService {
                 )
                 WHERE o.order_status='PAYMENT_REVIEW' AND o.payment_status='PAID'
                   AND p.status='SUCCESS'
+                  -- P1 B2 v2: deterministically refund-blocked orders are
+                  -- excluded BEFORE the limit. Selecting the earliest 100
+                  -- first and skipping blocked ones in retryReviewSettlement
+                  -- let 100 long-blocked orders starve every repairable
+                  -- order behind them forever. Blocked orders stay in
+                  -- PAYMENT_REVIEW for the refund/manual path (never
+                  -- auto-unblocked); retryReviewSettlement still re-checks
+                  -- under the order lock for refunds landing after this
+                  -- candidate read. Share PRICE_DIFF does not exclude.
+                  AND NOT EXISTS (SELECT 1 FROM aftersale_case c
+                       WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id
+                         AND c.active_order_id IS NOT NULL)
+                  AND NOT EXISTS (SELECT 1 FROM payment_refund r
+                       JOIN payment_transaction rp
+                         ON rp.merchant_id=r.merchant_id AND rp.id=r.payment_id
+                       WHERE rp.merchant_id=o.merchant_id AND rp.order_id=o.id)
+                  AND NOT EXISTS (SELECT 1 FROM share_payment_refund r
+                       JOIN share_order so
+                         ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                       WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id
+                         AND r.refund_type='AFTERSALE' AND r.superseded=0)
                 ORDER BY o.id
                 LIMIT 100
                 """, (rs, rowNum) -> new ReviewCandidate(rs.getLong("merchant_id"), rs.getLong("order_id"),
@@ -1234,6 +1264,22 @@ public class ConsumerPaymentService {
                               FROM sales_order_item_reservation r
                               WHERE r.merchant_id=o.merchant_id AND r.order_id=o.id
                                 AND r.status='DEDUCTED')
+                      -- P1 B2: refunded/cancelled orders still read
+                      -- PAID/UNFULFILLED until manual restock closes them;
+                      -- never sweep-generate shippable tasks for them.
+                      -- Share price-difference refunds do not exclude.
+                      AND NOT EXISTS (SELECT 1 FROM aftersale_case c
+                           WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id
+                             AND c.active_order_id IS NOT NULL)
+                      AND NOT EXISTS (SELECT 1 FROM payment_refund r
+                           JOIN payment_transaction p
+                             ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                           WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id)
+                      AND NOT EXISTS (SELECT 1 FROM share_payment_refund r
+                           JOIN share_order so
+                             ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                           WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id
+                             AND r.refund_type='AFTERSALE' AND r.superseded=0)
                     ORDER BY o.id
                     LIMIT 100
                     """, (rs, rowNum) -> new TaskRepairCandidate(
@@ -1275,10 +1321,12 @@ public class ConsumerPaymentService {
                     log.info("履约任务补偿跳过（订单正被其他流程处理），订单号={}", candidate.orderNo());
                     continue;
                 }
-                if (tasks < 0) {
+                if (tasks <= 0) {
+                    // -1: state changed; 0: refund/aftersale block or
+                    // cancelled tasks (P1 B2) — not a repair, do not count.
                     skipped++;
                     taskRepairFailures.remove(failureKey);
-                    log.info("履约任务补偿跳过（订单状态已变化，不再符合补偿条件），订单号={}",
+                    log.info("履约任务补偿跳过（订单状态已变化或存在售后/退款，不再符合补偿条件），订单号={}",
                             candidate.orderNo());
                     continue;
                 }

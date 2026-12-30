@@ -94,18 +94,23 @@ public class AdminOrderService {
                 WHERE p.merchant_id=? AND so.sales_order_id=?
                 ORDER BY attempt_no
                 """,(rs,n)->new Payment(rs.getString(1),rs.getInt(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id,m,id);
+            // purpose separates refund progress display from fulfilment
+            // permission: normal-channel refunds are always AFTERSALE, share
+            // refunds carry their refund_type (AFTERSALE blocks fulfilment,
+            // PRICE_DIFF never does, whatever the status).
             List<Refund> refunds=jdbc.query("""
-                SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at FROM payment_refund r
+                SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at,'AFTERSALE' AS purpose
+                FROM payment_refund r
                 JOIN payment_transaction p ON p.id=r.payment_id AND p.merchant_id=r.merchant_id
                 WHERE p.merchant_id=? AND p.order_id=?
                 UNION ALL
-                SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at
+                SELECT r.out_refund_no,p.out_trade_no,r.amount,r.status,r.created_at,r.refund_type AS purpose
                 FROM share_payment_refund r
                 JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id
                 JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
                 WHERE r.merchant_id=? AND so.sales_order_id=? AND r.superseded=0
                 ORDER BY created_at
-                """,(rs,n)->new Refund(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class)),m,id,m,id);
+                """,(rs,n)->new Refund(rs.getString(1),rs.getString(2),rs.getBigDecimal(3),rs.getString(4),rs.getObject(5,LocalDateTime.class),rs.getString(6)),m,id,m,id);
             String fulfillmentMode=jdbc.queryForObject(
                 "SELECT fulfillment_mode FROM sales_order WHERE merchant_id=? AND id=?",String.class,m,id);
             Long taskCount=jdbc.queryForObject(
@@ -114,9 +119,55 @@ public class AdminOrderService {
                 SELECT COUNT(DISTINCT warehouse_id) FROM sales_order_item_reservation
                 WHERE merchant_id=? AND order_id=? AND status='DEDUCTED'
                 """,Long.class,m,id);
+            int tasks=taskCount==null?0:taskCount.intValue();
+            int deducted=deductedWarehouses==null?0:deductedWarehouses.intValue();
+            RegenerateAvailability regenerate=regenerateAvailability(m,order,fulfillmentMode,tasks,deducted);
             return new Detail(order,items,payments,refunds,fulfillmentBlock(m,order),fulfillmentMode,
-                taskCount==null?0:taskCount.intValue(),deductedWarehouses==null?0:deductedWarehouses.intValue());
+                tasks,deducted,regenerate.available(),regenerate.reason());
         });
+    }
+    private record RegenerateAvailability(boolean available,String reason){}
+    /**
+     * P1 B2 v2: server-side verdict for the paid MULTI missing-task repair
+     * button, using exactly the manual regenerate rule (regeneratePaidOrder
+     * + ensureMultiWarehouseTasks): MULTI/PAID/PAID/UNFULFILLED with no
+     * review reason, no active aftersale, no normal-channel refund row in
+     * any status (CLOSED/FAILED included: money state must be verified by
+     * hand, there is no automatic recovery), no share AFTERSALE refund
+     * (share PRICE_DIFF never blocks), and no cancelled fulfilment task.
+     * Available only when tasks are actually missing; a complete task set
+     * needs no repair. This is a read snapshot without row locks: the
+     * manual entry still re-checks under the order lock before writing, so
+     * a refund landing after this read is refused there, never generated.
+     * regenerateBlockReason is null exactly when regenerateAvailable.
+     */
+    private RegenerateAvailability regenerateAvailability(long m,Summary order,String mode,
+            int taskCount,int deductedWarehouses){
+        if(!"MULTI".equals(mode)||!"PAID".equals(order.orderStatus())
+                ||!"PAID".equals(order.paymentStatus())||!"UNFULFILLED".equals(order.fulfillmentStatus())
+                ||order.reviewReason()!=null)
+            return new RegenerateAvailability(false,
+                "订单当前状态不适用补生成履约任务，状态="+mode+"/"+order.orderStatus()
+                +"/"+order.paymentStatus()+"/"+order.fulfillmentStatus()
+                +(order.reviewReason()!=null?"/PAYMENT_REVIEW":""));
+        String refundBlock=OrderFulfillmentTaskGenerator.refundBlockReason(jdbc,m,order.id(),false);
+        if(refundBlock!=null)
+            return new RegenerateAvailability(false,"订单"+refundBlock+"，禁止补生成履约任务");
+        Long cancelled=jdbc.queryForObject("""
+            SELECT COUNT(*) FROM order_fulfillment
+            WHERE merchant_id=? AND order_id=? AND status='CANCELLED'
+            """,Long.class,m,order.id());
+        if(cancelled!=null&&cancelled>0)
+            return new RegenerateAvailability(false,"订单履约任务已被取消，禁止补生成履约任务");
+        if(taskCount>0&&taskCount==deductedWarehouses)
+            return new RegenerateAvailability(false,"履约任务已完整，无需补生成");
+        if(taskCount>0)
+            return new RegenerateAvailability(false,
+                "已存在的仓库履约任务数量与库存分配不一致，禁止补生成履约任务");
+        if(deductedWarehouses<2)
+            return new RegenerateAvailability(false,
+                "多仓订单缺少已扣减库存明细，禁止补生成履约任务");
+        return new RegenerateAvailability(true,null);
     }
     public JsonNode address(long m,String no,long actor){
         return tx.execute(s->{
@@ -309,7 +360,18 @@ public class AdminOrderService {
                     throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_NOT_APPLICABLE",
                         "订单状态已变化，不再适用补生成履约任务，状态="+locked.mode()+"/"+locked.orderStatus()
                         +"/"+locked.paymentStatus()+"/"+locked.fulfillmentStatus());
+                // P1 B2: re-check the latest aftersale/refund state under the
+                // order lock before writing anything. A refunded/cancelled
+                // order still reads PAID/UNFULFILLED until manual restock
+                // closes it, so the state check above cannot see the refund.
+                String refundBlock=OrderFulfillmentTaskGenerator.refundBlockReason(jdbc,m,orderId);
+                if(refundBlock!=null)
+                    throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_REFUNDED",
+                        "订单"+refundBlock+"，禁止补生成履约任务");
                 int generated=OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,m,orderId);
+                if(generated==0)
+                    throw BusinessException.conflict("FULFILLMENT_TASK_REPAIR_REFUNDED",
+                        "订单履约任务已被取消或存在售后/退款，禁止补生成履约任务");
                 logs.record(m,actor,"ORDER","REGENERATE_FULFILLMENT_TASKS","SALES_ORDER",orderId,
                     "手动补生成履约任务成功，订单号="+no+"，情形=已付款补生成，任务数="+generated,null,null);
                 return generated;
@@ -432,6 +494,16 @@ public class AdminOrderService {
         if(!expectedMode.equals(o.fulfillmentMode()))blocked("订单履约模式与当前发货入口不匹配");
         if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL FOR UPDATE",(rs,n)->rs.getLong(1),m,id).isEmpty())
             blocked("存在有效售后申请，禁止发货");
+        // P1 B2: a share AFTERSALE refund blocks shipment on either funding
+        // channel. Price-difference/reject/duplicate share refunds do not:
+        // sharePrepaidCovers already nets them against the payable.
+        if(!jdbc.query("""
+                SELECT r.id FROM share_payment_refund r
+                JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                WHERE so.merchant_id=? AND so.sales_order_id=?
+                  AND r.refund_type='AFTERSALE' AND r.superseded=0 FOR UPDATE OF r
+                """,(rs,n)->rs.getLong(1),m,id).isEmpty())
+            blocked("存在分享售后退款，需核实售后后才能发货");
         List<GuardPayment> ps=jdbc.query("""
                 SELECT id,status,amount FROM payment_transaction WHERE merchant_id=? AND order_id=? ORDER BY id FOR UPDATE
                 """,(rs,n)->new GuardPayment(rs.getLong(1),rs.getString(2),rs.getBigDecimal(3)),m,id);
@@ -493,7 +565,22 @@ public class AdminOrderService {
         String mode=jdbc.queryForObject("SELECT fulfillment_mode FROM sales_order WHERE merchant_id=? AND id=?",String.class,m,o.id());
         if(!"SINGLE".equals(mode))return "多仓订单须通过包裹级履约流程，禁止使用旧单仓发货入口";
         if(!jdbc.query("SELECT id FROM aftersale_case WHERE merchant_id=? AND order_id=? AND active_order_id IS NOT NULL",(rs,n)->rs.getLong(1),m,o.id()).isEmpty())return "存在有效售后申请，禁止发货";
-        if(o.refundCount()>0)return "存在退款记录，需核实售后后才能发货";
+        // P1 B2: refund_count also counts share price-difference refunds,
+        // which must not block shipment (the guard nets them against the
+        // payable). Only a normal-channel refund row or a share AFTERSALE
+        // refund blocks, matching requireFulfillableMode.
+        if(!jdbc.query("""
+                SELECT r.id FROM payment_refund r
+                JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                WHERE p.merchant_id=? AND p.order_id=? LIMIT 1
+                """,(rs,n)->rs.getLong(1),m,o.id()).isEmpty()
+            ||!jdbc.query("""
+                SELECT r.id FROM share_payment_refund r
+                JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                WHERE so.merchant_id=? AND so.sales_order_id=?
+                  AND r.refund_type='AFTERSALE' AND r.superseded=0 LIMIT 1
+                """,(rs,n)->rs.getLong(1),m,o.id()).isEmpty())
+            return "存在退款记录，需核实售后后才能发货";
         Long success=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status='SUCCESS' AND amount=?",Long.class,m,o.id(),o.payableAmount());
         Long unsafe=jdbc.queryForObject("SELECT COUNT(*) FROM payment_transaction WHERE merchant_id=? AND order_id=? AND status NOT IN ('CLOSED','FAILED')",Long.class,m,o.id());
         // V52 share pay-first: no payment_transaction row, verify share prepayments.
@@ -540,8 +627,9 @@ public class AdminOrderService {
     public record Page(List<Summary> items,long total,int page,int pageSize){}
     public record Item(long id,String productName,String styleCode,String skuCode,JsonNode specification,BigDecimal unitPrice,int quantity,BigDecimal lineAmount,String priceSource){}
     public record Payment(String outTradeNo,int attemptNo,BigDecimal amount,String status,LocalDateTime successTime){}
-    public record Refund(String outRefundNo,String outTradeNo,BigDecimal amount,String status,LocalDateTime createdAt){}
+    public record Refund(String outRefundNo,String outTradeNo,BigDecimal amount,String status,LocalDateTime createdAt,String purpose){}
     public record Detail(Summary order,List<Item> items,List<Payment> payments,List<Refund> refunds,String fulfillmentBlockReason,
-            String fulfillmentMode,int fulfillmentTaskCount,int deductedWarehouseCount){}
+            String fulfillmentMode,int fulfillmentTaskCount,int deductedWarehouseCount,
+            boolean regenerateAvailable,String regenerateBlockReason){}
     public record RegenerateResult(String orderNo,String scenario,int taskCount,String orderStatus){}
 }

@@ -70,6 +70,19 @@ public class AdminFulfillmentService {
                 WHERE p.merchant_id=f.merchant_id AND p.fulfillment_id=f.id AND p.status<>'CANCELLED') AS package_count,
                (SELECT COUNT(*) FROM logistics_package p
                 WHERE p.merchant_id=f.merchant_id AND p.fulfillment_id=f.id AND p.status IN ('PACKED','SHIPPED','SIGNED')) AS packed_package_count,
+               -- P1 B2: refund/aftersale block flag so the admin UI can hide
+               -- picking/packing actions while the order still reads PAID.
+               -- Share price-difference refunds do not block.
+               (EXISTS(SELECT 1 FROM aftersale_case c
+                        WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id
+                          AND c.active_order_id IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM payment_refund r
+                        JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+                        WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id)
+                OR EXISTS(SELECT 1 FROM share_payment_refund r
+                        JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                        WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id
+                          AND r.refund_type='AFTERSALE' AND r.superseded=0)) AS fulfillment_blocked,
                f.created_at,f.started_at,f.packed_at
         FROM order_fulfillment f
         JOIN sales_order o ON o.merchant_id=f.merchant_id AND o.id=f.order_id
@@ -673,7 +686,8 @@ public class AdminFulfillmentService {
                 r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),
                 r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("status"),
                 r.getLong("item_count"),r.getLong("total_quantity"),r.getLong("package_count"),
-                r.getLong("packed_package_count"),r.getObject("created_at",LocalDateTime.class),
+                r.getLong("packed_package_count"),r.getBoolean("fulfillment_blocked"),
+                r.getObject("created_at",LocalDateTime.class),
                 r.getObject("started_at",LocalDateTime.class),r.getObject("packed_at",LocalDateTime.class));
     }
 
@@ -684,6 +698,7 @@ public class AdminFulfillmentService {
     public record TaskRow(long fulfillmentId,long orderId,String orderNo,long warehouseId,String warehouseName,
             String orderStatus,String paymentStatus,String orderFulfillmentStatus,String status,
             long itemCount,long totalQuantity,long packageCount,long packedPackageCount,
+            boolean fulfillmentBlocked,
             LocalDateTime createdAt,LocalDateTime startedAt,LocalDateTime packedAt) {}
     public record TaskItem(long orderItemId,String productName,String styleCode,String skuCode,
             String specification,int quantity) {}
