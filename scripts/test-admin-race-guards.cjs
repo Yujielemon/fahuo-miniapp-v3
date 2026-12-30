@@ -64,9 +64,9 @@ test('#13 dialogs guard async writes by sequence and entity id, close invalidate
   assert.match(products, /@closed="closeProductDialog"/)
   assert.match(products, /@closed="closeSkuDrawer"/)
   assert.match(products, /detail\.id !== productId/)
-  // 创建成功立即回填 ID，重试不重复创建
-  assert.match(products, /editingProductId\.value = productId/)
-  assert.match(products, /editingSkuId\.value = skuId/)
+  // 创建成功立即回填 ID，重试不重复创建（P0-12 后 ID 由保存状态持有并回填）
+  assert.match(products, /if \(state\.productId\) editingProductId\.value = state\.productId/)
+  assert.match(products, /if \(state\.skuId\) editingSkuId\.value = state\.skuId/)
 
   const fulfillment = read('fahuo-admin/src/views/fulfillment/index.vue')
   assert.match(fulfillment, /function waybillCtx/)
