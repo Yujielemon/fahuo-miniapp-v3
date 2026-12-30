@@ -13,6 +13,8 @@
 !**/.env.example
 **/application-local.yml
 **/application-prod.yml
+# Packaged prod defaults contain no secrets (P0-7); keep only this one tracked.
+!fahuo-backend/fahuo-app/src/main/resources/application-prod.yml
 **/application-secret.yml
 
 # Certificates and private keys
