@@ -8,6 +8,9 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -17,6 +20,7 @@ public class AdminShippingService {
     private static final Logger log = LoggerFactory.getLogger(AdminShippingService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
+    private final TransactionTemplate notifyTx;
     private final AdminOrderService orders;
     private final Kuaidi100LogisticsGateway kuaidi100;
     private final Kuaidi100SmsService smsService;
@@ -32,7 +36,13 @@ public class AdminShippingService {
     }
     @Autowired
     public AdminShippingService(JdbcTemplate jdbc,PlatformTransactionManager manager,AdminOrderService orders,Kuaidi100LogisticsGateway kuaidi100,Kuaidi100SmsService smsService,WechatSubscribeMessageService subscribeNotify){
-        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);this.orders=orders;this.kuaidi100=kuaidi100;this.smsService=smsService;this.subscribeNotify=subscribeNotify;
+        this.jdbc=jdbc;this.tx=new TransactionTemplate(manager);
+        // P0-6: the shipped notice runs after the outermost commit; its
+        // dedupe/log writes need a transaction of their own, because the
+        // just-committed transaction can no longer persist them.
+        this.notifyTx=new TransactionTemplate(manager);
+        this.notifyTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.orders=orders;this.kuaidi100=kuaidi100;this.smsService=smsService;this.subscribeNotify=subscribeNotify;
     }
     public Map<String,String> carriers(){
         return jdbc.query("""
@@ -270,11 +280,22 @@ public class AdminShippingService {
                 // deduped per waybill). Never blocks shipping; the worker sends it.
                 if(smsService!=null)smsService.enqueueShippedSms(m,activeWaybillId);
                 // Stock was deducted at verified payment, never deduct again.
-                return new ShipOutcome(row(m,no),true);
+                Row shippedRow=row(m,no);
+                // P0-6: only a newly shipped order notifies, and only once
+                // the outermost transaction commits. shipExternalImport
+                // calls ship() inside its own transaction and still writes
+                // the EXTERNAL_IMPORT event afterwards, so notifying right
+                // after this inner tx.execute could announce a shipment
+                // that an outer rollback then erases.
+                boolean deferred=scheduleShippedNotify(m,no,carrierCode,tracking);
+                return new ShipOutcome(shippedRow,!deferred);
             });
         }catch(DuplicateKeyException e){throw BusinessException.conflict("SHIPPING_TRACKING_DUPLICATE","物流单号已被使用");}
-        if(outcome.newlyShipped()&&subscribeNotify!=null)
-            subscribeNotify.notifyShipped(m,no,carrierCode,tracking);
+        // Normally the notice was deferred to afterCommit inside the
+        // transaction above (which, with no outer transaction, has just
+        // committed). notifyPending only remains when no transaction
+        // synchronization was available to defer to.
+        if(outcome.notifyPending())sendShippedNotify(m,no,carrierCode,tracking);
         return outcome.row();
     }
     /**
@@ -358,7 +379,39 @@ public class AdminShippingService {
         return new Row(r.getLong("id"),r.getString("order_no"),r.getLong("warehouse_id"),r.getString("warehouse_name"),r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getString("payment_review_reason"),r.getObject("task_id",Long.class),r.getString("task_status"),r.getString("carrier_code"),r.getString("tracking_no"),r.getObject("packed_at",LocalDateTime.class),r.getObject("shipped_at",LocalDateTime.class),r.getObject("created_at",LocalDateTime.class),r.getBoolean("has_refund"));
     }
     private void bad(String code,String message){throw BusinessException.conflict(code,message);}
-    private record ShipOutcome(Row row,boolean newlyShipped){}
+    /**
+     * Registers the shipped notice for afterCommit of the current (actual
+     * outermost) transaction. Returns false when there is no
+     * synchronization to defer to, leaving the caller to send directly.
+     * A rollback never fires afterCommit, so a rolled-back shipment is
+     * never announced; a retry registers afresh.
+     */
+    private boolean scheduleShippedNotify(long m,String no,String carrierCode,String tracking){
+        if(subscribeNotify==null)return true;
+        if(!TransactionSynchronizationManager.isSynchronizationActive())return false;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization(){
+            @Override public void afterCommit(){
+                sendShippedNotify(m,no,carrierCode,tracking);
+            }
+        });
+        return true;
+    }
+    /**
+     * Sends the shipped notice in its own transaction so the dedupe/log
+     * rows it writes commit independently of the shipment transaction.
+     * Failure is logged and never changes the committed shipment result
+     * (notifyShipped already records template/send failures itself).
+     */
+    private void sendShippedNotify(long m,String no,String carrierCode,String tracking){
+        if(subscribeNotify==null)return;
+        try{
+            notifyTx.executeWithoutResult(s->subscribeNotify.notifyShipped(m,no,carrierCode,tracking));
+        }catch(Throwable e){
+            log.warn("shipped subscribe notify {} failed after commit: {}",
+                    no,e.getClass().getSimpleName());
+        }
+    }
+    private record ShipOutcome(Row row,boolean notifyPending){}
     private record Locked(long id,long warehouseId,String fulfillment){}
     private record Task(long id,long warehouseId,String status,String carrier,String tracking){}
     public record Row(long orderId,String orderNo,long warehouseId,String warehouseName,String orderStatus,String paymentStatus,String fulfillmentStatus,String reviewReason,Long taskId,String taskStatus,String carrierCode,String trackingNo,LocalDateTime packedAt,LocalDateTime shippedAt,LocalDateTime createdAt,boolean hasRefund){}

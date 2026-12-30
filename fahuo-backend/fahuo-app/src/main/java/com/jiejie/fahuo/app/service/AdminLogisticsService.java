@@ -372,13 +372,50 @@ public class AdminLogisticsService {
                 if(!"UNMATCHED".equals(old))return false;
             }
             String canonical=com.jiejie.fahuo.app.logistics.Kuaidi100LogisticsHttpClient.toKuaidi100Code(payload.carrierCode());
-            Long waybillId=jdbc.query("""
-                SELECT l.id FROM logistics_waybill l
+            // P0-5 unified lock order: locate the SINGLE candidate without
+            // locks, then lock sales_order -> shipping_task -> waybill (the
+            // same order aftersale/cancel/admin-sync use). Locking the
+            // waybill/task first and the order last (completeSingleOrderOnSigned)
+            // inverted that order and could deadlock against an order-first
+            // path that next locks task/waybill. The callback event row above
+            // is a fresh insert held by no other path, so dedupe stays first.
+            Object[] singleLocator=jdbc.query("""
+                SELECT l.id,l.task_id,t.order_id,o.order_no FROM logistics_waybill l
                 JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
                 WHERE l.merchant_id=? AND l.carrier_code IN (?,?) AND l.tracking_no=?
                   AND l.status='ACTIVE' AND t.status='SHIPPED'
-                LIMIT 1 FOR UPDATE
-                """,r->r.next()?r.getLong(1):null,merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+                LIMIT 1
+                """,r->r.next()?new Object[]{r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4)}:null,
+                merchantId,payload.carrierCode(),canonical,payload.trackingNo());
+            Long waybillId=null;
+            if(singleLocator!=null){
+                SalesOrderLock.byNumber(jdbc,merchantId,(String)singleLocator[3],"id",
+                    r->r.next()?r.getLong(1):null);
+                String taskStatus=jdbc.query("""
+                    SELECT status FROM shipping_task
+                    WHERE merchant_id=? AND id=? AND order_id=? FOR UPDATE
+                    """,r->r.next()?r.getString(1):null,
+                    merchantId,singleLocator[1],singleLocator[2]);
+                // Re-validate ownership/validity under the locks: the
+                // unlocked locate may have raced a void/cancel.
+                waybillId="SHIPPED".equals(taskStatus)?jdbc.query("""
+                    SELECT l.id FROM logistics_waybill l
+                    WHERE l.merchant_id=? AND l.id=? AND l.task_id=?
+                      AND l.carrier_code IN (?,?) AND l.tracking_no=? AND l.status='ACTIVE'
+                    FOR UPDATE
+                    """,r->r.next()?r.getLong(1):null,merchantId,singleLocator[0],singleLocator[1],
+                    payload.carrierCode(),canonical,payload.trackingNo()):null;
+                if(waybillId==null){
+                    // Candidate changed under the locks. Do not fall through
+                    // to the MULTI branch while holding this order lock (it
+                    // could lock a second order); leave the event UNMATCHED
+                    // so redelivery re-locates from scratch.
+                    jdbc.update("UPDATE logistics_callback_event SET event_status='UNMATCHED',processed_at=NULL WHERE merchant_id=? AND event_hash=?",
+                        merchantId,eventHash);
+                    return false;
+                }
+            }
             if(waybillId==null){
                 PackageTrackLocator locator=jdbc.query("""
                     SELECT f.id,f.order_id,o.order_no,p.id,w.id
