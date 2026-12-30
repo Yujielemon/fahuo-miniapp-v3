@@ -89,11 +89,11 @@ public class PackageSignedAggregator {
                 && derivedTaskStates.stream().allMatch("SIGNED"::equals);
         String[] orderState = null;
         if (allTasksSigned) {
-            orderState = jdbc.query("""
-                    SELECT order_status,fulfillment_status FROM sales_order
-                    WHERE merchant_id=? AND id=? FOR UPDATE
-                    """, r -> r.next() ? new String[]{r.getString(1), r.getString(2)} : null,
-                    merchantId, orderId);
+            // Canonical order lock (merchant fence + order-number index);
+            // callers already hold it, so this re-locks the same row.
+            orderState = SalesOrderLock.byId(jdbc, merchantId, orderId,
+                    "order_status,fulfillment_status",
+                    r -> r.next() ? new String[]{r.getString(1), r.getString(2)} : null);
             boolean completable = orderState != null
                     && ("COMPLETED".equals(orderState[0])
                         || (Set.of("PAID", "SHIPPED").contains(orderState[0])
@@ -201,16 +201,22 @@ public class PackageSignedAggregator {
      * SHIPPED. Only the order advances, exactly like the MULTI end state
      * (COMPLETED/SIGNED + completed_at), so aftersale sees one model.
      *
-     * Caller contract: an active transaction; the order row is locked here.
+     * Caller contract: an active transaction holding no task/waybill
+     * locks yet (or already holding the order lock); the order row is
+     * locked here through SalesOrderLock.
      * Idempotent: an already-completed order is a no-op returning false.
      * Returns true only when this call performed the transition.
      */
     public boolean completeSingleOrderOnSigned(long merchantId, long orderId, String source) {
-        String[] state = jdbc.query("""
-                SELECT order_no,fulfillment_mode,order_status,fulfillment_status
-                FROM sales_order WHERE merchant_id=? AND id=? FOR UPDATE
-                """, r -> r.next() ? new String[]{r.getString(1), r.getString(2),
-                        r.getString(3), r.getString(4)} : null, merchantId, orderId);
+        // P0-5: lock the order main row through the canonical
+        // SalesOrderLock (merchant fence + uk_sales_order_merchant_no),
+        // never a bare PK FOR UPDATE that bypasses the shared fence.
+        // Callers must not hold task/package/waybill locks before this
+        // point; the unified order is order -> task -> package/waybill.
+        String[] state = SalesOrderLock.byId(jdbc, merchantId, orderId,
+                "order_no,fulfillment_mode,order_status,fulfillment_status",
+                r -> r.next() ? new String[]{r.getString(1), r.getString(2),
+                        r.getString(3), r.getString(4)} : null);
         if (state == null) {
             log.error("single signed completion: order {} not found via {}", orderId, source);
             return false;

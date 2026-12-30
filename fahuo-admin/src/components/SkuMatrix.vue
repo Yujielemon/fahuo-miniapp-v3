@@ -2,6 +2,19 @@
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { compareSize } from '../utils/skuSort'
+import {
+  isIdentityLockedMatrixRow,
+  mergeRegeneratedMatrixRows,
+} from '../views/products/productSave'
+
+/** 首次创建请求快照：核实创建结果、绑定已创建 ID 时以它为准，不凭当前行内容认领 */
+export interface MatrixCreateSnapshot {
+  productId: number
+  skuCode: string
+  colorName: string
+  sizeName: string
+  specificationJson: string
+}
 
 export interface MatrixRow {
   skuCode: string
@@ -9,6 +22,14 @@ export interface MatrixRow {
   sizeName: string
   price: string
   specificationJson: string
+  // P0-12 分步保存重试状态：规格已创建但价格未写入时保留 ID 与待写价，
+  // 重试只补价；创建结果未知时先核对服务端再决定是否重建。
+  // 已创建/结果未知的行身份字段锁定（编号不可改，价格可改），
+  // createSnapshot 保存首次创建请求的商品、编号与属性，保存层据此核实。
+  createdSkuId?: number
+  pendingPrice?: string
+  createUnknown?: boolean
+  createSnapshot?: MatrixCreateSnapshot
 }
 
 const props = withDefaults(defineProps<{
@@ -48,8 +69,19 @@ function generate(): void {
       })
     }
   }
-  rows.value = generated
-  ElMessage.success(`已生成 ${generated.length} 个规格组合`)
+  // 重新生成不得静默丢弃已创建待补价/创建结果未知的待处理行：
+  // 待处理行保留在最前，与它们同编号的新组合跳过，避免重复创建/写错价
+  const merged = mergeRegeneratedMatrixRows(rows.value, generated)
+  rows.value = merged.rows
+  if (merged.preserved) {
+    ElMessage.warning(
+      `已生成 ${merged.rows.length - merged.preserved} 个新规格组合，保留 ${merged.preserved} 个待处理规格` +
+        (merged.skippedDuplicates ? `（${merged.skippedDuplicates} 个同编号组合已跳过）` : '') +
+        '，请先保存处理待处理规格'
+    )
+  } else {
+    ElMessage.success(`已生成 ${generated.length} 个规格组合`)
+  }
 }
 
 function applyBatchPrice(): void {
@@ -58,10 +90,18 @@ function applyBatchPrice(): void {
 }
 
 function removeRow(index: number): void {
+  const row = rows.value[index]
+  // 待处理行不能随手删掉：删了就丢了已创建 ID/待核实状态，可能重复创建或漏补价
+  if (row && isIdentityLockedMatrixRow(row)) {
+    ElMessage.warning('该规格已创建待补价或创建结果待核对，不能删除；请先保存处理，或关闭弹窗放弃本次会话')
+    return
+  }
   rows.value = rows.value.filter((_, i) => i !== index)
 }
 
 function isDuplicate(row: MatrixRow, index: number): boolean {
+  // 已创建待补价/创建结果未知的行编号可能已在服务端存在（正是要核实的对象），不算重复
+  if (isIdentityLockedMatrixRow(row)) return false
   return props.existingCodes.includes(row.skuCode)
     || rows.value.some((other, i) => i !== index && other.skuCode === row.skuCode)
 }
@@ -91,8 +131,12 @@ function isDuplicate(row: MatrixRow, index: number): boolean {
       <el-table :data="rows" max-height="320" size="small">
         <el-table-column label="规格编号" min-width="200">
           <template #default="{ row, $index }">
-            <el-input v-model="row.skuCode" size="small" :class="{ dup: isDuplicate(row, $index) }" />
-            <span v-if="isDuplicate(row, $index)" class="dup-tip">编号重复</span>
+            <!-- 已创建待补价/创建结果未知的行锁定编号（颜色/尺码本就只读），只可改价格，
+                 避免显示编号与实际写价 ID 不一致 -->
+            <el-input v-model="row.skuCode" size="small" :disabled="isIdentityLockedMatrixRow(row)" :class="{ dup: isDuplicate(row, $index) }" />
+            <span v-if="row.createdSkuId && row.pendingPrice !== undefined" class="dup-tip">已创建，待补价格（编号已锁定，可改价格）</span>
+            <span v-else-if="row.createUnknown" class="dup-tip">创建结果待核对（编号已锁定，可改价格）</span>
+            <span v-else-if="isDuplicate(row, $index)" class="dup-tip">编号重复</span>
           </template>
         </el-table-column>
         <el-table-column :label="dim1Name" width="110"><template #default="{ row }">{{ row.colorName }}</template></el-table-column>
@@ -101,7 +145,7 @@ function isDuplicate(row: MatrixRow, index: number): boolean {
           <template #default="{ row }"><el-input v-model="row.price" size="small" placeholder="基础价" /></template>
         </el-table-column>
         <el-table-column label="操作" width="70" fixed="right">
-          <template #default="{ $index }"><el-button link type="danger" @click="removeRow($index)">删除</el-button></template>
+          <template #default="{ row, $index }"><el-button link type="danger" :disabled="isIdentityLockedMatrixRow(row)" @click="removeRow($index)">删除</el-button></template>
         </el-table-column>
       </el-table>
     </template>
