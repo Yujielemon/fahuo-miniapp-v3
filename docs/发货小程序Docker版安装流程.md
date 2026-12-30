@@ -152,7 +152,8 @@ services:
       redis:
         condition: service_started
     working_dir: /app
-    command: java -Xms512m -Xmx1536m -jar /app/fahuo-app.jar
+    # --fahuo.production-entry=true：生产入口标记，最终 profile 缺 prod 或含 dev 时拒绝启动
+    command: java -Xms512m -Xmx1536m -jar /app/fahuo-app.jar --fahuo.production-entry=true
     environment:
       SPRING_PROFILES_ACTIVE: prod
       FAHUO_DB_URL: jdbc:mysql://mysql:3306/fahuo_v3?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
@@ -367,6 +368,8 @@ echo '30 3 * * * root /usr/local/bin/fahuo-backup.sh' | sudo tee /etc/cron.d/fah
 
 ## 十四、升级流程
 
+升级前检查（生产入口守卫，P0-7）：compose 里 backend 的 command 须带 `--fahuo.production-entry=true`、environment 里 `SPRING_PROFILES_ACTIVE: prod`、模拟支付保持 false（只允许纯 dev）；旧 `.env` 若沿用了 dev 模板值先改 prod，不要整份覆盖。旧 jar + 旧 compose 文件 + 旧 .env 三件套成套备份，回滚成套恢复。新版先在隔离环境（合成配置/临时库）验证生产入口拒绝 dev/混合 profile/模拟支付误开、正常 prod health UP，再上生产。业务服务版完整清单见 `docs/发货小程序业务服务版安装流程.md` 第十五节。
+
 1. 记下当前线上提交号；新版本以 main 合并提交为准，CI 全绿才部署。
 2. 备份：数据库全量 + 旧 jar + 旧 admin-dist（带日期命名）。
 3. 上传新 jar 到 `app/fahuo-app.jar.new`、新 dist 到临时目录，校验大小与校验和。
@@ -380,7 +383,7 @@ echo '30 3 * * * root /usr/local/bin/fahuo-backup.sh' | sudo tee /etc/cron.d/fah
 
 ## 十五、回滚
 
-- 应用回滚：换回旧 jar / admin-dist，重启 backend / nginx，验证 health。
+- 应用回滚：成套恢复旧 jar / admin-dist + 旧 compose 文件 + 旧 .env，重启 backend / nginx，验证 health。
 - 数据库迁移只增不改，旧 jar 多数可跑新库；若报错，用升级前 mysqldump 恢复（会丢备份点后数据，先与甲方确认）。
 - 恢复命令示例：
 
@@ -395,7 +398,7 @@ gunzip -c backups/db-<日期>.sql.gz | docker compose exec -T mysql mysql -uroot
 
 | 现象 | 先查 |
 |---|---|
-| backend 反复重启 | `docker compose logs backend`；多为 DB 未就绪、env 密码不对 |
+| backend 反复重启 | `docker compose logs backend`；多为 DB 未就绪、env 密码不对，或生产入口守卫拒绝启动（profile 不是 prod / 含 dev / prod 下模拟支付 true），改配置不要删 `--fahuo.production-entry=true` |
 | 改了 .env 不生效 | 需 `docker compose up -d` 重建容器，restart 不读新 env |
 | 改了 DB 密码连不上 | 库内密码未同步，进 mysql `ALTER USER` |
 | 管理端 403/旧页面 | admin-dist 整目录替换后未重启 nginx（inode 问题），force-recreate |

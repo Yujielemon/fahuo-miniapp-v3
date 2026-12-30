@@ -1,0 +1,30 @@
+# 生产环境（SPRING_PROFILES_ACTIVE=prod）安全默认值。本文件随仓库打包，
+# 禁止写入任何密钥/凭证，密钥只走环境变量。
+# 生产入口（systemd ExecStart / Docker command）另带
+# --fahuo.production-entry=true 标记：最终 profile 缺 prod 或含 dev 时
+# ProductionConfigGuard 终止启动（EnvironmentFile 同名变量会覆盖 unit
+# 的 Environment=prod，单靠默认值拦不住 env 文件误写 dev）。
+# 本文件只收紧开发专用功能，不改变公开业务接口契约。
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+fahuo:
+  share:
+    # 模拟支付只允许纯 dev 环境。默认值 false；这里必须保留环境变量
+    # 占位符而不能写死 false——写死会掩盖 env 误设的 true，
+    # ProductionConfigGuard 就看不到、无法在启动期拒绝。
+    mock-payment-enabled: ${FAHUO_SHARE_MOCK_PAYMENT_ENABLED:false}
+
+server:
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false
+
+logging:
+  level:
+    com.jiejie.fahuo: INFO
