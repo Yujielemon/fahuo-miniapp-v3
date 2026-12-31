@@ -215,9 +215,19 @@ jobs:
                   "V47 permission seed MySQL integration suite",
               ),
               (
-                  "TEST-com.jiejie.fahuo.app.integration.ConsumerAddressP1Test.xml",            "TEST-com.jiejie.fahuo.app.integration.V5DExportAndRecoveryMysqlTest.xml",            "TEST-com.jiejie.fahuo.app.integration.V5DOrderCategoryPaginationMysqlTest.xml",
+                  "TEST-com.jiejie.fahuo.app.integration.ConsumerAddressP1Test.xml",
                   3,
                   "Consumer address P1 MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V5DExportAndRecoveryMysqlTest.xml",
+                  6,
+                  "V5-D export and recovery MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V5DOrderCategoryPaginationMysqlTest.xml",
+                  4,
+                  "V5-D order category pagination MySQL integration suite",
               ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
