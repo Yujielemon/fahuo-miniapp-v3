@@ -215,7 +215,7 @@ jobs:
                   "V47 permission seed MySQL integration suite",
               ),
               (
-                  "TEST-com.jiejie.fahuo.app.integration.ConsumerAddressP1Test.xml",
+                  "TEST-com.jiejie.fahuo.app.integration.ConsumerAddressP1Test.xml",            "TEST-com.jiejie.fahuo.app.integration.V5DExportAndRecoveryMysqlTest.xml",            "TEST-com.jiejie.fahuo.app.integration.V5DOrderCategoryPaginationMysqlTest.xml",
                   3,
                   "Consumer address P1 MySQL integration suite",
               ),
@@ -406,3 +406,12 @@ jobs:
           path: fahuo-admin/dist/
           if-no-files-found: error
           retention-days: 7
+      - name: Run required admin tests
+        run: |
+            test -d fahuo-admin/node_modules/typescript
+            node scripts/run-required-node-tests.cjs --label admin -- \
+              scripts/test-admin-auth-restore.cjs \
+              scripts/test-admin-race-guards.cjs \
+              scripts/test-admin-refund-gate.cjs \
+              scripts/test-product-save-retry.cjs \
+              scripts/test-admin-*.cjs
