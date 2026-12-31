@@ -43,17 +43,24 @@ function aftersale(orderNo, method = 'GET', data, suffix = '') {
 }
 
 function cancelOrder(orderNo){return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/cancel',method:'POST',data:{}})}
+// Logistics refresh writes are never replayed after a 401 (the server may
+// already have claimed the 60s query slot); recoverSessionOn401 only
+// renews/clears the same-account session so the page can re-read state and
+// let the user decide whether to query again.
 function refreshShipment(orderNo) {
-  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/shipment/refresh',method:'POST',data:{},skipAuthRefresh:true})
+  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/shipment/refresh',method:'POST',data:{},skipAuthRefresh:true,recoverSessionOn401:true})
 }
 function refreshPackageShipment(orderNo,packageId) {
-  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/packages/'+encodeURIComponent(packageId)+'/shipment/refresh',method:'POST',data:{},skipAuthRefresh:true})
+  return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/packages/'+encodeURIComponent(packageId)+'/shipment/refresh',method:'POST',data:{},skipAuthRefresh:true,recoverSessionOn401:true})
 }
 function getAftersaleEvents(orderNo,caseId) {
   return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/aftersale/'+encodeURIComponent(caseId)+'/events',method:'GET'})
 }
 function findOrderByRequest(key) {
-  return request({url:'/consumer/orders/by-request/'+encodeURIComponent(key),method:'GET',skipAuthRefresh:true})
+  // Recovery is a read-only GET by the original submission key: a 401 may
+  // renew the same session and retry this GET once. It never creates an
+  // order, so it must not skip auth refresh like the create POST does.
+  return request({url:'/consumer/orders/by-request/'+encodeURIComponent(key),method:'GET'})
 }
 function listOrders(filter='ALL',beforeId=null){
   const data={filter,size:15}

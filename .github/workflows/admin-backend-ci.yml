@@ -219,6 +219,16 @@ jobs:
                   3,
                   "Consumer address P1 MySQL integration suite",
               ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V5DExportAndRecoveryMysqlTest.xml",
+                  6,
+                  "V5-D export and recovery MySQL integration suite",
+              ),
+              (
+                  "TEST-com.jiejie.fahuo.app.integration.V5DOrderCategoryPaginationMysqlTest.xml",
+                  4,
+                  "V5-D order category pagination MySQL integration suite",
+              ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:
@@ -406,3 +416,12 @@ jobs:
           path: fahuo-admin/dist/
           if-no-files-found: error
           retention-days: 7
+      - name: Run required admin tests
+        run: |
+            test -d fahuo-admin/node_modules/typescript
+            node scripts/run-required-node-tests.cjs --label admin -- \
+              scripts/test-admin-auth-restore.cjs \
+              scripts/test-admin-race-guards.cjs \
+              scripts/test-admin-refund-gate.cjs \
+              scripts/test-product-save-retry.cjs \
+              scripts/test-admin-*.cjs

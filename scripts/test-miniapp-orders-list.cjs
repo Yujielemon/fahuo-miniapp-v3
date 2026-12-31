@@ -199,7 +199,9 @@ test('F06 old backend without formal category never hardcodes wait-ship', async 
   await p.refresh()
   assert.deepEqual(labels(p), ['已生成正式订单，状态待核实'])
   await p.selectFilter({ currentTarget: { dataset: { filter: 'SHIPPED' } } })
-  assert.deepEqual(keys(p), ['ORDER:ORDER-21'], 'formal card carries the real state, share not lost or doubled')
+  // R24: the newer formal row reconciles into the retained share card,
+  // which stays the single representative with the real shipped state.
+  assert.deepEqual(keys(p), ['SHARE:21'], 'single card carries the formal state, not lost or doubled')
   assert.deepEqual(labels(p), ['已发货'])
 })
 
@@ -832,4 +834,474 @@ test('F09 v3 hidden share with next page offers load-more wording, not shown or 
   assert.deepEqual(keys(p), ['SHARE:159'])
   assert.match(p.data.error, /正式订单加载失败，分享单已显示/)
   assert.equal(p.data.showAllLoaded, false, 'formal still failed after share paging')
+})
+
+// ---- V5 A (Issue #99 R24/R25/R31) ----
+const orderList = require(root + '/utils/order-list')
+
+test('R24 stale share WAIT_SHIP does not cover formal retry SHIPPED, category switches follow', async () => {
+  login('a1')
+  let formalDown = true
+  mocks({
+    orders: async f => {
+      if (formalDown) throw new Error('offline')
+      return ok({ items: f === 'WAIT_SHIP' ? [] : [formal(1, 'SHIPPED')], hasMore: false })
+    },
+    shares: async () => ok([converted(1, 'WAIT_SHIP')]),
+  })
+  const p = page()
+  await p.refresh()
+  assert.deepEqual(labels(p), ['已付款，待发货'])
+  formalDown = false
+  await p.retryFormal()
+  assert.deepEqual(keys(p), ['SHARE:1'], 'same order shown once')
+  assert.deepEqual(labels(p), ['已发货'], 'formal update wins over cached share card')
+  assert.equal(p.data.displayItems[0].category, 'SHIPPED')
+  await p.selectFilter({ currentTarget: { dataset: { filter: 'WAIT_SHIP' } } })
+  assert.deepEqual(p.data.displayItems, [], 'shipped order leaves WAIT_SHIP after reconciliation')
+  await p.selectFilter({ currentTarget: { dataset: { filter: 'SHIPPED' } } })
+  assert.deepEqual(keys(p), ['SHARE:1'])
+  assert.deepEqual(labels(p), ['已发货'])
+})
+
+test('R24 late older share response does not roll back newer formal state', async () => {
+  login('a1')
+  const sh = deferred()
+  let orderCall = 0
+  mocks({
+    orders: async () => { orderCall++; if (orderCall === 1) throw new Error('offline'); return ok({ items: [formal(2, 'SHIPPED')], hasMore: false }) },
+    shares: () => sh.promise,
+  })
+  const p = page()
+  const pending = p.refresh()
+  await tick()
+  await p.retryFormal() // initiated after the share request, resolves first
+  assert.deepEqual(keys(p), ['ORDER:ORDER-2'])
+  sh.resolve(ok([converted(2, 'WAIT_SHIP')])) // older snapshot arrives late
+  await pending
+  assert.deepEqual(keys(p), ['SHARE:2'], 'still a single card')
+  assert.deepEqual(labels(p), ['已发货'], 'late stale share must not restore wait-ship')
+  await p.selectFilter({ currentTarget: { dataset: { filter: 'WAIT_SHIP' } } })
+  assert.deepEqual(p.data.displayItems, [])
+})
+
+test('R24 newer share re-read wins over older formal row; formal absent keeps share card', async () => {
+  login('a1')
+  let shareCall = 0
+  mocks({
+    orders: async () => ok({ items: [formal(3, 'WAIT_SHIP')], hasMore: false }),
+    shares: async () => { shareCall++; return ok([converted(3, shareCall === 1 ? 'WAIT_SHIP' : 'SHIPPED')]) },
+  })
+  const p = page()
+  await p.refresh()
+  assert.deepEqual(labels(p), ['已付款，待发货'])
+  await p.retryShare() // share stream re-read later than the formal row
+  assert.deepEqual(keys(p), ['SHARE:3'])
+  assert.deepEqual(labels(p), ['已发货'])
+  // Formal order not on the current page: share card retained as-is.
+  mocks({
+    orders: async () => ok({ items: [], hasMore: false }),
+    shares: async () => ok([converted(4, 'CLOSED'), converted(5, 'AFTERSALE')]),
+  })
+  const q = page()
+  await q.refresh()
+  assert.deepEqual(keys(q).sort(), ['SHARE:4', 'SHARE:5'])
+  assert.deepEqual(labels(q).sort(), ['已关闭', '已全额退款'].sort())
+})
+
+test('R24 pagination overlap updates duplicate ids in place, both streams', async () => {
+  login('a1')
+  mocks({
+    orders: async (f, cursor) => !cursor
+      ? ok({ items: [formal(60, 'WAIT_SHIP'), formal(59, 'WAIT_SHIP')], hasMore: true, nextCursor: '59' })
+      : ok({ items: [formal(60, 'SHIPPED')], hasMore: false }),
+    shares: async (beforeId, size) => {
+      if (!beforeId) return ok(Array.from({ length: size }, (_, i) => share(100 - i)))
+      return ok([share(81, { status: 'REJECTED' })])
+    },
+  })
+  const p = page()
+  await p.refresh()
+  const shareOrderBefore = p.data.shareOrders.map(x => x.id)
+  await p.loadMore()
+  assert.equal(p.data.items.filter(x => x.orderNo === 'ORDER-60').length, 1)
+  assert.equal(p.data.items.find(x => x.orderNo === 'ORDER-60').category, 'SHIPPED', 'later formal row updates stale copy')
+  assert.equal(p.data.shareOrders.filter(x => x.id === 81).length, 1)
+  assert.equal(p.data.shareOrders.find(x => x.id === 81).status, 'REJECTED', 'later share row updates stale copy')
+  assert.deepEqual(p.data.shareOrders.map(x => x.id), shareOrderBefore, 'position retained while data refreshes')
+  assert.equal(new Set(keys(p)).size, keys(p).length)
+})
+
+test('R24 buildDisplay dedupes duplicate ids with later row winning', () => {
+  const items = [
+    { ...formal(7, 'WAIT_SHIP'), statusLabel: '待发货', dateText: '2026-12-01 10:00:01', createdAtFull: '2026-12-01 10:00:01' },
+    { ...formal(7, 'SHIPPED'), statusLabel: '已发货', dateText: '2026-12-01 10:00:01', createdAtFull: '2026-12-01 10:00:01' },
+  ]
+  const shares = [
+    { id: 8, status: 'PAID', salesOrderNo: 'ORDER-7', formalCategory: 'WAIT_SHIP', formalOrderStatus: 'PAID', statusLabel: '已付款，待发货', createdAtFull: '2026-12-01 10:00:59' },
+    { id: 8, status: 'PAID', salesOrderNo: 'ORDER-7', formalCategory: 'WAIT_SHIP', formalOrderStatus: 'PAID', statusLabel: '已付款，待发货', createdAtFull: '2026-12-01 10:00:59' },
+  ]
+  const display = orderList.buildDisplay(items, shares, 'ALL')
+  assert.equal(display.length, 1, 'same order once across both streams and duplicates')
+  assert.equal(display[0].category, 'SHIPPED')
+  assert.equal(display[0].statusLabel, '已发货')
+  assert.deepEqual(orderList.buildDisplay(items, shares, 'WAIT_SHIP'), [])
+  assert.equal(orderList.buildDisplay(items, shares, 'SHIPPED').length, 1)
+  // merge / mergeShares update in place.
+  const merged = orderList.merge([orderList.decorate(formal(9, 'WAIT_SHIP'))], [formal(9, 'CLOSED')])
+  assert.equal(merged.length, 1); assert.equal(merged[0].category, 'CLOSED')
+  const mergedShares = orderList.mergeShares([{ id: 9, status: 'PENDING_REVIEW' }], [{ id: 9, status: 'REJECTED' }])
+  assert.deepEqual(mergedShares, [{ id: 9, status: 'REJECTED' }])
+})
+
+test('R25 cancel in flight survives hide/show, second tap does not resubmit', async () => {
+  login('a1')
+  let cancelCalls = 0
+  const gate = deferred()
+  mocks({ orders: async () => ok({ items: [], hasMore: false }), shares: async () => ok([share(91, { status: 'PENDING_PAYMENT' })]) })
+  shareApi.cancelShareOrder = async () => { cancelCalls++; await gate.promise; return ok(share(91, { status: 'CANCELLED' })) }
+  const p = page()
+  await p.refresh()
+  const first = p.cancelShare({ currentTarget: { dataset: { id: 91 } } })
+  await tick()
+  assert.equal(cancelCalls, 1)
+  p.onHide()
+  await p.onShow()
+  assert.equal(p.data.shareBusyId, 91, 'busy marker restored after hide/show')
+  await p.cancelShare({ currentTarget: { dataset: { id: 91 } } })
+  assert.equal(cancelCalls, 1, 'duplicate cancel must not be submitted')
+  gate.resolve()
+  await first
+  assert.equal(cancelCalls, 1)
+  assert.equal(p.data.shareBusyId, null, 'lock released on completion')
+})
+
+test('R25 confirm-price and pay in flight survive hide/show without duplicate calls', async () => {
+  login('a1')
+  let confirmCalls = 0, payCalls = 0
+  const gate = deferred()
+  const raw = share(93, { status: 'PRICE_CONFIRMING', amountInput: 80, amountApproved: 90, freight: 5, paidAmount: 80 })
+  mocks({ orders: async () => ok({ items: [], hasMore: false }), shares: async () => ok([raw]) })
+  shareApi.confirmSharePrice = async () => { confirmCalls++; await gate.promise; return ok({ ...raw, priceConfirmedAt: '2026-12-01T10:00:00' }) }
+  sharePayment.payShareOrder = async () => { payCalls++; return { status: 'PAID' } }
+  const p = page()
+  await p.refresh()
+  const first = p.confirmPrice({ currentTarget: { dataset: { id: 93, accept: 'true' } } })
+  await tick()
+  p.onHide(); await p.onShow()
+  await p.confirmPrice({ currentTarget: { dataset: { id: 93, accept: 'true' } } })
+  await p.cancelShare({ currentTarget: { dataset: { id: 93 } } }) // conflicting action, same order
+  assert.equal(confirmCalls, 1)
+  assert.equal(payCalls, 0)
+  gate.resolve()
+  await first
+  assert.equal(confirmCalls, 1)
+  assert.equal(payCalls, 1, 'difference paid exactly once')
+  assert.equal(p.data.shareBusyId, null)
+  // Standalone pay (补差支付) same guard.
+  let pay2 = 0
+  const gate2 = deferred()
+  const raw2 = share(94, { status: 'PRICE_CONFIRMING', amountInput: 80, amountApproved: 90, freight: 5, paidAmount: 80, priceConfirmedAt: '2026-12-01T09:00:00' })
+  mocks({ orders: async () => ok({ items: [], hasMore: false }), shares: async () => ok([raw2]) })
+  sharePayment.payShareOrder = async () => { pay2++; await gate2.promise; return { status: 'PAID' } }
+  const q = page()
+  await q.refresh()
+  const payFirst = q.payShare({ currentTarget: { dataset: { id: 94 } } })
+  await tick()
+  q.onHide(); await q.onShow()
+  await q.payShare({ currentTarget: { dataset: { id: 94 } } })
+  assert.equal(pay2, 1, 'duplicate pay must not be submitted')
+  gate2.resolve()
+  await payFirst
+  assert.equal(pay2, 1)
+  assert.equal(q.data.shareBusyId, null)
+})
+
+test('R25 completion or failure while hidden releases the lock for the next visit', async () => {
+  login('a1')
+  let cancelCalls = 0, fail = false
+  const gates = []
+  mocks({ orders: async () => ok({ items: [], hasMore: false }), shares: async () => ok([share(95, { status: 'PENDING_PAYMENT' })]) })
+  shareApi.cancelShareOrder = async () => {
+    cancelCalls++
+    const gate = deferred(); gates.push(gate); await gate.promise
+    if (fail) throw new Error('offline')
+    return ok(share(95, { status: 'CANCELLED' }))
+  }
+  const p = page()
+  await p.refresh()
+  const first = p.cancelShare({ currentTarget: { dataset: { id: 95 } } })
+  await tick()
+  p.onHide()
+  gates[0].resolve() // completes while hidden
+  await first
+  assert.equal(p.data.shareBusyId, null)
+  await p.onShow()
+  const second = p.cancelShare({ currentTarget: { dataset: { id: 95 } } })
+  await tick()
+  assert.equal(cancelCalls, 2, 'a fresh tap after completion is a new action')
+  fail = true
+  p.onHide()
+  gates[1].resolve() // fails while hidden
+  await second
+  assert.equal(p.data.shareBusyId, null, 'failure while hidden also releases')
+  await p.onShow()
+  assert.equal(p.data.shareBusyId, null)
+  // User cancelling the modal releases immediately.
+  modalImpl = o => o.success({ confirm: false })
+  await p.cancelShare({ currentTarget: { dataset: { id: 95 } } })
+  assert.equal(cancelCalls, 2, 'modal cancel submits nothing')
+  assert.equal(p.data.shareBusyId, null)
+  modalImpl = o => o.success({ confirm: true })
+  const third = p.cancelShare({ currentTarget: { dataset: { id: 95 } } })
+  await tick()
+  assert.equal(cancelCalls, 3, 'tap after modal cancel works again')
+  fail = false
+  gates[2].resolve()
+  await third
+  assert.equal(p.data.shareBusyId, null)
+})
+
+test('R31 account switch: old write neither blocks nor releases the new session lock', async () => {
+  login('a1')
+  let cancelCalls = 0
+  const gates = []
+  mocks({ orders: async () => ok({ items: [], hasMore: false }), shares: async () => ok([share(96, { status: 'PENDING_PAYMENT' })]) })
+  shareApi.cancelShareOrder = async () => {
+    cancelCalls++
+    const gate = deferred(); gates.push(gate); await gate.promise
+    return ok(share(96, { status: 'CANCELLED' }))
+  }
+  const p = page()
+  await p.refresh()
+  const oldWrite = p.cancelShare({ currentTarget: { dataset: { id: 96 } } })
+  await tick()
+  assert.equal(cancelCalls, 1)
+  login('b1') // switch account while A's cancel is in flight
+  await p.refresh()
+  assert.equal(p.data.shareBusyId, null, "previous account's lock does not disable new account")
+  const newWrite = p.cancelShare({ currentTarget: { dataset: { id: 96 } } })
+  await tick()
+  assert.equal(cancelCalls, 2, 'new session may act on its own order')
+  assert.equal(p.data.shareBusyId, 96)
+  gates[0].resolve() // A settles late
+  await oldWrite
+  assert.equal(p.data.shareBusyId, 96, "old completion must not release the new lock")
+  await p.cancelShare({ currentTarget: { dataset: { id: 96 } } })
+  assert.equal(cancelCalls, 2, 'new session duplicate still blocked')
+  gates[1].resolve()
+  await newWrite
+  assert.equal(p.data.shareBusyId, null)
+  assert.equal(cancelCalls, 2)
+})
+
+// ---- V5 A v2 (Issue #99 same-round formal authority) ----
+test('R24 v2 first concurrent SHIPPED vs converted WAIT_SHIP never downgrades, either arrival order', async () => {
+  for (const shareFirst of [true, false]) {
+    login('a1')
+    const fo = deferred(), sh = deferred()
+    let orderCalls = 0, shareCalls = 0, phase = 0
+    mocks({
+      orders: f => phase === 0 ? (orderCalls++, fo.promise)
+        : ok({ items: f === 'SHIPPED' ? [formal(1, 'SHIPPED')] : [], hasMore: false }),
+      shares: () => { shareCalls++; return sh.promise },
+    })
+    const p = page()
+    const pending = p.refresh()
+    if (shareFirst) {
+      sh.resolve(ok([converted(1, 'WAIT_SHIP')]))
+      await tick()
+      fo.resolve(ok({ items: [formal(1, 'SHIPPED')], hasMore: false }))
+    } else {
+      fo.resolve(ok({ items: [formal(1, 'SHIPPED')], hasMore: false }))
+      await tick()
+      sh.resolve(ok([converted(1, 'WAIT_SHIP')]))
+    }
+    await pending
+    assert.deepEqual(keys(p), ['SHARE:1'], 'same order shown once')
+    assert.deepEqual(labels(p), ['已发货'], 'same-round formal SHIPPED wins over converted WAIT_SHIP')
+    assert.equal(p.data.displayItems[0].category, 'SHIPPED')
+    assert.equal(p.data.shareOrders[0].formalCategory, 'SHIPPED', 'retained share card reconciled, not left as wait-ship')
+    assert.deepEqual([orderCalls, shareCalls], [1, 1], 'no bounded verification re-read is needed or made')
+    // Classification follows the formal state across tab switches.
+    phase = 1
+    await p.selectFilter({ currentTarget: { dataset: { filter: 'WAIT_SHIP' } } })
+    assert.deepEqual(p.data.displayItems, [], 'shipped order leaves WAIT_SHIP')
+    await p.selectFilter({ currentTarget: { dataset: { filter: 'SHIPPED' } } })
+    assert.deepEqual(keys(p), ['SHARE:1'])
+    assert.deepEqual(labels(p), ['已发货'])
+  }
+})
+
+test('R24 v2 same-round formal CLOSED / refunded wins over converted WAIT_SHIP', async () => {
+  const cases = [
+    [formal(2, 'CLOSED'), converted(2, 'WAIT_SHIP'), '已关闭', 'CLOSED'],
+    [formal(3, 'AFTERSALE', { orderStatus: 'REFUNDED' }), converted(3, 'WAIT_SHIP'), '已全额退款', 'AFTERSALE'],
+  ]
+  for (const [row, card, label, category] of cases) {
+    login('a1')
+    mocks({
+      orders: async f => ok({ items: f === 'ALL' || f === category ? [row] : [], hasMore: false }),
+      shares: async () => ok([card]),
+    })
+    const p = page()
+    await p.refresh()
+    assert.equal(p.data.displayItems.length, 1, 'same order once')
+    assert.deepEqual(labels(p), [label])
+    assert.equal(p.data.displayItems[0].category, category)
+    await p.selectFilter({ currentTarget: { dataset: { filter: 'WAIT_SHIP' } } })
+    assert.deepEqual(p.data.displayItems, [], label + ' order leaves WAIT_SHIP')
+    if (category === 'AFTERSALE') {
+      await p.selectFilter({ currentTarget: { dataset: { filter: 'AFTERSALE' } } })
+      assert.deepEqual(labels(p), ['已全额退款'], 'refund retained under refund tab')
+      assert.equal(p.data.displayItems.length, 1)
+    }
+  }
+})
+
+test('R24 v2 later single-stream re-read wins: share refund after ship, formal close after wait', async () => {
+  login('a1')
+  let shareCall = 0
+  mocks({
+    orders: async f => ok({ items: f === 'WAIT_SHIP' ? [] : [formal(4, 'SHIPPED')], hasMore: false }),
+    shares: async () => { shareCall++; return ok([converted(4, shareCall === 1 ? 'WAIT_SHIP' : 'AFTERSALE')]) },
+  })
+  const p = page()
+  await p.refresh()
+  assert.deepEqual(labels(p), ['已发货'], 'same round: formal wins first')
+  await p.retryShare() // subsequent re-read: a newer round than the formal row
+  assert.deepEqual(keys(p), ['SHARE:4'])
+  assert.deepEqual(labels(p), ['已全额退款'], 'later share re-read showing refund wins')
+  assert.equal(p.data.displayItems[0].category, 'AFTERSALE')
+  await p.selectFilter({ currentTarget: { dataset: { filter: 'WAIT_SHIP' } } })
+  assert.deepEqual(p.data.displayItems, [])
+
+  login('a1')
+  let orderCall = 0
+  mocks({
+    orders: async f => {
+      if (f === 'WAIT_SHIP') return ok({ items: [], hasMore: false })
+      orderCall++; return ok({ items: [formal(5, orderCall === 1 ? 'WAIT_SHIP' : 'CLOSED')], hasMore: false })
+    },
+    shares: async () => ok([converted(5, 'WAIT_SHIP')]),
+  })
+  const q = page()
+  await q.refresh()
+  assert.deepEqual(labels(q), ['已付款，待发货'])
+  await q.retryFormal() // subsequent formal re-read
+  assert.deepEqual(keys(q), ['SHARE:5'])
+  assert.deepEqual(labels(q), ['已关闭'], 'later formal re-read wins over retained share card')
+  await q.selectFilter({ currentTarget: { dataset: { filter: 'WAIT_SHIP' } } })
+  assert.deepEqual(q.data.displayItems, [], 'closed order leaves WAIT_SHIP and does not revive')
+})
+
+test('R24 v2 share retry overlapping in-flight formal joins its round and cannot downgrade', async () => {
+  login('a1')
+  const fo = deferred()
+  let shareCall = 0
+  mocks({
+    orders: () => fo.promise,
+    shares: async () => { shareCall++; if (shareCall === 1) throw new Error('offline'); return ok([converted(6, 'WAIT_SHIP')]) },
+  })
+  const p = page()
+  const pending = p.refresh()
+  await tick(); await tick()
+  assert.equal(p.data.shareLoading, false, 'share side settled failed, formal still in flight')
+  await p.retryShare() // overlaps the in-flight formal snapshot
+  assert.deepEqual(labels(p), ['已付款，待发货'], 'only the share card is available so far')
+  fo.resolve(ok({ items: [formal(6, 'SHIPPED')], hasMore: false }))
+  await pending
+  assert.deepEqual(keys(p), ['SHARE:6'])
+  assert.deepEqual(labels(p), ['已发货'], 'overlapping retry is same-round, formal wins')
+})
+
+test('R24 v2 superseded refresh responses stay inert after a newer refresh', async () => {
+  login('a1')
+  const fo = deferred(), sh = deferred()
+  let phase = 0
+  mocks({
+    orders: () => phase === 0 ? fo.promise : ok({ items: [formal(7, 'SHIPPED')], hasMore: false }),
+    shares: () => phase === 0 ? sh.promise : ok([converted(7, 'WAIT_SHIP')]),
+  })
+  const p = page()
+  const first = p.refresh()
+  phase = 1
+  await p.refresh()
+  assert.deepEqual(labels(p), ['已发货'])
+  fo.resolve(ok({ items: [formal(7, 'WAIT_SHIP')], hasMore: false }))
+  sh.resolve(ok([converted(7, 'WAIT_SHIP')]))
+  await first
+  assert.deepEqual(keys(p), ['SHARE:7'], 'old responses add no duplicate')
+  assert.deepEqual(labels(p), ['已发货'], 'old WAIT_SHIP responses do not roll back SHIPPED')
+})
+
+test('R24 v2 buildDisplay round rules: same round formal, later round either stream, dedup retained', () => {
+  const row = (category, streamRound, extra = {}) => ({
+    ...formal(8, category, extra), streamRound,
+    statusLabel: category, dateText: '2026-12-01 10:00:01', createdAtFull: '2026-12-01 10:00:01',
+  })
+  const card = (formalCategory, streamRound) => ({
+    id: 8, status: 'PAID', salesOrderNo: 'ORDER-8', formalCategory, streamRound,
+    formalOrderStatus: formalCategory === 'AFTERSALE' ? 'REFUNDED' : 'PAID',
+    statusLabel: '已付款，待发货', createdAtFull: '2026-12-01 10:00:59',
+  })
+  // Same round, duplicate share rows: formal SHIPPED once.
+  let display = orderList.buildDisplay([row('SHIPPED', 2)], [card('WAIT_SHIP', 2), card('WAIT_SHIP', 2)], 'ALL')
+  assert.equal(display.length, 1)
+  assert.equal(display[0].category, 'SHIPPED')
+  assert.deepEqual(orderList.buildDisplay([row('SHIPPED', 2)], [card('WAIT_SHIP', 2)], 'WAIT_SHIP'), [])
+  // Later share round: refund wins over older formal SHIPPED.
+  display = orderList.buildDisplay([row('SHIPPED', 2)], [card('AFTERSALE', 3)], 'ALL')
+  assert.equal(display.length, 1)
+  assert.equal(display[0].statusLabel, '已全额退款')
+  // Later formal round: CLOSED wins over older share WAIT_SHIP.
+  display = orderList.buildDisplay([row('CLOSED', 4)], [card('WAIT_SHIP', 3)], 'ALL')
+  assert.equal(display.length, 1)
+  assert.equal(display[0].category, 'CLOSED')
+  assert.equal(display[0].statusLabel, '已关闭')
+})
+
+test('R24 v2 concurrent paging round: formal page SHIPPED wins over share page WAIT_SHIP duplicate', async () => {
+  login('a1')
+  mocks({
+    orders: async (f, cursor) => !cursor
+      ? ok({ items: [formal(60, 'WAIT_SHIP')], hasMore: true, nextCursor: '60' })
+      : ok({ items: [formal(60, 'SHIPPED')], hasMore: false }),
+    shares: async beforeId => !beforeId
+      ? ok([converted(60, 'WAIT_SHIP'), ...Array.from({ length: 20 }, (_, i) => share(59 - i))])
+      : ok([converted(60, 'WAIT_SHIP')]),
+  })
+  const p = page()
+  await p.refresh()
+  assert.equal(p.data.displayItems.find(x => x.salesOrderNo === 'ORDER-60').category, 'WAIT_SHIP')
+  await p.loadMore() // both streams page in one round, both repeat order 60
+  const shown = p.data.displayItems.filter(x => x.salesOrderNo === 'ORDER-60' || x.orderNo === 'ORDER-60')
+  assert.equal(shown.length, 1, 'paged duplicate shown once')
+  assert.equal(shown[0].category, 'SHIPPED', 'same paging round: formal wins')
+  assert.equal(shown[0].statusLabel, '已发货')
+  assert.equal(p.data.shareOrders.find(x => x.id === 60).formalCategory, 'SHIPPED', 'retained card reconciled')
+  assert.equal(new Set(keys(p)).size, keys(p).length, 'no duplicate keys after paging')
+})
+
+test('R25 v2 reject-price in flight survives hide/show without duplicate cancel', async () => {
+  login('a1')
+  let cancelCalls = 0
+  const gate = deferred()
+  const raw = share(97, { status: 'PRICE_CONFIRMING', amountInput: 80, amountApproved: 90, freight: 5, paidAmount: 80 })
+  mocks({ orders: async () => ok({ items: [], hasMore: false }), shares: async () => ok([raw]) })
+  shareApi.cancelShareOrder = async () => { cancelCalls++; await gate.promise; return ok({ ...raw, status: 'CANCELLED' }) }
+  const p = page()
+  await p.refresh()
+  const first = p.confirmPrice({ currentTarget: { dataset: { id: 97, accept: 'false' } } })
+  await tick()
+  assert.equal(cancelCalls, 1)
+  p.onHide(); await p.onShow()
+  assert.equal(p.data.shareBusyId, 97, 'busy marker restored after hide/show')
+  await p.confirmPrice({ currentTarget: { dataset: { id: 97, accept: 'false' } } })
+  await p.cancelShare({ currentTarget: { dataset: { id: 97 } } })
+  assert.equal(cancelCalls, 1, 'duplicate reject/cancel must not be submitted')
+  gate.resolve()
+  await first
+  assert.equal(cancelCalls, 1)
+  assert.equal(p.data.shareBusyId, null, 'lock released on completion')
 })

@@ -663,6 +663,7 @@ class OrderExportEligibilityIntegrationTest {
                 new AdminOrderExportController.ExportRequest(null, null, "CSV", ids, false));
         assertEquals("1", response.getHeaders().getFirst("X-Export-Order-Count"));
         assertEquals("999", response.getHeaders().getFirst("X-Export-Skipped-Count"));
+        assertEquals("1", response.getHeaders().getFirst("X-Export-Skipped-Truncated"));
         String header = response.getHeaders().getFirst("X-Export-Skipped");
         assertNotNull(header);
         int headerBytes = header.getBytes(StandardCharsets.UTF_8).length;
@@ -989,6 +990,7 @@ class OrderExportEligibilityIntegrationTest {
                         b.ids(), reexport));
         assertEquals("1", response.getHeaders().getFirst("X-Export-Order-Count"));
         assertEquals("999", response.getHeaders().getFirst("X-Export-Skipped-Count"));
+        assertEquals("1", response.getHeaders().getFirst("X-Export-Skipped-Truncated"));
         String header = response.getHeaders().getFirst("X-Export-Skipped");
         assertNotNull(header);
         int headerBytes = header.getBytes(StandardCharsets.UTF_8).length;

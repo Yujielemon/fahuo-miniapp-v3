@@ -189,11 +189,16 @@ test('reorder, removal and re-add keep state on the same packageId', async () =>
 test('failure keeps error, blocks retry during cooldown, retry succeeds after expiry', async () => {
   const p = setup([parcel(1)])
   await p.onShow()
-  handlers.refreshPackageShipment = (o, id) => { refreshCalls.push(id); return Promise.reject(new Error('网络失败')) }
+  // Unknown outcome (network failure) where the re-read proves the server
+  // claimed the query: the 60s cooldown stands. The not-accepted and
+  // re-read-failure variants live in test-miniapp-logistics-v5.cjs.
+  const networkError = new Error('网络失败'); networkError.networkFailure = true
+  handlers.refreshPackageShipment = (o, id) => { refreshCalls.push(id); return Promise.reject(networkError) }
+  currentOrder = orderOf([parcel(1, { cooldown: 60 })])
   await p.refreshPackage(tap(1))
   assert.equal(byId(p, 1).refreshing, false)
   assert.match(byId(p, 1).refreshError, /网络失败/)
-  assert.equal(byId(p, 1).cooldown, 60, 'failed query still starts the 60s cooldown')
+  assert.equal(byId(p, 1).cooldown, 60, 'server-claimed failed query keeps the 60s cooldown')
   await p.refreshPackage(tap(1))
   assert.deepEqual(refreshCalls, [1], 'no retry during cooldown')
   advance(59)
