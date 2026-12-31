@@ -64,7 +64,11 @@ public class AdminOrderExportController {
                         .filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
                 .header("X-Export-Batch-No", file.batchNo())
                 .header("X-Export-Order-Count", String.valueOf(file.orderCount()))
-                .header("X-Export-Skipped-Count", String.valueOf(file.skipped().size()));
+                .header("X-Export-Skipped-Count", String.valueOf(file.skipped().size()))
+                // Explicit even when nothing was skipped, so the admin page
+                // can tell "detail complete" from "stats header missing".
+                .header("X-Export-Skipped-Truncated",
+                        OrderExportService.skippedDetailTruncated(file.skipped()) ? "1" : "0");
         if (!file.skipped().isEmpty()) {
             // Bounded to OrderExportService.MAX_SKIPPED_HEADER_BYTES: plain
             // ASCII id:code pairs when they fit, otherwise exact total +

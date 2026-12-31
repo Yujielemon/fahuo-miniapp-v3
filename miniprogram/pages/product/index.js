@@ -172,7 +172,11 @@ Page({
   const quantity=this.data.quantity,activity=this.data.livestreamActivityId||null
   const epoch=getSessionEpoch(),scope=JSON.stringify([String(sku.id),quantity,activity])
   this._quoteToken=getAccessToken()
-  if(this._pendingAdd&&(this._pendingAdd.epoch!==epoch||buyNow||this._pendingAdd.scope!==scope)){
+  // A pending key belongs to the session that created it. After an account
+  // switch it must neither block nor be reused by the new account; within
+  // the same session an unknown result still blocks a different scope.
+  if(this._pendingAdd&&this._pendingAdd.epoch!==epoch)this._pendingAdd=null
+  if(this._pendingAdd&&(buyNow||this._pendingAdd.scope!==scope)){
    wx.showModal({title:'请先核实上一笔加购',content:'上一次加购结果尚未确认，请进入购物车核实后再进行新操作。',confirmText:'去购物车',success:r=>{if(r.confirm){this._pendingAdd=null;this.goCart()}}});return
   }
   if(!buyNow&&!this._pendingAdd)this._pendingAdd={epoch,scope,key:requestKey()}

@@ -2,7 +2,8 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { UploadFile } from 'element-plus'
-import { orderExportApi, type OrderExportBatch, type TrackingImportResult } from '../../api/share'
+import { orderExportApi, type ExportFeedback, type OrderExportBatch, type TrackingImportResult } from '../../api/share'
+import { exportFeedbackMessage, exportSkipReasonLabel } from '../../utils/exportFeedback'
 import { getErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/auth'
 
@@ -15,6 +16,8 @@ function todayShanghai(): string {
 const today = todayShanghai()
 const form = reactive({ date: today, source: '', format: 'XLSX', reexport: false })
 const exporting = ref(false)
+const exportResult = ref<ExportFeedback | null>(null)
+const exportMessage = ref('')
 const importing = ref(false)
 const importResult = ref<TrackingImportResult | null>(null)
 
@@ -33,15 +36,24 @@ async function loadHistory() {
 async function doExport() {
   if (!form.date) { ElMessage.warning('请选择日期'); return }
   exporting.value = true
+  exportResult.value = null; exportMessage.value = ''
   try {
-    await orderExportApi.exportOrders({
+    const result = await orderExportApi.exportOrders({
       date: form.date,
       source: form.source || undefined,
       format: form.format, reexport: form.reexport,
     })
-    ElMessage.success('导出完成，文件已下载')
+    exportResult.value = result
+    exportMessage.value = exportFeedbackMessage(result, form.reexport)
+    if (result.skippedCount === null || result.skippedCount > 0 || result.orderCount === null)
+      ElMessage.warning('导出完成，但有订单被跳过或统计未知，请看下方明细')
+    else ElMessage.success(`导出完成：实际导出 ${result.orderCount} 单，文件已下载`)
     await loadHistory()
-  } catch (e) { ElMessage.error(getErrorMessage(e)) } finally { exporting.value = false }
+  } catch (e) {
+    // 无可导出/下载失败：后端错误信息含跳过原因汇总；刷新历史核对是否已生成批次。
+    ElMessage.error(getErrorMessage(e))
+    await loadHistory()
+  } finally { exporting.value = false }
 }
 async function onImportFile(file: UploadFile) {
   if (!file.raw) return
@@ -78,6 +90,21 @@ onMounted(loadHistory)
       <el-form-item><el-checkbox v-model="form.reexport">包含已导出（重新导出）</el-checkbox></el-form-item>
       <el-button v-if="auth.hasPermission('ORDER_EXPORT')" type="primary" :loading="exporting" @click="doExport">导出并下载</el-button>
     </el-form>
+
+    <template v-if="exportResult">
+      <el-alert
+        :title="exportMessage"
+        :type="exportResult.skippedCount === 0 && exportResult.orderCount !== null ? 'success' : 'warning'"
+        :closable="false" style="margin-top: 12px"
+      />
+      <el-table v-if="exportResult.skipped.length" :data="exportResult.skipped" style="margin-top: 10px">
+        <el-table-column prop="orderId" label="订单ID" width="140" />
+        <el-table-column label="跳过原因" min-width="260">
+          <template #default="{ row }">{{ exportSkipReasonLabel(row.code) }}（{{ row.code }}）</template>
+        </el-table-column>
+      </el-table>
+      <div v-if="exportResult.truncated" class="el-upload__tip">跳过明细已截断，上表仅为前部部分订单；总数与分原因计数汇总见上方提示。操作日志同样限长，也只能看到汇总与部分明细，看不到完整名单。</div>
+    </template>
 
     <el-divider content-position="left">单号回填</el-divider>
     <el-upload

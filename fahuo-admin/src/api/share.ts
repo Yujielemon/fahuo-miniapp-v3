@@ -1,6 +1,9 @@
 import type { AxiosResponse } from 'axios'
 import { http } from './http'
 import type { ApiResponse } from './types'
+import { parseExportFeedback, type ExportFeedback } from '../utils/exportFeedback'
+
+export type { ExportFeedback }
 
 // 接口前缀与现有封装一致：baseURL 已含 /api，此处写 /v1/admin/...
 export interface PageResult<T> { items: T[]; total: number; page?: number; pageSize?: number }
@@ -134,24 +137,32 @@ export const shareOrderApi = {
 }
 
 export const orderExportApi = {
-  // 导出文件：后端直接返回文件流时触发下载；返回 JSON（含 downloadUrl）时打开链接
-  async exportOrders(payload: { date: string; source?: string; format?: string; orderIds?: number[]; reexport?: boolean }): Promise<void> {
+  // 导出文件：后端直接返回文件流时触发下载；返回 JSON（含 downloadUrl）时打开链接。
+  // 返回响应头里的真实导出/跳过统计（缺失为 null，未知不虚报 0），页面据此反馈。
+  async exportOrders(payload: { date: string; source?: string; format?: string; orderIds?: number[]; reexport?: boolean }): Promise<ExportFeedback> {
     const response = await http.post('/v1/admin/orders/export', payload, { responseType: 'blob', timeout: 60000 })
     const contentType = String(response.headers['content-type'] || '')
     if (contentType.includes('application/json')) {
       const text = await (response.data as Blob).text()
       const parsed = JSON.parse(text) as ApiResponse<{ downloadUrl?: string; fileName?: string }>
       if (parsed.code !== 'SUCCESS') throw new Error(parsed.message || '导出失败')
-      if (parsed.data?.downloadUrl) { window.open(parsed.data.downloadUrl, '_blank'); return }
+      if (parsed.data?.downloadUrl) {
+        const opened = window.open(parsed.data.downloadUrl, '_blank')
+        if (!opened) throw new Error('导出已生成但浏览器拦截了下载窗口，请核对导出历史后重试')
+        return parseExportFeedback(response.headers as Record<string, unknown>)
+      }
       throw new Error('导出已生成，请在导出历史中下载')
     }
     const disposition = String(response.headers['content-disposition'] || '')
     const match = disposition.match(/filename\*?=(?:UTF-8'')?"?([^";]+)"?/i)
     const fileName = match ? decodeURIComponent(match[1]) : `orders-export-${payload.date}.xlsx`
+    if (!(response.data as Blob).size) throw new Error('导出文件为空，下载失败，请核对导出历史后重试')
     const url = URL.createObjectURL(response.data as Blob)
     const a = document.createElement('a')
-    a.href = url; a.download = fileName; a.click()
-    URL.revokeObjectURL(url)
+    a.href = url; a.download = fileName
+    document.body.appendChild(a); a.click(); a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    return parseExportFeedback(response.headers as Record<string, unknown>)
   },
   async history(params: { page: number; pageSize: number }): Promise<PageResult<OrderExportBatch>> {
     return unwrap(await http.get<ApiResponse<PageResult<OrderExportBatch>>>('/v1/admin/orders/export/batches', { params }))

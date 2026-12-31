@@ -15,15 +15,49 @@ Page({
  // Same-session 401 rotation keeps the epoch: accept the current result
  // and adopt the rotated token. Switch/logout bump the epoch: discard
  // old-account data, end loading, and re-read under the new session.
+ // Synchronously drop everything that belongs to a previous session:
+ // order, case, timeline and the return-carrier/tracking inputs. Runs
+ // before any queueing, so a switch/logout never leaves the old account
+ // on screen while an old write is still in flight.
+ _clearSessionData(extra){
+  this._token=null;this._epoch=null
+  this.setData({order:null,caseData:null,events:[],canApply:false,applyText:'申请售后',
+   timelineError:'',returnIndex:0,returnTracking:'',...(extra||{})})
+ },
+ _isolateStaleSession(){
+  if(this._epoch!=null&&(this._epoch!==getSessionEpoch()||!getAccessToken())){
+   this._clearSessionData({busy:false})
+   return true
+  }
+  return false
+ },
  _sessionChanged(seq,silent){
   if(seq!==this._seq||this._hidden)return
-  this._token=null;this._epoch=null
-  this.setData({order:null,caseData:null,events:[],canApply:false,busy:false,loading:false,error:getAccessToken()?'':'请先微信登录'})
+  this._clearSessionData({busy:false,loading:false,error:getAccessToken()?'':'请先微信登录'})
   if(getAccessToken())return this.load(silent)
  },
- async load(silent){
+ async load(silent,fromAction){
+  // Session isolation first, synchronously, before any queueing: after a
+  // switch/logout the old account's data is gone even if its write has
+  // not settled yet, and the new session reads immediately.
+  this._isolateStaleSession()
+  // A refresh requested while a same-session write is in flight must not
+  // read pre-write state and then swallow the write result. Queue it; the
+  // action drains its own session's queue after it settles (success
+  // already reloads fresh state). A write from a previous session never
+  // queues the new session behind it: that is what deadlocked the
+  // post-submit reload, whose _sessionChanged re-read queued behind the
+  // very action awaiting it.
+  if(!fromAction&&this._writeInFlight&&this._writeEpoch===getSessionEpoch()){
+   const epoch=getSessionEpoch()
+   return new Promise(resolve=>{
+    (this._queuedRefreshResolvers=this._queuedRefreshResolvers||[]).push({epoch,resolve})
+    this._refreshQueued=true
+   })
+  }
   const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken(),epoch=getSessionEpoch()
-  if(!this.orderNo||!token){this._token=null;this._epoch=null;this.setData({loading:false,order:null,caseData:null,events:[],canApply:false,error:!token?'请先微信登录':'缺少订单编号'});return}
+  this._lastLoadEpoch=epoch
+  if(!this.orderNo||!token){this._clearSessionData({loading:false,error:!token?'请先微信登录':'缺少订单编号'});return}
   const quiet=silent===true
   this.setData({loading:!quiet,error:'',timelineError:''})
   const stale=()=>seq!==this._seq||this._hidden
@@ -61,7 +95,7 @@ Page({
   }catch(e){
    if(stale())return
    if(epoch!==getSessionEpoch()){
-    if(e&&e.authExpired&&!getAccessToken()){this._token=null;this._epoch=null;this.setData({loading:false,order:null,caseData:null,events:[],canApply:false,error:'登录状态已失效，请重新登录'});return}
+    if(e&&e.authExpired&&!getAccessToken()){this._clearSessionData({busy:false,loading:false,error:'登录状态已失效，请重新登录'});return}
     return this._sessionChanged(seq,quiet)
    }
    this.setData({loading:false,error:e.message||'售后信息读取失败'})
@@ -70,25 +104,46 @@ Page({
  async action(suffix,data,successText){
   // Data was loaded under this._epoch; rotation keeps it, switch/logout
   // must never submit the old account's case under the new session.
-  if(this.data.busy||!this.data.order||this._epoch==null||this._epoch!==getSessionEpoch()||!getAccessToken())return
-  const epoch=getSessionEpoch(),seq=this._seq,writeSeq=(this._writeSeq||0)+1;this._writeSeq=writeSeq;this._activeWriteSeq=writeSeq
+  if(this.data.busy||(this._writeInFlight&&this._writeEpoch===getSessionEpoch())||!this.data.order||this._epoch==null||this._epoch!==getSessionEpoch()||!getAccessToken())return
+  const epoch=getSessionEpoch(),writeSeq=(this._writeSeq||0)+1;this._writeSeq=writeSeq;this._activeWriteSeq=writeSeq
+  this._writeInFlight=true;this._writeEpoch=epoch
   this._token=getAccessToken()
   this.setData({busy:true})
+  let succeeded=false
   try{
    const r=await aftersale(this.orderNo,'POST',data,suffix)
    if(!r||r.code!=='SUCCESS')throw Error(r&&r.message||'操作失败')
-   if(this._hidden||epoch!==getSessionEpoch()||seq!==this._seq)return
+   if(this._hidden||epoch!==getSessionEpoch())return
+   succeeded=true
    wx.showToast({title:successText,icon:'success'})
-   await this.load(true)
+   await this.load(true,true)
   }catch(e){
-   if(this._hidden||seq!==this._seq)return
+   if(this._hidden)return
    if(epoch!==getSessionEpoch()){
     if(e&&e.authExpired&&!getAccessToken())wx.showToast({title:'登录状态已失效，请重新登录后核对售后状态',icon:'none'})
     return
    }
    wx.showToast({title:e.message||'操作失败，请刷新核实',icon:'none'})
   }
-  finally{if(writeSeq===this._activeWriteSeq&&!this._hidden)this.setData({busy:false})}
+  finally{
+   if(writeSeq===this._activeWriteSeq){this._writeInFlight=false;this._writeEpoch=null}
+   if(writeSeq===this._activeWriteSeq&&!this._hidden)this.setData({busy:false})
+   // Drain only this session's queued refreshes. Reload when a queued
+   // same-session refresh still needs post-write truth (success already
+   // reloaded it), or when the session changed and nobody has read under
+   // the new session yet, so old-account data never stays up. If the new
+   // session already read, settling the old write must not reload over
+   // it. Never replay the write.
+   const entries=this._queuedRefreshResolvers||[]
+   const mine=entries.filter(e=>e.epoch===epoch)
+   this._queuedRefreshResolvers=entries.filter(e=>e.epoch!==epoch)
+   this._refreshQueued=this._queuedRefreshResolvers.length>0
+   const resolveMine=()=>mine.forEach(e=>e.resolve())
+   const needReload=!this._hidden&&((mine.length>0&&!succeeded&&epoch===getSessionEpoch())
+    ||(epoch!==getSessionEpoch()&&this._lastLoadEpoch!==getSessionEpoch()))
+   if(needReload)this.load(false).then(resolveMine,resolveMine)
+   else resolveMine()
+  }
  },
  async submit(){
   if(!this.data.canApply||this.data.busy)return

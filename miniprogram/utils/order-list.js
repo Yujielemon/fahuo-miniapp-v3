@@ -20,11 +20,31 @@ function decorate(row){
  if(row.category==='AFTERSALE'&&row.orderStatus!=='REFUNDED')status='退款/售后记录'
  return {...row,statusLabel:status,payableText:money(row.payableAmount),paidText:money(row.paidAmount),dateText:String(row.createdAt||'').replace('T',' ').slice(0,19),createdAtFull:String(row.createdAt||'').replace('T',' ')}
 }
-function merge(old,rows){const seen=new Set(old.map(x=>x.orderNo));return [...old,...rows.map(decorate).filter(x=>{if(seen.has(x.orderNo))return false;seen.add(x.orderNo);return true})]}
+// Duplicate IDs update in place (R24): a later page / retry row for
+// an order already listed replaces the stale row at its original
+// position instead of being dropped, so a status change seen on an
+// overlapping page is never masked by the first copy. Position is kept
+// (R32) while the data is refreshed; sorting uses creation time, which
+// does not change for the same order.
+function merge(old,rows){
+ const byNo=new Map((old||[]).map(x=>[x.orderNo,x]))
+ for(const row of rows||[]){const item=decorate(row);byNo.set(item.orderNo,item)}
+ return [...byNo.values()]
+}
 function mergeShares(old,rows){
- const byId=new Map(old.map(x=>[String(x.id),x]))
- for(const row of rows)if(row&&row.id!=null&&!byId.has(String(row.id)))byId.set(String(row.id),row)
+ const byId=new Map((old||[]).map(x=>[String(x.id),x]))
+ for(const row of rows||[])if(row&&row.id!=null)byId.set(String(row.id),row)
  return [...byId.values()]
+}
+// Later duplicate wins, first position kept (same rule as merge).
+function dedupLater(rows,keyOf){
+ const byKey=new Map(),rest=[]
+ for(const row of rows||[]){
+  const key=row?keyOf(row):null
+  if(key==null){rest.push(row);continue}
+  byKey.set(key,row)
+ }
+ return [...byKey.values(),...rest]
 }
 // A converted share card follows its formal order (F06): the backend
 // joins the formal order and returns its category, so a shipped /
@@ -62,22 +82,53 @@ function shareStatusLabel(share){
 // yield to the formal card when that is present. Sorting is by original
 // creation time at full precision, then a stable kind/id key, so the
 // result does not depend on which stream answered first.
+//
+// Freshness (R24): each row may carry streamRound, the read round that
+// produced it. Both streams of one concurrent first read (refresh /
+// load-more paging) share a round: their snapshots have no inherent
+// order -- either may have been processed first server-side -- so the
+// formal row, the direct source for formal state, wins a same-round
+// conflict and a converted WAIT_SHIP card never downgrades a formal
+// SHIPPED / CLOSED / refunded order from the same round, whichever
+// response arrives first. A later single-stream re-read (retry /
+// category switch) is a new, higher round and wins over the other
+// stream's older round, so a formal retry returning SHIPPED is not
+// covered by a share card cached as WAIT_SHIP, a share re-read showing
+// a refund wins over an older formal row, and a late older response
+// never rolls a newer state back. Missing rounds let the formal row
+// win. The effective category also drives filtering, so the card
+// leaves WAIT_SHIP once the formal order has shipped.
 function buildDisplay(items,shareOrders,filterKey){
- const formalByNo=new Map((items||[]).map(x=>[x.orderNo,x]))
+ const formalRows=dedupLater(items,x=>x.orderNo||null)
+ const formalByNo=new Map(formalRows.map(x=>[x.orderNo,x]))
  const displayedShareNos=new Set()
  const shares=[]
- for(const share of shareOrders||[]){
-  const category=shareCategory(share)
+ for(const share of dedupLater(shareOrders,x=>x.id!=null?String(x.id):null)){
+  const formal=share.salesOrderNo?formalByNo.get(share.salesOrderNo):null
+  let effective=share,category=shareCategory(share),formalWins=false
+  if(formal){
+   const formalRound=Number(formal.streamRound),shareRound=Number(share.streamRound)
+   formalWins=!Number.isFinite(formalRound)||!Number.isFinite(shareRound)||formalRound>=shareRound
+   if(formalWins&&formal.category){
+    effective={...share,formalCategory:formal.category,
+     formalOrderStatus:formal.orderStatus||share.formalOrderStatus,
+     formalPaymentStatus:formal.paymentStatus||share.formalPaymentStatus,
+     formalFulfillmentStatus:formal.fulfillmentStatus||share.formalFulfillmentStatus}
+    category=shareCategory(effective)||formal.category
+   }
+  }
   const unknownConverted=!!share.salesOrderNo&&!category
-  if(unknownConverted&&formalByNo.has(share.salesOrderNo))continue
+  if(unknownConverted&&formal)continue
   if(filterKey!=='ALL'&&category!==filterKey)continue
   if(share.salesOrderNo)displayedShareNos.add(share.salesOrderNo)
-  shares.push({...share,kind:'SHARE',key:'S'+share.id,category,
-   shareStatusLabel:share.statusLabel,statusLabel:shareStatusLabel(share),
+  shares.push({...effective,kind:'SHARE',key:'S'+share.id,category,
+   shareStatusLabel:share.statusLabel,
+   statusLabel:formalWins&&formal&&formal.deadlineElapsed&&formal.statusLabel?formal.statusLabel:shareStatusLabel(effective),
    sortTime:sortKey(share.createdAtFull||share.createdAtText||'')})
  }
- const orders=(items||[])
+ const orders=formalRows
   .filter(x=>!displayedShareNos.has(x.orderNo))
+  .filter(x=>filterKey==='ALL'||x.category===filterKey)
   .map(x=>({...x,kind:'ORDER',key:'O'+x.orderNo,sortTime:sortKey(x.createdAtFull||x.dateText||'')}))
  return [...shares,...orders].sort((a,b)=>{
   if(a.sortTime!==b.sortTime)return a.sortTime<b.sortTime?1:-1

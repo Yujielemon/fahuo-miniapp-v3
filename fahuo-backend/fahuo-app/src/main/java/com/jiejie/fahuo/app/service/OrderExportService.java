@@ -525,6 +525,13 @@ public class OrderExportService {
      * many leading items as fit: the total and per-reason counts stay exact
      * and the truncation is explicit, never a silently cut list.
      */
+    /** Whether the skipped-detail header had to drop leading items. */
+    public static boolean skippedDetailTruncated(List<SkippedOrder> skipped) {
+        String plain = String.join(",", skipped.stream()
+                .map(s -> s.orderId() + ":" + s.code()).toList());
+        return plain.getBytes(StandardCharsets.UTF_8).length > MAX_SKIPPED_HEADER_BYTES;
+    }
+
     public static String skippedHeaderValue(List<SkippedOrder> skipped) {
         List<String> pairs = skipped.stream()
                 .map(s -> s.orderId() + ":" + s.code()).toList();
