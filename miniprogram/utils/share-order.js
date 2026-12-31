@@ -55,9 +55,19 @@ function shareOrderView(raw) {
     remark: raw.remark || '',
     reviewRemark: raw.reviewRemark || raw.rejectReason || '',
     salesOrderNo: raw.salesOrderNo || raw.formalOrderNo || '',
+    // Formal order state joined by the share-list API (F06); absent on an
+    // old backend, where the list must say "unknown" instead of guessing.
+    formalCategory: raw.formalCategory || '',
+    formalOrderStatus: raw.formalOrderStatus || '',
+    formalPaymentStatus: raw.formalPaymentStatus || '',
+    formalFulfillmentStatus: raw.formalFulfillmentStatus || '',
+    refundAmount: raw.refundAmount != null ? Number(raw.refundAmount) : 0,
     customerCode: raw.customerNo || raw.customerCode || '',
     codeStatus: raw.codeStatus || '',
     createdAtText: typeof raw.createdAt === 'string' ? raw.createdAt.replace('T', ' ').slice(0, 16) : '',
+    // Full precision (seconds + fraction) for mixed-list sorting (F07);
+    // createdAtText stays minute-precision for display.
+    createdAtFull: typeof raw.createdAt === 'string' ? raw.createdAt.replace('T', ' ') : '',
     paidAmountText: raw.paidAmount != null ? moneyText(raw.paidAmount) : '',
     priceConfirmed: !!raw.priceConfirmedAt,
     // 待付金额：预付=自填金额；补差=审核应付-已付

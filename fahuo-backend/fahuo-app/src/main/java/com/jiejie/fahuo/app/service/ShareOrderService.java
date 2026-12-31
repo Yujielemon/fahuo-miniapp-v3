@@ -379,11 +379,29 @@ public class ShareOrderService {
     }
 
     public List<ConsumerShareOrderView> mine(ConsumerPrincipal principal) {
+        return mine(principal, null, 50);
+    }
+
+    /**
+     * Own share orders, newest first. No cursor keeps the legacy
+     * latest-50 response for old clients; beforeId/size page through the
+     * whole history so entries past 50 stay reachable (F11). Merchant
+     * and customer isolation are in the WHERE clause; the formal-order
+     * join in CONSUMER_SELECT is scoped the same way.
+     */
+    public List<ConsumerShareOrderView> mine(ConsumerPrincipal principal,
+                                             Long beforeId, int size) {
         requireConsumer(principal);
+        if (size < 1 || size > 50 || (beforeId != null && beforeId < 1))
+            throw BusinessException.badRequest("SHARE_ORDER_LIST_INVALID", "分享单查询参数无效");
         return jdbc.query(CONSUMER_SELECT + """
                  WHERE so.merchant_id=? AND so.customer_id=?
-                 ORDER BY so.id DESC LIMIT 50
-                """, (r, n) -> mapConsumer(r), principal.merchantId(), principal.customerId());
+                """ + (beforeId == null ? "" : " AND so.id<?") + """
+                 ORDER BY so.id DESC LIMIT ?
+                """, (r, n) -> mapConsumer(r),
+                beforeId == null
+                        ? new Object[]{principal.merchantId(), principal.customerId(), size}
+                        : new Object[]{principal.merchantId(), principal.customerId(), beforeId, size});
     }
 
     /**
@@ -1180,6 +1198,10 @@ public class ShareOrderService {
                 r.getObject("created_at", LocalDateTime.class));
     }
 
+    // The LEFT JOIN brings the converted formal order's real state in the
+    // same query (no per-row lookup): a shipped/cancelled/refunded formal
+    // order must not be presented as wait-ship (F06). The join is scoped
+    // to the share order's own merchant and customer.
     private static final String CONSUMER_SELECT = """
             SELECT so.id, so.status, so.requested_color, so.requested_size,
                    so.amount_input, so.amount_approved, so.freight,
@@ -1198,11 +1220,20 @@ public class ShareOrderService {
                       WHEN SUM(r.status='SUCCESS')>0 THEN 'SUCCESS' ELSE NULL END
                     FROM share_payment_refund r
                     WHERE r.merchant_id=so.merchant_id AND r.share_order_id=so.id
-                      AND r.superseded=0) AS refund_status
+                      AND r.superseded=0) AS refund_status,
+                   o.order_status AS formal_order_status,
+                   o.payment_status AS formal_payment_status,
+                   o.fulfillment_status AS formal_fulfillment_status,
+                   o.created_at AS formal_created_at,
+                   CASE WHEN o.id IS NULL THEN NULL ELSE
+            """ + ConsumerOrderService.ORDER_CATEGORY + """
+                   END AS formal_category
             FROM share_order so
             JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
             JOIN product p ON p.merchant_id=so.merchant_id AND p.id=so.product_id
             JOIN customer c ON c.merchant_id=so.merchant_id AND c.id=so.customer_id
+            LEFT JOIN sales_order o ON o.merchant_id=so.merchant_id
+                   AND o.customer_id=so.customer_id AND o.id=so.sales_order_id
             """;
 
     private ConsumerShareOrderView consumerView(long merchantId, long shareOrderId) {
@@ -1231,7 +1262,11 @@ public class ShareOrderService {
                 r.getObject("payment_deadline_at", LocalDateTime.class),
                 r.getString("customer_no"), r.getString("code_status"),
                 r.getBigDecimal("refund_amount"), r.getString("refund_status"),
-                r.getObject("created_at", LocalDateTime.class));
+                r.getObject("created_at", LocalDateTime.class),
+                r.getString("formal_category"), r.getString("formal_order_status"),
+                r.getString("formal_payment_status"),
+                r.getString("formal_fulfillment_status"),
+                r.getObject("formal_created_at", LocalDateTime.class));
     }
 
     private static final String ADMIN_SELECT = """
@@ -1323,7 +1358,11 @@ public class ShareOrderService {
                                          String reviewRemark, String salesOrderNo,
                                          LocalDateTime paymentDeadlineAt, String customerNo,
                                          String codeStatus, BigDecimal refundAmount,
-                                         String refundStatus, LocalDateTime createdAt) {}
+                                         String refundStatus, LocalDateTime createdAt,
+                                         String formalCategory, String formalOrderStatus,
+                                         String formalPaymentStatus,
+                                         String formalFulfillmentStatus,
+                                         LocalDateTime formalCreatedAt) {}
     public record ReviewCommand(String action, Long skuId, BigDecimal amountApproved,
                                 BigDecimal freight, String reviewRemark) {}
     public record SkuOption(long skuId, String skuCode, String colorName, String sizeName,

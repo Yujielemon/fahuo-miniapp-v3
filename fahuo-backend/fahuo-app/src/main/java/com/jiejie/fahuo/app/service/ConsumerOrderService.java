@@ -144,9 +144,12 @@ public class ConsumerOrderService {
                     line.sellable(),
                     stockItem.totalAvailable(),
                     stockItem.maxSingleWarehouseAvailable(),
-                    multiWarehouseCheckoutEnabled
+                    // Per-item flag must agree with the whole-order judgement:
+                    // with the switch off, SKUs split across warehouses are
+                    // not individually sellable as one checkout.
+                    canAllocate(stock) && (multiWarehouseCheckoutEnabled
                             ? stockItem.totalAvailable() >= aggregateQuantity(lines).get(line.skuId())
-                            : stockItem.stockAvailable(),
+                            : stockItem.stockAvailable()),
                     line.sellable()
                             ? (priceAvailable ? null : "PRICE_UNAVAILABLE")
                             : "SKU_UNAVAILABLE",
@@ -644,7 +647,9 @@ public class ConsumerOrderService {
     }
 
     // Mutually exclusive presentation categories; never advance an order state here.
-    private static final String ORDER_CATEGORY = """
+    // Package-private: ShareOrderService reuses the exact same category
+    // expression (alias o) for a converted share order's formal order.
+    static final String ORDER_CATEGORY = """
         CASE WHEN o.order_status='PAYMENT_REVIEW' THEN 'REVIEW'
              WHEN o.order_status='REFUNDED' THEN 'AFTERSALE'
              WHEN o.order_status='CLOSED' THEN 'CLOSED'

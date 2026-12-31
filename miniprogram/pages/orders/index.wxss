@@ -44,3 +44,6 @@
 .detail-btn, .ghost-btn { height: 72rpx; min-height: 72rpx; line-height: 72rpx; padding: 0; margin: 0; box-sizing: border-box; }
 .share-card .actions { flex-wrap: wrap; }
 .share-card .actions button { flex: 1 1 260rpx; }
+
+.partial-error { margin-bottom: 16rpx; padding: 18rpx 22rpx; border-radius: 14rpx; background: #FFFBEB; color: #0F172A; font-size: 24rpx; line-height: 1.5; box-sizing: border-box; }
+.partial-error .link { color: #2563EB; font-weight: 700; }
