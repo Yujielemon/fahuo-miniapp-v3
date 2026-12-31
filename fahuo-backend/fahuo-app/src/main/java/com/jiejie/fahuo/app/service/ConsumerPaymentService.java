@@ -751,7 +751,28 @@ public class ConsumerPaymentService {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "已成功支付单的微信交易号不一致");
                 }
                 if ("PAID".equals(order.orderStatus()) && "PAID".equals(order.paymentStatus())) {
-                    OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
+                    // P0 F12: a same-transaction replay must not generate
+                    // tasks for an order whose collected total no longer
+                    // reconciles (e.g. a duplicate success was recorded
+                    // after deduction, or state left by the old repair
+                    // bug). Re-block it for manual handling; already
+                    // deducted stock is neither re-deducted nor rolled
+                    // back and no refund is created automatically.
+                    CollectionIntegrity integrity = collectionIntegrity(
+                            payment.merchantId(), payment.orderId(), order, BigDecimal.ZERO, payment.id());
+                    if (integrity.blockReason() != null) {
+                        jdbc.update("""
+                                UPDATE sales_order
+                                SET order_status='PAYMENT_REVIEW', payment_review_reason=?,
+                                    updated_at=NOW(3)
+                                WHERE merchant_id=? AND id=? AND order_status='PAID'
+                                """, truncateReviewReason(integrity.blockReason()),
+                                payment.merchantId(), payment.orderId());
+                        log.error("已付款订单重放通知发现收款金额异常，转人工核实，订单ID={}，原因={}",
+                                payment.orderId(), integrity.blockReason());
+                    } else {
+                        OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
+                    }
                 } else if ("PAYMENT_REVIEW".equals(order.orderStatus()) && "PAID".equals(order.paymentStatus())) {
                     // V46: an already-recorded successful payment is re-settled here
                     // (manual exception sync / scheduled review sweep). Try the same
@@ -763,24 +784,46 @@ public class ConsumerPaymentService {
             }
 
             LocalDateTime successTime = parseSuccessTime(transaction.getSuccessTime());
+            // P0 F12: reconcile every funding source under the order lock
+            // before any deduction, task generation or review clearing.
+            // pendingAmount is this transaction, not yet marked SUCCESS.
+            CollectionIntegrity integrity = collectionIntegrity(
+                    payment.merchantId(), payment.orderId(), order, payment.amount(), payment.id());
             if ("PAID".equals(order.paymentStatus())) {
+                // A distinct transaction succeeded after the order was
+                // already paid (normal duplicate, or a normal payment on
+                // top of a share prepay). Record the real collected total
+                // from the successful ledger rows and hold for manual
+                // handling; never deduct again, roll stock back, generate
+                // tasks or auto-refund here. Split normal successes stay in
+                // review for manual handling even when they happen to sum
+                // to payable: a normal attempt is always for the full
+                // payable, so split successes are anomalous data, matching
+                // the AdminOrderService fulfilment guard (exactly one
+                // successful normal payment of exactly the payable).
                 markPaymentSuccess(payment, transaction, successTime);
                 jdbc.update("""
                         UPDATE sales_order
                         SET order_status='PAYMENT_REVIEW',
-                            paid_amount=paid_amount+?,
-                            payment_review_reason='同一订单出现多笔成功支付，请核实并处理重复收款',
+                            paid_amount=?,
+                            payment_review_reason=?,
                             updated_at=NOW(3)
                         WHERE merchant_id=? AND id=?
-                        """, payment.amount(), payment.merchantId(), payment.orderId());
+                        """, integrity.collected(),
+                        truncateReviewReason(integrity.blockReason() != null
+                                ? integrity.blockReason()
+                                : "同一订单出现多笔成功支付，请人工核实，禁止自动扣库发货"),
+                        payment.merchantId(), payment.orderId());
+                log.error("订单已付款后又出现成功支付，转人工核实，订单ID={}，成功收款合计={}，应付={}",
+                        payment.orderId(), integrity.collected(), order.payableAmount());
                 return null;
             }
 
-            String reviewReason = null;
-            if (!"PENDING_PAYMENT".equals(order.orderStatus())
+            String reviewReason = integrity.blockReason();
+            if (reviewReason == null && (!"PENDING_PAYMENT".equals(order.orderStatus())
                     || successTime.isAfter(order.paymentDeadlineAt())
                     || "CLOSED".equals(payment.status())
-                    || "FAILED".equals(payment.status())) {
+                    || "FAILED".equals(payment.status()))) {
                 reviewReason = "微信支付成功时间或本地订单状态与付款期限不一致，请人工核实";
             }
 
@@ -797,7 +840,11 @@ public class ConsumerPaymentService {
             // V46: a paid order whose reservation is anomalous is repaired
             // automatically instead of parking in PAYMENT_REVIEW. A reservation
             // that is already DEDUCTED (duplicate payment) is never repaired here.
-            if (reviewReason != null
+            // P0 F12: an amount anomaly is never repaired away either; the
+            // reservation is left exactly as found for manual handling.
+            // (F03 late-payment repair is unaffected: a single late success
+            // reconciles to payable, so integrity passes and repair runs.)
+            if (reviewReason != null && integrity.blockReason() == null
                     && !OrderReservationIntegrity.matches(jdbc,payment.merchantId(),payment.orderId(),"DEDUCTED")) {
                 String repairFailure = tryRepairReservation(payment.merchantId(), payment.orderId());
                 if (repairFailure == null) {
@@ -816,7 +863,7 @@ public class ConsumerPaymentService {
                             paid_amount=?, paid_at=?, payment_review_reason=NULL,
                             updated_at=NOW(3)
                         WHERE merchant_id=? AND id=?
-                        """, payment.amount(), Timestamp.valueOf(successTime),
+                        """, integrity.collected(), Timestamp.valueOf(successTime),
                         payment.merchantId(), payment.orderId());
                 OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(jdbc,payment.merchantId(),payment.orderId());
             } else {
@@ -826,7 +873,8 @@ public class ConsumerPaymentService {
                             paid_amount=?, paid_at=?, payment_review_reason=?,
                             updated_at=NOW(3)
                         WHERE merchant_id=? AND id=?
-                        """, payment.amount(), Timestamp.valueOf(successTime), reviewReason,
+                        """, integrity.collected(), Timestamp.valueOf(successTime),
+                        truncateReviewReason(reviewReason),
                         payment.merchantId(), payment.orderId());
                 log.error("微信支付成功但订单进入人工核实状态，订单ID={}，原因={}",
                         payment.orderId(), reviewReason);
@@ -879,6 +927,128 @@ public class ConsumerPaymentService {
                 payment.id(), payment.merchantId());
     }
 
+    private record CollectionIntegrity(BigDecimal collected, String blockReason) {}
+
+    /**
+     * P0 F12: amount integrity of everything collected for one sales order,
+     * evaluated with the order row locked (every settlement writer takes
+     * that lock first, so the successful-ledger read cannot race another
+     * settlement; refund writers never create SUCCESS payments).
+     *
+     * Funding sources: normal-chain SUCCESS rows in payment_transaction,
+     * plus the recognised share prepay of a linked share order. A share
+     * order's paid_amount is the INITIAL + PRICE_DIFF total the review
+     * recognised; any excess over the reviewed total is refunded as
+     * PRICE_DIFF and never parked on the sales order, so recognition is
+     * capped at payable. Duplicate share receipts are refunded on the
+     * share side (DUPLICATE) without raising paid_amount, so they do not
+     * inflate recognition either. A legacy share order converted unpaid
+     * has paid_amount NULL and is funded by the normal chain alone.
+     *
+     * Clean means: collected (successful normal rows + pendingAmount, the
+     * transaction being settled now and not yet marked SUCCESS, +
+     * recognised share prepay) equals payable exactly, every SUCCESS row
+     * carries a distinct WeChat transaction id, the share paid_amount is
+     * backed by share SUCCESS rows, and sales_order.paid_amount already
+     * equals collected or collected-minus-pending (not yet recorded).
+     *
+     * The funding shape must also be one the fulfilment guard accepts
+     * (AdminOrderService: a normal order is shippable only with exactly
+     * one successful normal payment of exactly the payable, and a share
+     * order only when its INITIAL + PRICE_DIFF prepayments cover the
+     * payable with no normal-chain payment). A normal payment attempt is
+     * always created for the full payable, so split normal successes --
+     * even ones summing exactly to payable, e.g. a constructed 60 + 40 --
+     * a single partial normal success, a normal success mixed with a
+     * recognised share prepay, or another still-unresolved normal attempt
+     * (CREATING/PREPAY/UNKNOWN, which may yet succeed as a duplicate) are
+     * anomalous: the order stays in PAYMENT_REVIEW for manual handling
+     * and is never auto-deducted, task-generated or exported. The legal
+     * share split (INITIAL + PRICE_DIFF on the share chain, no normal
+     * success) remains clean.
+     */
+    private CollectionIntegrity collectionIntegrity(
+            long merchantId, long orderId, OrderPaymentRow order, BigDecimal pendingAmount,
+            long pendingPaymentId) {
+        List<Object[]> successes = jdbc.query("""
+                SELECT amount, transaction_id FROM payment_transaction
+                WHERE merchant_id=? AND order_id=? AND status='SUCCESS' ORDER BY id
+                """, (rs, n) -> new Object[]{rs.getBigDecimal(1), rs.getString(2)},
+                merchantId, orderId);
+        BigDecimal normalCollected = BigDecimal.ZERO;
+        Set<String> transactionIds = new HashSet<>();
+        boolean badTransactionId = false;
+        for (Object[] row : successes) {
+            normalCollected = normalCollected.add((BigDecimal) row[0]);
+            String transactionId = (String) row[1];
+            if (transactionId == null || transactionId.isBlank()
+                    || !transactionIds.add(transactionId)) badTransactionId = true;
+        }
+        BigDecimal shareRecognised = BigDecimal.ZERO;
+        boolean shareLedgerBad = false;
+        List<BigDecimal> sharePaid = jdbc.query("""
+                SELECT paid_amount FROM share_order
+                WHERE merchant_id=? AND sales_order_id=?
+                """, (rs, n) -> rs.getBigDecimal(1), merchantId, orderId);
+        if (!sharePaid.isEmpty() && sharePaid.get(0) != null) {
+            BigDecimal shareSuccess = jdbc.queryForObject("""
+                    SELECT COALESCE(SUM(sp.amount),0) FROM share_payment_transaction sp
+                    JOIN share_order so ON so.merchant_id=sp.merchant_id AND so.id=sp.share_order_id
+                    WHERE so.merchant_id=? AND so.sales_order_id=? AND sp.status='SUCCESS'
+                    """, BigDecimal.class, merchantId, orderId);
+            if (shareSuccess == null || sharePaid.get(0).compareTo(shareSuccess) > 0)
+                shareLedgerBad = true;
+            shareRecognised = sharePaid.get(0).min(order.payableAmount());
+        }
+        BigDecimal collected = normalCollected.add(pendingAmount).add(shareRecognised);
+        // Funding-shape check (see javadoc): exactly one effective normal
+        // success of exactly the payable with no share recognition, or no
+        // normal success at all with the share prepay covering payable.
+        int effectiveNormalSuccesses = successes.size() + (pendingAmount.signum() > 0 ? 1 : 0);
+        boolean normalShapeClean = effectiveNormalSuccesses == 0
+                ? shareRecognised.compareTo(order.payableAmount()) == 0
+                : effectiveNormalSuccesses == 1
+                        && normalCollected.add(pendingAmount).compareTo(order.payableAmount()) == 0
+                        && shareRecognised.signum() == 0;
+        Long otherUnresolved = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM payment_transaction
+                WHERE merchant_id=? AND order_id=? AND id<>?
+                  AND status IN ('CREATING','PREPAY','UNKNOWN')
+                """, Long.class, merchantId, orderId, pendingPaymentId);
+        String block = null;
+        if (badTransactionId) {
+            block = "成功支付流水缺少微信交易号或交易号重复，成功收款合计" + collected.toPlainString()
+                    + "元，应付" + order.payableAmount().toPlainString()
+                    + "元，请人工核实，禁止自动扣库发货";
+        } else if (shareLedgerBad) {
+            block = "分享单已付金额与分享成功支付流水不一致，成功收款合计" + collected.toPlainString()
+                    + "元，应付" + order.payableAmount().toPlainString()
+                    + "元，请人工核实，禁止自动扣库发货";
+        } else if (collected.compareTo(order.payableAmount()) > 0) {
+            block = "同一订单出现多笔成功支付，成功收款合计" + collected.toPlainString()
+                    + "元超过应付" + order.payableAmount().toPlainString()
+                    + "元，请核实并处理重复收款，禁止自动扣库发货";
+        } else if (collected.compareTo(order.payableAmount()) < 0) {
+            block = "成功收款合计" + collected.toPlainString()
+                    + "元低于应付" + order.payableAmount().toPlainString()
+                    + "元，收款金额异常，请人工核实，禁止自动扣库发货";
+        } else if (!normalShapeClean) {
+            block = "普通支付分笔或与分享预付混合收款，成功收款合计" + collected.toPlainString()
+                    + "元，应付" + order.payableAmount().toPlainString()
+                    + "元，普通单须单笔足额支付，请人工核实，禁止自动扣库发货";
+        } else if (otherUnresolved != null && otherUnresolved > 0) {
+            block = "同一订单存在其他未核实支付单，成功收款合计" + collected.toPlainString()
+                    + "元，应付" + order.payableAmount().toPlainString()
+                    + "元，请人工核实，禁止自动扣库发货";
+        } else if (order.paidAmount().compareTo(collected) != 0
+                && order.paidAmount().compareTo(collected.subtract(pendingAmount)) != 0) {
+            block = "订单实付金额" + order.paidAmount().toPlainString()
+                    + "元与成功支付流水合计" + collected.toPlainString()
+                    + "元不一致，请人工核实，禁止自动扣库发货";
+        }
+        return new CollectionIntegrity(collected, block);
+    }
+
     /**
      * V46: re-settles a PAYMENT_REVIEW order whose payment is already recorded
      * as SUCCESS. Returns true when the order was repaired, deducted and
@@ -900,6 +1070,23 @@ public class ConsumerPaymentService {
                 SELECT COUNT(*) FROM sales_order_item_reservation
                 WHERE merchant_id=? AND order_id=? AND status='DEDUCTED'
                 """, Long.class, payment.merchantId(), payment.orderId());
+        // P0 F12: reservation repair must never clear a duplicate-collection
+        // or amount-anomaly review. Reconcile the successful ledger under
+        // the order lock first; on mismatch keep the real collected amount
+        // and reason, and do not deduct, generate tasks or auto-refund.
+        // (The #92 refund block in PR #93 sits above this check and is not
+        // duplicated here; both blocks compose.)
+        CollectionIntegrity integrity = collectionIntegrity(
+                payment.merchantId(), payment.orderId(), order, BigDecimal.ZERO, payment.id());
+        if (integrity.blockReason() != null) {
+            jdbc.update("""
+                    UPDATE sales_order SET payment_review_reason=?, updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=? AND order_status='PAYMENT_REVIEW'
+                    """, truncateReviewReason(integrity.blockReason()),
+                    payment.merchantId(), payment.orderId());
+            log.warn("支付异常订单自动修复跳过：{}，订单ID={}", integrity.blockReason(), payment.orderId());
+            return false;
+        }
         if (deducted != null && deducted > 0) return false;
         String repairFailure = tryRepairReservation(payment.merchantId(), payment.orderId());
         if (repairFailure != null) {
@@ -1185,6 +1372,35 @@ public class ConsumerPaymentService {
                          ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
                        WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id
                          AND r.refund_type='AFTERSALE' AND r.superseded=0)
+                  -- P0 F12: amount/shape-blocked orders excluded before the
+                  -- limit too, mirroring collectionIntegrity: paid equals
+                  -- payable, successful normal rows plus recognised share
+                  -- prepay equal payable, the normal chain is a single
+                  -- full-payable success or absent (share-funded), and no
+                  -- other normal attempt is still unresolved. Split normal
+                  -- successes summing to payable stay in PAYMENT_REVIEW
+                  -- for manual handling and must not starve the sweep.
+                  AND o.paid_amount = o.payable_amount
+                  AND (SELECT COALESCE(SUM(p2.amount),0) FROM payment_transaction p2
+                       WHERE p2.merchant_id=o.merchant_id AND p2.order_id=o.id
+                         AND p2.status='SUCCESS')
+                    + COALESCE((SELECT LEAST(COALESCE(so2.paid_amount,0), o.payable_amount)
+                                FROM share_order so2
+                                WHERE so2.merchant_id=o.merchant_id
+                                  AND so2.sales_order_id=o.id),0)
+                    = o.payable_amount
+                  AND (SELECT COUNT(*) FROM payment_transaction p3
+                       WHERE p3.merchant_id=o.merchant_id AND p3.order_id=o.id
+                         AND p3.status='SUCCESS') <= 1
+                  AND ((SELECT COUNT(*) FROM payment_transaction p4
+                        WHERE p4.merchant_id=o.merchant_id AND p4.order_id=o.id
+                          AND p4.status='SUCCESS') = 0
+                       OR (SELECT COALESCE(SUM(p5.amount),0) FROM payment_transaction p5
+                           WHERE p5.merchant_id=o.merchant_id AND p5.order_id=o.id
+                             AND p5.status='SUCCESS') = o.payable_amount)
+                  AND NOT EXISTS (SELECT 1 FROM payment_transaction p6
+                       WHERE p6.merchant_id=o.merchant_id AND p6.order_id=o.id
+                         AND p6.status IN ('CREATING','PREPAY','UNKNOWN'))
                 ORDER BY o.id
                 LIMIT 100
                 """, (rs, rowNum) -> new ReviewCandidate(rs.getLong("merchant_id"), rs.getLong("order_id"),
@@ -1280,6 +1496,31 @@ public class ConsumerPaymentService {
                              ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
                            WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id
                              AND r.refund_type='AFTERSALE' AND r.superseded=0)
+                      -- P0 F12: no tasks for duplicate-paid or split-paid
+                      -- orders either; mirrors collectionIntegrity (single
+                      -- full-payable normal success or share-funded, no
+                      -- unresolved normal attempt), re-checked under lock.
+                      AND o.paid_amount = o.payable_amount
+                      AND (SELECT COALESCE(SUM(p2.amount),0) FROM payment_transaction p2
+                           WHERE p2.merchant_id=o.merchant_id AND p2.order_id=o.id
+                             AND p2.status='SUCCESS')
+                        + COALESCE((SELECT LEAST(COALESCE(so2.paid_amount,0), o.payable_amount)
+                                    FROM share_order so2
+                                    WHERE so2.merchant_id=o.merchant_id
+                                      AND so2.sales_order_id=o.id),0)
+                        = o.payable_amount
+                      AND (SELECT COUNT(*) FROM payment_transaction p3
+                           WHERE p3.merchant_id=o.merchant_id AND p3.order_id=o.id
+                             AND p3.status='SUCCESS') <= 1
+                      AND ((SELECT COUNT(*) FROM payment_transaction p4
+                            WHERE p4.merchant_id=o.merchant_id AND p4.order_id=o.id
+                              AND p4.status='SUCCESS') = 0
+                           OR (SELECT COALESCE(SUM(p5.amount),0) FROM payment_transaction p5
+                               WHERE p5.merchant_id=o.merchant_id AND p5.order_id=o.id
+                                 AND p5.status='SUCCESS') = o.payable_amount)
+                      AND NOT EXISTS (SELECT 1 FROM payment_transaction p6
+                           WHERE p6.merchant_id=o.merchant_id AND p6.order_id=o.id
+                             AND p6.status IN ('CREATING','PREPAY','UNKNOWN'))
                     ORDER BY o.id
                     LIMIT 100
                     """, (rs, rowNum) -> new TaskRepairCandidate(
@@ -1305,14 +1546,30 @@ public class ConsumerPaymentService {
                     // this round instead of queueing behind it.
                     TaskRepairState state = SalesOrderLock.byNumberSkipLocked(
                             jdbc, candidate.merchantId(), candidate.orderNo(),
-                            "fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason",
+                            "fulfillment_mode,order_status,payment_status,fulfillment_status,payment_review_reason,payable_amount,paid_amount",
                             rs -> rs.next() ? new TaskRepairState(rs.getString(1), rs.getString(2),
-                                    rs.getString(3), rs.getString(4), rs.getString(5)) : null);
+                                    rs.getString(3), rs.getString(4), rs.getString(5),
+                                    rs.getBigDecimal(6), rs.getBigDecimal(7)) : null);
                     if (state == null) return null;
                     if (!"MULTI".equals(state.mode()) || !"PAID".equals(state.orderStatus())
                             || !"PAID".equals(state.paymentStatus())
                             || !"UNFULFILLED".equals(state.fulfillmentStatus())
                             || state.reviewReason() != null) return -1;
+                    // P0 F12: re-verify collected amounts under the lock
+                    // (a duplicate may have landed after the candidate
+                    // read); never generate tasks for an amount anomaly.
+                    CollectionIntegrity integrity = collectionIntegrity(
+                            candidate.merchantId(), candidate.orderId(),
+                            new OrderPaymentRow(candidate.orderId(), candidate.merchantId(), 0,
+                                    state.orderStatus(), state.paymentStatus(),
+                                    state.payableAmount(), state.paidAmount(), null, null,
+                                    state.reviewReason()),
+                            BigDecimal.ZERO, 0L);
+                    if (integrity.blockReason() != null) {
+                        log.warn("履约任务补偿跳过：{}，订单号={}",
+                                integrity.blockReason(), candidate.orderNo());
+                        return -1;
+                    }
                     return OrderFulfillmentTaskGenerator.ensureMultiWarehouseTasks(
                             jdbc, candidate.merchantId(), candidate.orderId());
                 });
@@ -1678,7 +1935,8 @@ public class ConsumerPaymentService {
     private record TaskRepairCandidate(long merchantId, long orderId, String orderNo,
                                        String warehouseIds, int taskCount) {}
     private record TaskRepairState(String mode, String orderStatus, String paymentStatus,
-                                   String fulfillmentStatus, String reviewReason) {}
+                                   String fulfillmentStatus, String reviewReason,
+                                   BigDecimal payableAmount, BigDecimal paidAmount) {}
 
     private record ExpiredCandidate(
             long orderId, String orderNo, String outTradeNo, String paymentState

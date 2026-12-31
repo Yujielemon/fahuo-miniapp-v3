@@ -9,8 +9,13 @@ function getShareLink(code) {
 function createShareOrder(data) {
   return request({ url: '/consumer/share-orders', method: 'POST', skipAuthRefresh: true, recoverSessionOn401: true, data })
 }
-function listMyShareOrders() {
-  return request({ url: '/consumer/share-orders/mine', method: 'GET' })
+// Optional cursor pagination (F11): no arguments keeps the legacy
+// "latest 50" response; beforeId/size page through the whole history.
+function listMyShareOrders(beforeId, size) {
+  const data = {}
+  if (beforeId != null) data.beforeId = beforeId
+  if (size != null) data.size = size
+  return request({ url: '/consumer/share-orders/mine', method: 'GET', data })
 }
 // 按 id 查自己的一单（mine 只回最近 50 单，详情页不能在列表里找）
 function getShareOrder(id) {

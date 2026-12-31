@@ -27,6 +27,11 @@ public class ConsumerCartService {
     private final JdbcTemplate jdbc;
     private final ConsumerPriceQuoteService quotes;
     private final String merchantCode;
+    // Same switch ConsumerOrderService allocates by: OFF keeps the
+    // single-warehouse rule, ON sums actual availability across active
+    // warehouses. Keep disabled until multi-warehouse checkout is enabled.
+    @Value("${fahuo.consumer.multi-warehouse-checkout-enabled:false}")
+    private boolean multiWarehouseCheckoutEnabled;
 
     public ConsumerCartService(
             JdbcTemplate jdbc,
@@ -155,11 +160,7 @@ public class ConsumerCartService {
             """,(r,n)->new ExistingItem(r.getLong(1),r.getInt(2)),m,cartId,skuId,activityId);
         if(!existing.isEmpty()&&existing.get(0).quantity()!=quantity)
             throw BusinessException.conflict("BUY_NOW_CART_QUANTITY_CONFLICT","购物车已有此规格且数量不同，请在购物车确认购买数量");
-        Long available=jdbc.queryForObject("""
-            SELECT COALESCE(MAX(i.on_hand_qty-i.reserved_qty),0) FROM inventory i
-            JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
-            WHERE i.merchant_id=? AND i.sku_id=?
-            """,Long.class,m,skuId);
+        Long available=sellableQuantity(m,skuId);
         if(available==null||available<quantity)
             throw BusinessException.conflict("BUY_NOW_STOCK_INSUFFICIENT","当前可售库存不足，请刷新商品");
         if(existing.isEmpty())addItem(principal,skuId,quantity,activityId);
@@ -192,11 +193,7 @@ public class ConsumerCartService {
         if(activity!=null)validateActiveLivestreamItem(m,activity,row.product(),skuId);
         if(jdbc.queryForObject("SELECT COUNT(*) FROM consumer_cart_item WHERE merchant_id=? AND cart_id=? AND sku_id=? AND livestream_activity_id <=> ? AND id<>?",Long.class,m,cart,skuId,activity,itemId)>0)
             throw BusinessException.conflict("CART_REPLACE_DUPLICATE","购物车已有目标规格，请分别调整数量，系统不会自动合并");
-        Long available=jdbc.queryForObject("""
-            SELECT COALESCE(MAX(i.on_hand_qty-i.reserved_qty),0) FROM inventory i
-            JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
-            WHERE i.merchant_id=? AND i.sku_id=?
-            """,Long.class,m,skuId);
+        Long available=sellableQuantity(m,skuId);
         if(available==null||available<row.quantity())throw BusinessException.conflict("CART_STOCK_INSUFFICIENT","目标规格库存不足，请先减少数量");
         var quote=quotes.quote(List.of(new QuoteItemCommand(skuId,row.quantity(),activity)),p.customerId(),m);
         if(quote.items().size()!=1||!quote.items().get(0).priceAvailable())throw BusinessException.conflict("CART_PRICE_UNAVAILABLE","目标规格暂不可报价");
@@ -298,6 +295,25 @@ public class ConsumerCartService {
                 """, principal.merchantId(), cartId);
         touchCart(principal.merchantId(), cartId);
         return loadCart(cartId, principal);
+    }
+
+    /**
+     * Sellable quantity of one SKU under the checkout switch: the largest
+     * single active warehouse while multi-warehouse checkout is off, the sum
+     * of actual availability (on-hand minus reserved, clamped at zero) over
+     * active warehouses while it is on. This is a display/pre-check only;
+     * order creation re-validates inside its inventory locks.
+     */
+    private long sellableQuantity(long merchantId, long skuId) {
+        String aggregate = multiWarehouseCheckoutEnabled
+                ? "SUM(GREATEST(i.on_hand_qty-i.reserved_qty,0))"
+                : "MAX(GREATEST(i.on_hand_qty-i.reserved_qty,0))";
+        Long available = jdbc.queryForObject("""
+                SELECT COALESCE(%s,0) FROM inventory i
+                JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                WHERE i.merchant_id=? AND i.sku_id=?
+                """.formatted(aggregate), Long.class, merchantId, skuId);
+        return available == null ? 0 : available;
     }
 
     private void requireActiveCustomer(ConsumerPrincipal principal) {
@@ -446,6 +462,7 @@ public class ConsumerCartService {
         }
 
         Map<Long,Long> maximum=new HashMap<>();
+        Map<Long,Long> total=new HashMap<>();
         Map<Long,Map<Long,Long>> byWarehouse=new HashMap<>();
         Map<Long,Long> required=new HashMap<>();
         for(var row:rows)if(row.selected())required.merge(row.skuId(),(long)row.quantity(),Long::sum);
@@ -457,12 +474,18 @@ public class ConsumerCartService {
                 JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
                 WHERE i.merchant_id=? AND i.sku_id IN (
                 """+String.join(",",java.util.Collections.nCopies(ids.size(),"?"))+")",
-                (org.springframework.jdbc.core.RowCallbackHandler)r->{long sku=r.getLong(2),qty=r.getLong(3);
+                (org.springframework.jdbc.core.RowCallbackHandler)r->{long sku=r.getLong(2),qty=Math.max(0L,r.getLong(3));
                     maximum.merge(sku,qty,Math::max);
+                    total.merge(sku,qty,Long::sum);
                     byWarehouse.computeIfAbsent(r.getLong(1),k->new HashMap<>()).put(sku,qty);
                 },args.toArray());
         }
-        boolean selectedStockAvailable=required.isEmpty()||byWarehouse.values().stream().anyMatch(w->required.entrySet().stream().allMatch(e->w.getOrDefault(e.getKey(),0L)>=e.getValue()));
+        // Same rule order creation allocates by: one warehouse must hold the
+        // whole selection while the switch is off; actual availability is
+        // summed across active warehouses while it is on.
+        boolean selectedStockAvailable=required.isEmpty()||(multiWarehouseCheckoutEnabled
+            ? required.entrySet().stream().allMatch(e->total.getOrDefault(e.getKey(),0L)>=e.getValue())
+            : byWarehouse.values().stream().anyMatch(w->required.entrySet().stream().allMatch(e->w.getOrDefault(e.getKey(),0L)>=e.getValue())));
         List<CartItemView> items = new ArrayList<>();
         int totalQuantity = 0;
         int selectedItemCount = 0;
@@ -499,7 +522,7 @@ public class ConsumerCartService {
                     row.colorName(), row.sizeName(), row.imageUrl(),
                     row.quantity(), row.selected(), row.livestreamActivityId(),
                     unitPrice, lineAmount, priceSource, priceAvailable, unavailableReason,
-                    row.sellable(),Math.min(999,maximum.getOrDefault(row.skuId(),0L)),
+                    row.sellable(),Math.min(999,(multiWarehouseCheckoutEnabled?total:maximum).getOrDefault(row.skuId(),0L)),
                     row.livestreamActivityId()!=null && jdbc.queryForObject("""
                         SELECT COUNT(*) FROM livestream_price_activity a JOIN livestream_price_activity_item ai
                         ON ai.merchant_id=a.merchant_id AND ai.activity_id=a.id

@@ -402,7 +402,7 @@ test('P1-5 address save failure keeps the form and the loaded list',async()=>{
  for(const statusCode of [500,401,409]){
   api.createAddress=()=>{const e=new Error(statusCode===409?'该收货地址已存在，请勿重复添加':'boom');e.statusCode=statusCode;return Promise.reject(e)}
   const p=page('/pages/address/index.js')
-  p._token='tok-p1';p._hidden=false
+  p._token='tok-p1';p._epoch=require(root+'/utils/request').getSessionEpoch();p._hidden=false
   p.data.loading=false;p.data.formVisible=true;p.data.form={...form};p.data.addresses=[{id:7}]
   await p.saveAddress()
   assert.equal(p.data.formVisible,true,'form stays open on '+statusCode)

@@ -1,6 +1,6 @@
 const api=require('../../api/cart')
 const {getProduct}=require('../../api/product')
-const {getAccessToken}=require('../../utils/request')
+const {getAccessToken,getSessionEpoch}=require('../../utils/request')
 const {payload,productUrl}=require('../../utils/catalog')
 const {decorateCart}=require('../../utils/cart-safety')
 const {selection,norm}=require('../../utils/product-selection')
@@ -9,24 +9,39 @@ Page({
  data:{loading:true,mutating:false,error:'',loginRequired:false,cart:null,allSelected:false,editing:false,editLoading:false,editError:'',editItem:null,editSkus:[],editSelection:null,removeActivity:false,displayAmount:'',refreshing:false},
  onLoad(){this._motionLevel=currentMotionLevel()},
  onShow(){this._hidden=false;this.loadCart()},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._editSeq=(this._editSeq||0)+1;clearInterval(this._priceTimer)},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._editSeq=(this._editSeq||0)+1;this._writeSeq=(this._writeSeq||0)+1;clearInterval(this._priceTimer);this.setData({editLoading:false})},
  onUnload(){this.onHide()},
  onPullDownRefresh(){this.setData({refreshing:true});this.loadCart().finally(()=>{this.setData({refreshing:false});wx.stopPullDownRefresh()})},
  find(id){return this.data.cart?.items.find(x=>String(x.itemId)===String(id))},
  async loadCart(){
   if(this.data.mutating)return
-  const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
-  if(!token){this._cartToken=null;this.setData({loading:false,loginRequired:true,cart:null,error:'',editing:false});return}
-  if(this._cartToken!==token)this.setData({cart:null,editing:false})
+  const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken(),epoch=getSessionEpoch()
+  if(!token){this._cartToken=null;this._cartEpoch=null;this.setData({loading:false,loginRequired:true,cart:null,error:'',editing:false});return}
+  if(this._cartEpoch!==epoch)this.setData({cart:null,editing:false,editItem:null,editSelection:null})
   this.setData({loading:true,error:'',loginRequired:false})
-  try{const r=await api.getCart();if(seq!==this._seq)return
-   if(token!==getAccessToken()){this.setData({cart:null,loading:false,error:'登录状态已更新，请刷新购物车',loginRequired:!getAccessToken()});return}
-   this.apply(r,token)
-  }catch(e){if(seq===this._seq)this.setData({loading:false,cart:null,loginRequired:e.statusCode===401,error:e.message||'购物车读取失败'})}
+  try{const r=await api.getCart();if(seq!==this._seq||this._hidden)return
+   if(epoch!==getSessionEpoch())return this._sessionChanged(seq)
+   this.apply(r,epoch)
+  }catch(e){
+   if(seq!==this._seq||this._hidden)return
+   if(epoch!==getSessionEpoch()){
+    if(e&&e.authExpired&&!getAccessToken()){this._cartToken=null;this._cartEpoch=null;this.setData({loading:false,cart:null,loginRequired:true,error:'登录状态已失效，请重新登录'});return}
+    return this._sessionChanged(seq)
+   }
+   this.setData({loading:false,cart:null,loginRequired:e.statusCode===401,error:e.message||'购物车读取失败'})
+  }
  },
- apply(r,token){
-  const cart=decorateCart(payload(r),this._cartToken===token?this.data.cart:null);cart.items=cart.items.map(x=>({...x,specText:[x.colorName,x.sizeName].filter(v=>v&&v!=='null').join(' ')}))
-  this._cartToken=token
+ // Switch/logout during a read: drop old-account cart, end loading, and
+ // re-read under the new session (read only, never replay a write).
+ _sessionChanged(seq){
+  if(seq!==this._seq||this._hidden)return
+  this._cartToken=null;this._cartEpoch=null
+  this.setData({cart:null,editing:false,editItem:null,editSelection:null,loading:false,loginRequired:!getAccessToken(),error:getAccessToken()?'':'请先微信登录'})
+  if(getAccessToken())return this.loadCart()
+ },
+ apply(r,epoch){
+  const cart=decorateCart(payload(r),this._cartEpoch===epoch?this.data.cart:null);cart.items=cart.items.map(x=>({...x,specText:[x.colorName,x.sizeName].filter(v=>v&&v!=='null').join(' ')}))
+  this._cartToken=getAccessToken();this._cartEpoch=epoch
   this.setData({cart,allSelected:cart.itemCount>0&&cart.selectedItemCount===cart.itemCount,loading:false,loginRequired:false,error:''});this.animateAmount(cart)
  },
  animateAmount(cart){
@@ -40,14 +55,26 @@ Page({
  },
  async run(action){
   if(this.data.mutating||this.data.loading||!this.data.cart)return false
-  const token=getAccessToken()
-  if(!token||token!==this._cartToken){this.loadCart();return false}
+  if(!getAccessToken()||this._cartEpoch==null||this._cartEpoch!==getSessionEpoch()){this.loadCart();return false}
+  const epoch=getSessionEpoch(),writeSeq=(this._writeSeq||0)+1;this._writeSeq=writeSeq;this._activeWriteSeq=writeSeq
+  this._cartToken=getAccessToken()
   const seq=(this._seq||0)+1;this._seq=seq
   this.setData({mutating:true,error:''})
-  try{const r=await action();if(seq!==this._seq||token!==getAccessToken())return false
-   this.apply(r,token);return true
-  }catch(e){if(seq===this._seq){this.setData({cart:null,error:(e.message||'操作未确认')+'，请重新读取购物车核实',loginRequired:e.statusCode===401});}return false}
-  finally{this.setData({mutating:false});if(!this._hidden&&(seq!==this._seq||token!==getAccessToken()))this.loadCart()}
+  try{const r=await action()
+   if(seq!==this._seq||this._hidden||epoch!==getSessionEpoch())return false
+   this.apply(r,epoch);return true
+  }catch(e){
+   if(seq!==this._seq||this._hidden)return false
+   if(epoch!==getSessionEpoch()){
+    if(e&&e.authExpired&&!getAccessToken())this.setData({cart:null,loginRequired:true,error:'登录状态已失效，请重新登录后核对购物车'})
+    return false
+   }
+   this.setData({cart:null,error:(e.message||'操作未确认')+'，请重新读取购物车核实',loginRequired:e.statusCode===401});return false
+  }
+  finally{
+   if(writeSeq===this._activeWriteSeq)this.setData({mutating:false})
+   if(!this._hidden&&epoch!==getSessionEpoch())this.loadCart()
+  }
  },
  changeQuantity(e){
   const x=this.find(e.currentTarget.dataset.id),delta=Number(e.currentTarget.dataset.delta)
@@ -65,14 +92,15 @@ Page({
  openProduct(e){const x=this.find(e.currentTarget.dataset.id);if(x&&!this.data.mutating)wx.navigateTo({url:productUrl(x.productId,x.skuId)+(x.livestreamActivityId?'&livestreamActivityId='+encodeURIComponent(x.livestreamActivityId):'')})},
  async beginEdit(e){
   const x=this.find(e.currentTarget.dataset.id);if(!x||this.data.mutating||this.data.loading)return
-  const seq=(this._editSeq||0)+1;this._editSeq=seq
+  const seq=(this._editSeq||0)+1;this._editSeq=seq;const epoch=getSessionEpoch()
   this.setData({editing:true,editLoading:true,editError:'',editItem:x,editSkus:[],editSelection:null,removeActivity:false})
-  try{const p=payload(await getProduct(x.productId));if(seq!==this._editSeq)return
+  try{const p=payload(await getProduct(x.productId));if(seq!==this._editSeq||this._hidden)return
+   if(epoch!==getSessionEpoch()){this.setData({editing:false,editItem:null,editSelection:null,editSkus:[]});return}
    if(String(p.id)!==String(x.productId))throw Error('商品响应不匹配')
    const skus=Array.isArray(p.skus)?p.skus:[]
    const s=skus.find(s=>String(s.id)===String(x.skuId))||skus[0]
    this.setData({editSkus:skus,editSelection:s?selection(skus,norm(s.colorName),norm(s.sizeName),String(s.id)===String(x.skuId)?s.id:null):null,editError:skus.length?'':'暂无可替换规格'})
-  }catch(e){if(seq===this._editSeq)this.setData({editError:e.message||'规格读取失败'})}
+  }catch(e){if(seq===this._editSeq&&!this._hidden&&epoch===getSessionEpoch())this.setData({editError:e.message||'规格读取失败'})}
   finally{if(seq===this._editSeq)this.setData({editLoading:false})}
  },
  closeEdit(){if(this.data.mutating)return;this._editSeq=(this._editSeq||0)+1;this.setData({editing:false,editItem:null,editSelection:null})},

@@ -17,6 +17,10 @@ import java.util.List;
 public class ProductCatalogService {
     private final JdbcTemplate jdbcTemplate;
     private final String merchantCode;
+    // Same switch checkout allocates by: OFF shows the largest single active
+    // warehouse, ON sums actual availability across active warehouses.
+    @Value("${fahuo.consumer.multi-warehouse-checkout-enabled:false}")
+    private boolean multiWarehouseCheckoutEnabled;
 
     public ProductCatalogService(
             JdbcTemplate jdbcTemplate,
@@ -169,13 +173,13 @@ public class ProductCatalogService {
 
         List<ProductSku> skus = jdbcTemplate.query("""
                 SELECT s.id, s.sku_code, s.color_name, s.size_name, s.specification_json, s.image_url,
-                    COALESCE((SELECT LEAST(999,MAX(i.on_hand_qty-i.reserved_qty))
+                    COALESCE((SELECT LEAST(999,%s)
                         FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
                 FROM product_sku s
                 WHERE s.merchant_id = ? AND s.product_id = ? AND s.deleted = 0 AND s.status = 1
                 ORDER BY s.sort_order ASC, s.id ASC
-                """, (rs, rowNum) -> new ProductSku(
+                """.formatted(availableAggregate()), (rs, rowNum) -> new ProductSku(
                 rs.getLong("id"),
                 rs.getString("sku_code"),
                 rs.getString("color_name"),
@@ -204,7 +208,7 @@ public class ProductCatalogService {
                 SELECT s.id, s.product_id, p.product_name, p.style_code,
                        s.sku_code, s.color_name, s.size_name,
                        s.specification_json, s.image_url,
-                       COALESCE((SELECT LEAST(999,MAX(i.on_hand_qty-i.reserved_qty))
+                       COALESCE((SELECT LEAST(999,%s)
                          FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
                          WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
                 FROM product_sku s
@@ -217,7 +221,7 @@ public class ProductCatalogService {
                   AND p.status = 1
                   AND p.deleted = 0
                   AND p.visibility = 'PUBLIC'
-                """;
+                """.formatted(availableAggregate());
 
         List<SkuDetail> rows = jdbcTemplate.query(sql, (rs, rowNum) -> new SkuDetail(
                 rs.getLong("id"),
@@ -236,6 +240,17 @@ public class ProductCatalogService {
             throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在或已停用");
         }
         return rows.get(0);
+    }
+
+    /**
+     * Sellable-quantity aggregate under the checkout switch. Actual
+     * availability per warehouse is clamped at zero so a damaged row can
+     * never subtract from what other warehouses can sell.
+     */
+    private String availableAggregate() {
+        return multiWarehouseCheckoutEnabled
+                ? "SUM(GREATEST(i.on_hand_qty-i.reserved_qty,0))"
+                : "MAX(GREATEST(i.on_hand_qty-i.reserved_qty,0))";
     }
 
     private record ProductRow(

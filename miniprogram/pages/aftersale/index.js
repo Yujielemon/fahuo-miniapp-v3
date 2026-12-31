@@ -1,5 +1,5 @@
 const {getOrder,aftersale,getAftersaleEvents}=require('../../api/order')
-const {getAccessToken}=require('../../utils/request')
+const {getAccessToken,getSessionEpoch}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {decorateCase,decorateEvents,canApply,applyLabel}=require('../../utils/aftersale')
 const RETURN_CODES=['SF','ZTO','YTO','STO','YUNDA','JD','EMS','JT']
@@ -9,49 +9,86 @@ Page({
   returnCodes:RETURN_CODES,returnNames:RETURN_NAMES,returnIndex:0,returnTracking:'',refreshing:false},
  onLoad(o){this.orderNo=o.orderNo||''},
  onShow(){this._hidden=false;return this.load(false)},
- onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this.setData({busy:false})},
+ onHide(){this._hidden=true;this._seq=(this._seq||0)+1;this._writeSeq=(this._writeSeq||0)+1;this.setData({busy:false})},
  onUnload(){this.onHide()},
  onPullDownRefresh(){this.load(false).finally(()=>wx.stopPullDownRefresh())},
+ // Same-session 401 rotation keeps the epoch: accept the current result
+ // and adopt the rotated token. Switch/logout bump the epoch: discard
+ // old-account data, end loading, and re-read under the new session.
+ _sessionChanged(seq,silent){
+  if(seq!==this._seq||this._hidden)return
+  this._token=null;this._epoch=null
+  this.setData({order:null,caseData:null,events:[],canApply:false,busy:false,loading:false,error:getAccessToken()?'':'请先微信登录'})
+  if(getAccessToken())return this.load(silent)
+ },
  async load(silent){
-  const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken()
-  if(!this.orderNo||!token){this.setData({loading:false,error:!token?'请先微信登录':'缺少订单编号'});return}
+  const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken(),epoch=getSessionEpoch()
+  if(!this.orderNo||!token){this._token=null;this._epoch=null;this.setData({loading:false,order:null,caseData:null,events:[],canApply:false,error:!token?'请先微信登录':'缺少订单编号'});return}
   const quiet=silent===true
   this.setData({loading:!quiet,error:'',timelineError:''})
+  const stale=()=>seq!==this._seq||this._hidden
   try{
    const order=payload(await getOrder(this.orderNo))
-   if(seq!==this._seq||this._hidden)return
-   if(token!==getAccessToken()||order.orderNo!==this.orderNo)throw Error('登录状态或订单已变化，请重新读取')
+   if(stale())return
+   if(epoch!==getSessionEpoch())return this._sessionChanged(seq,quiet)
+   if(order.orderNo!==this.orderNo)throw Error('订单已变化，请重新读取')
    if(order.paymentStatus!=='PAID')throw Error('当前订单尚未确认付款，暂不能申请售后')
    const response=await aftersale(this.orderNo)
+   if(stale())return
+   if(epoch!==getSessionEpoch())return this._sessionChanged(seq,quiet)
    if(!response||response.code!=='SUCCESS')throw Error(response&&response.message||'售后信息读取失败')
    const c=decorateCase(response.data||null)
    let events=[]
    if(c){
     try{
      const ev=await getAftersaleEvents(this.orderNo,c.id)
+     if(stale())return
+     if(epoch!==getSessionEpoch())return this._sessionChanged(seq,quiet)
      if(!ev||ev.code!=='SUCCESS'||!Array.isArray(ev.data))throw Error(ev&&ev.message||'售后进度暂不可用')
      events=decorateEvents(ev.data)
-    }catch(e){if(seq===this._seq&&!this._hidden)this.setData({timelineError:e.message||'售后进度读取失败'})}
+    }catch(e){
+     if(stale())return
+     if(epoch!==getSessionEpoch())return this._sessionChanged(seq,quiet)
+     this.setData({timelineError:e.message||'售后进度读取失败'})
+    }
    }
-   if(seq!==this._seq||this._hidden||token!==getAccessToken())return
+   if(stale())return
+   if(epoch!==getSessionEpoch())return this._sessionChanged(seq,quiet)
    const index=c?RETURN_CODES.indexOf(c.returnCarrier):-1
-   this._token=token
+   this._token=getAccessToken();this._epoch=epoch
    this.setData({order,caseData:c,events,canApply:canApply(order,c),applyText:applyLabel(order),
-    returnIndex:index>=0?index:0,returnTracking:c&&c.returnTracking||'',loading:false})
-  }catch(e){if(seq===this._seq&&!this._hidden)this.setData({loading:false,error:e.message||'售后信息读取失败'})}
+    returnIndex:index>=0?index:0,returnTracking:c&&c.returnTracking||'',loading:false,error:''})
+  }catch(e){
+   if(stale())return
+   if(epoch!==getSessionEpoch()){
+    if(e&&e.authExpired&&!getAccessToken()){this._token=null;this._epoch=null;this.setData({loading:false,order:null,caseData:null,events:[],canApply:false,error:'登录状态已失效，请重新登录'});return}
+    return this._sessionChanged(seq,quiet)
+   }
+   this.setData({loading:false,error:e.message||'售后信息读取失败'})
+  }
  },
  async action(suffix,data,successText){
-  if(this.data.busy||!this.data.order||!this._token||this._token!==getAccessToken())return
-  const token=this._token,seq=this._seq
+  // Data was loaded under this._epoch; rotation keeps it, switch/logout
+  // must never submit the old account's case under the new session.
+  if(this.data.busy||!this.data.order||this._epoch==null||this._epoch!==getSessionEpoch()||!getAccessToken())return
+  const epoch=getSessionEpoch(),seq=this._seq,writeSeq=(this._writeSeq||0)+1;this._writeSeq=writeSeq;this._activeWriteSeq=writeSeq
+  this._token=getAccessToken()
   this.setData({busy:true})
   try{
    const r=await aftersale(this.orderNo,'POST',data,suffix)
    if(!r||r.code!=='SUCCESS')throw Error(r&&r.message||'操作失败')
-   if(this._hidden||token!==getAccessToken()||seq!==this._seq)return
+   if(this._hidden||epoch!==getSessionEpoch()||seq!==this._seq)return
    wx.showToast({title:successText,icon:'success'})
    await this.load(true)
-  }catch(e){if(!this._hidden&&token===getAccessToken())wx.showToast({title:e.message||'操作失败，请刷新核实',icon:'none'})}
-  finally{if(!this._hidden)this.setData({busy:false})}
+  }catch(e){
+   if(this._hidden||seq!==this._seq)return
+   if(epoch!==getSessionEpoch()){
+    if(e&&e.authExpired&&!getAccessToken())wx.showToast({title:'登录状态已失效，请重新登录后核对售后状态',icon:'none'})
+    return
+   }
+   wx.showToast({title:e.message||'操作失败，请刷新核实',icon:'none'})
+  }
+  finally{if(writeSeq===this._activeWriteSeq&&!this._hidden)this.setData({busy:false})}
  },
  async submit(){
   if(!this.data.canApply||this.data.busy)return

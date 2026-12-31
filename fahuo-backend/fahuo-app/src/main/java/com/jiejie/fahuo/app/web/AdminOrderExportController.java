@@ -58,13 +58,22 @@ public class AdminOrderExportController {
                 ? new MediaType("text", "csv", StandardCharsets.UTF_8)
                 : MediaType.parseMediaType(
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        return ResponseEntity.ok()
+        ResponseEntity.BodyBuilder response = ResponseEntity.ok()
                 .contentType(type)
                 .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
                         .filename(file.fileName(), StandardCharsets.UTF_8).build().toString())
                 .header("X-Export-Batch-No", file.batchNo())
                 .header("X-Export-Order-Count", String.valueOf(file.orderCount()))
-                .body(file.content());
+                .header("X-Export-Skipped-Count", String.valueOf(file.skipped().size()));
+        if (!file.skipped().isEmpty()) {
+            // Bounded to OrderExportService.MAX_SKIPPED_HEADER_BYTES: plain
+            // ASCII id:code pairs when they fit, otherwise exact total +
+            // per-reason counts + truncated=1 + leading items. Full reasons
+            // are in the operation log.
+            response.header("X-Export-Skipped",
+                    OrderExportService.skippedHeaderValue(file.skipped()));
+        }
+        return response.body(file.content());
     }
 
     @GetMapping("/export/batches")

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
@@ -49,10 +50,18 @@ public class ConsumerShareController {
         return ApiResponse.success(share.submit(principal, request.toCommand()));
     }
 
+    /**
+     * Own share orders. Optional beforeId/size cursor pagination (F11);
+     * without them the legacy latest-50 list is returned unchanged, so
+     * old clients keep working. Converted rows carry the formal order's
+     * category/status fields for the mixed order list (F06).
+     */
     @GetMapping("/share-orders/mine")
     public ApiResponse<List<ShareOrderService.ConsumerShareOrderView>> mine(
+            @RequestParam(required = false) Long beforeId,
+            @RequestParam(required = false) Integer size,
             @AuthenticationPrincipal ConsumerPrincipal principal) {
-        return ApiResponse.success(share.mine(principal));
+        return ApiResponse.success(share.mine(principal, beforeId, size == null ? 50 : size));
     }
 
     /** Own order by id; mine() only carries the latest 50 (P2-3). */

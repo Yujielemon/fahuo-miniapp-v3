@@ -1,10 +1,14 @@
 <view class="page">
  <view class="tabs"><view class="tab-row"><view wx:for="{{tabs}}" wx:key="key" class="tab {{filter===item.key?'active':''}}" data-filter="{{item.key}}" bindtap="selectFilter">{{item.label}}</view></view></view>
  <view wx:if="{{loginRequired}}" class="state"><view class="state-title">登录后查看订单</view><button class="primary" bindtap="goLogin">微信登录</button></view>
- <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="primary" bindtap="refresh">重新加载</button></view>
+ <view wx:elif="{{bothFailed&&!displayItems.length}}" class="state"><view class="state-title">正式订单与分享单均加载失败</view><button class="primary" bindtap="refresh">重新加载</button></view>
  <block wx:else>
-  <view wx:if="{{loading&&!displayItems.length}}" class="state">正在读取订单…</view>
-  <view wx:elif="{{loaded&&!displayItems.length}}" class="state"><view class="state-title">暂无此类订单</view><button class="primary" bindtap="goHome">继续选购</button></view>
+  <view wx:if="{{bothFailed}}" class="partial-error">正式订单与分享单均加载失败 <text class="link" bindtap="refresh">重新加载</text></view>
+  <view wx:if="{{shareError&&!bothFailed}}" class="partial-error">{{shareError}} <text class="link" bindtap="retryShare">重试分享单</text></view>
+  <view wx:if="{{error&&!bothFailed}}" class="partial-error">{{error}} <text class="link" bindtap="retryFormal">重试正式订单</text></view>
+  <view wx:if="{{(loading||shareLoading)&&!displayItems.length}}" class="state">正在读取订单…</view>
+  <view wx:elif="{{showEmpty}}" class="state"><view class="state-title">暂无此类订单</view><button class="primary" bindtap="goHome">继续选购</button></view>
+  <view wx:elif="{{showMoreHint}}" class="state"><view class="state-title">当前分类已加载订单中暂无匹配</view><view>可加载更多继续查看</view></view>
   <block wx:for="{{displayItems}}" wx:key="key">
    <view wx:if="{{item.kind==='SHARE'}}" class="order-card share-card">
     <view class="header"><text class="date">{{item.createdAtText}}</text><text class="share-badge">分享单</text><text class="status">{{item.statusLabel}}</text></view>
@@ -19,8 +23,10 @@
     <view wx:if="{{item.status==='REJECTED'&&item.reviewRemark}}" class="hint warn">驳回原因：{{item.reviewRemark}}</view>
     <view wx:if="{{item.status==='EXPIRED'}}" class="hint">未在时限内付款，本单已过期，如需购买请联系客服重新下单。</view>
     <view wx:if="{{item.customerCode}}" class="hint">客户编号 {{item.customerCode}}{{item.codeStatus==='TEMPORARY'?'（临时，付款后保留）':''}}</view>
+    <view wx:if="{{item.salesOrderNo}}" class="hint">已生成正式订单 {{item.salesOrderNo}}，履约状态以正式订单为准。</view>
     <view class="actions">
      <button class="ghost-btn" data-id="{{item.id}}" bindtap="openShare">查看详情</button>
+     <button wx:if="{{item.salesOrderNo}}" class="ghost-btn" data-no="{{item.salesOrderNo}}" bindtap="openFormal">查看正式订单</button>
      <button wx:if="{{item.canConfirmPrice}}" class="detail-btn" data-id="{{item.id}}" data-accept="true" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">确认新价格</button>
      <button wx:if="{{item.canConfirmPrice}}" class="ghost-btn" data-id="{{item.id}}" data-accept="false" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">拒绝改价</button>
      <button wx:if="{{item.canPay}}" class="detail-btn" data-id="{{item.id}}" disabled="{{shareBusyId!=null}}" bindtap="payShare">去付款 ¥{{item.amountDueText}}</button>
@@ -36,7 +42,7 @@
    <view class="actions"><button class="detail-btn" data-no="{{item.orderNo}}" catchtap="openOrder">{{item.category==='UNPAID'&&!item.deadlineElapsed?'查看并付款':item.category==='SHIPPED'?'查看物流及详情':'查看详情'}}</button></view>
   </view>
   </block>
-  <view wx:if="{{items.length}}" class="footer"><view wx:if="{{loading}}">加载中…</view><view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view><button wx:elif="{{hasMore}}" class="more" bindtap="loadMore">加载更多</button><view wx:else>已显示当前分类全部订单</view></view>
+  <view wx:if="{{moreError||hasMore||shareHasMore||showAllLoaded||((loading||shareLoading)&&displayItems.length)}}" class="footer"><view wx:if="{{loading||shareLoading}}">加载中…</view><view wx:elif="{{moreError}}">{{moreError}} <text class="link" bindtap="loadMore">重试</text></view><button wx:elif="{{hasMore||shareHasMore}}" class="more" bindtap="loadMore">加载更多</button><view wx:elif="{{showAllLoaded}}">已显示当前分类全部订单</view></view>
  </block>
  <bottom-nav current="orders" />
 </view>
