@@ -117,7 +117,7 @@ onMounted(load)
           <el-option v-for="(label, value) in shareOrderStatusLabels" :key="value" :value="value" :label="label" />
         </el-select>
       </el-form-item>
-      <el-button @click="search">查询</el-button>
+      <el-form-item><el-button @click="search">查询</el-button></el-form-item>
     </el-form>
     <el-table :data="rows" v-loading="loading">
       <el-table-column prop="productName" label="商品" min-width="170" />
