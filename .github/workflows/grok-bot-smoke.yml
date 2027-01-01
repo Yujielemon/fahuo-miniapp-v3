@@ -1,0 +1,90 @@
+name: grok-bot smoke
+on:
+  push:
+    branches: [grok-bot-smoke]
+  workflow_dispatch:
+jobs:
+  smoke:
+    runs-on: [self-hosted, grok-bot]
+    timeout-minutes: 10
+    steps:
+      - name: Install Java 21 and Maven
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          java21() { command -v java >/dev/null 2>&1 && java -version 2>&1 | grep -q 'version "21'; }
+          if java21 && command -v mvn >/dev/null 2>&1; then
+            echo "Java 21 and Maven already installed"
+          elif sudo -n true 2>/dev/null; then
+            sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y openjdk-21-jdk-headless maven
+          else
+            mkdir -p "$HOME/.local/opt/jdk-21" "$HOME/.local/opt/maven" "$HOME/.local/bin"
+            curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk21.tar.gz
+            tar -xzf /tmp/jdk21.tar.gz -C "$HOME/.local/opt/jdk-21" --strip-components=1
+            ln -sf "$HOME/.local/opt/jdk-21/bin/java" "$HOME/.local/opt/jdk-21/bin/javac" "$HOME/.local/bin/"
+            curl -fsSL "https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz" -o /tmp/maven.tar.gz
+            tar -xzf /tmp/maven.tar.gz -C "$HOME/.local/opt/maven" --strip-components=1
+            ln -sf "$HOME/.local/opt/maven/bin/mvn" "$HOME/.local/bin/mvn"
+          fi
+          java -version
+          javac -version
+          timeout -s KILL 30 mvn -version
+      - name: Report environment
+        run: |
+          echo "runner_name=$RUNNER_NAME hostname=$(hostname) user=$(whoami)"
+          uname -a
+          cat /etc/os-release 2>/dev/null | head -5 || true
+          echo "cpu_cores=$(nproc)"; free -h | head -2; df -h . | tail -1
+          for c in node npm pnpm yarn python3 pip3 java javac gradle go rustc cargo gcc docker git curl jq make sqlite3 psql mysql redis-cli kubectl helm; do command -v $c >/dev/null && echo "$c: $(timeout -s KILL 10 $c --version 2>&1 | head -1)" || echo "$c: not found"; done
+          timeout -s KILL 15 mvn -version 2>/dev/null | head -3 || echo "maven: unavailable"
+          timeout -s KILL 10 docker compose version 2>/dev/null || echo "docker compose: unavailable"
+          timeout -s KILL 10 docker info --format 'docker_server={{.ServerVersion}} containers={{.Containers}} images={{.Images}}' 2>/dev/null || echo "docker daemon: unavailable"
+  backend:
+    name: Backend (grok-bot)
+    runs-on: [self-hosted, grok-bot]
+    timeout-minutes: 60
+    env:
+      BACKEND_SHA: 61dcf348f8da997f532e8e86858f606b1c18325ef86d30a30d1a5ba8513284e9
+    steps:
+      - name: Clean workspace and docker leftovers
+        run: |
+          echo "workspace=$GITHUB_WORKSPACE"
+          ls -la "$GITHUB_WORKSPACE" || true
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          timeout -s KILL 30 docker container prune -f || true
+          ls -la "$GITHUB_WORKSPACE"
+      - name: Checkout backend commit (SHA256 repo)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256 .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "$BACKEND_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+      - name: Build and test backend (timed)
+        working-directory: fahuo-backend
+        run: |
+          java -version
+          timeout -s KILL 30 mvn -version | head -1
+          start=$(date +%s)
+          set +e
+          mvn -B -ntp verify
+          code=$?
+          set -e
+          end=$(date +%s)
+          echo "BACKEND_MVN_SECONDS=$((end-start)) exit=$code" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - name: Run backend source gates
+        run: |
+          python3 scripts/check_backend_schema_bootstrap.py
+          python3 scripts/check_backend_runtime_config_contract.py
+          python3 scripts/check_backend_redis_config_contract.py
+          python3 scripts/check_backend_http_client_contract.py
+          python3 scripts/check_backend_migration_catalog.py
+          python3 scripts/check_backend_payment_config_contract.py
+      - name: Clean up after backend
+        if: always()
+        run: |
+          timeout -s KILL 30 docker container prune -f || true
+          find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} + || true

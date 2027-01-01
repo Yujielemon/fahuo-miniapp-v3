@@ -74,7 +74,7 @@ permissions:
 jobs:
   backend-build:
     name: Backend Maven build
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, fahuo-ci]
     steps:
       - name: Checkout SHA-256 repository
         env:
