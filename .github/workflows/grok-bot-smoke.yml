@@ -1,5 +1,8 @@
 name: grok-bot smoke
-on: workflow_dispatch
+on:
+  push:
+    branches: [grok-bot-smoke]
+  workflow_dispatch:
 jobs:
   smoke:
     runs-on: [self-hosted, grok-bot]
