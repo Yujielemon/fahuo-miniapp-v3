@@ -1235,6 +1235,8 @@ onMounted(async () => {
 }
 
 .page-heading {
+  justify-content: space-between;
+  align-items: center;
   gap: 16px;
 
   h2 {
