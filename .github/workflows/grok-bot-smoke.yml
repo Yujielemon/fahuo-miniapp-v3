@@ -47,46 +47,54 @@ jobs:
       - name: Report environment
         run: |
           echo "runner_name=$RUNNER_NAME"
-          echo "runner_os=$RUNNER_OS"
-          echo "runner_arch=$RUNNER_ARCH"
-          echo "runner_environment=$RUNNER_ENVIRONMENT"
           echo "hostname=$(hostname)"
           echo "user=$(whoami)"
-          echo "pwd=$(pwd)"
           uname -a
           cat /etc/os-release 2>/dev/null | head -5 || true
-          echo "--- system ---"
           echo "cpu_cores=$(nproc 2>/dev/null || echo unknown)"
           free -h 2>/dev/null | head -2 || true
-          uptime || true
           df -h . | tail -1
-          echo "--- runtimes ---"
           command -v node >/dev/null && node --version || echo "node: not found"
-          command -v npm >/dev/null && npm --version || echo "npm: not found"
-          command -v pnpm >/dev/null && pnpm --version || echo "pnpm: not found"
-          command -v yarn >/dev/null && yarn --version || echo "yarn: not found"
           command -v python3 >/dev/null && python3 --version || echo "python3: not found"
-          command -v pip3 >/dev/null && pip3 --version || echo "pip3: not found"
           command -v java >/dev/null && java -version 2>&1 | head -3 || echo "java: not found"
-          command -v javac >/dev/null && javac -version 2>&1 || echo "javac: not found"
           command -v mvn >/dev/null && timeout 15 mvn -version 2>/dev/null | head -3 || echo "maven: not found or unavailable"
-          command -v gradle >/dev/null && timeout 15 gradle --version 2>/dev/null | head -5 || echo "gradle: not found or unavailable"
-          command -v go >/dev/null && go version || echo "go: not found"
-          command -v rustc >/dev/null && rustc --version || echo "rustc: not found"
-          command -v cargo >/dev/null && cargo --version || echo "cargo: not found"
-          command -v gcc >/dev/null && gcc --version | head -1 || echo "gcc: not found"
-          echo "--- docker ---"
           command -v docker >/dev/null && docker --version || echo "docker: not found"
-          command -v docker >/dev/null && timeout 10 docker compose version 2>/dev/null || echo "docker compose: not found or unavailable"
           command -v docker >/dev/null && timeout 10 docker info --format 'docker_server={{.ServerVersion}} containers={{.Containers}} images={{.Images}}' 2>/dev/null || echo "docker daemon: unavailable"
-          echo "--- tools ---"
           command -v git >/dev/null && git --version || echo "git: not found"
-          command -v curl >/dev/null && curl --version | head -1 || echo "curl: not found"
-          command -v jq >/dev/null && jq --version || echo "jq: not found"
-          command -v make >/dev/null && make --version | head -1 || echo "make: not found"
-          command -v sqlite3 >/dev/null && sqlite3 --version || echo "sqlite3: not found"
-          command -v psql >/dev/null && psql --version || echo "psql: not found"
-          command -v mysql >/dev/null && mysql --version || echo "mysql: not found"
-          command -v redis-cli >/dev/null && redis-cli --version || echo "redis-cli: not found"
-          command -v kubectl >/dev/null && kubectl version --client 2>/dev/null | head -1 || echo "kubectl: not found"
-          command -v helm >/dev/null && helm version --short 2>/dev/null || echo "helm: not found"
+  backend:
+    name: Backend (grok-bot)
+    runs-on: [self-hosted, grok-bot]
+    timeout-minutes: 60
+    env:
+      BACKEND_SHA: 61dcf348f8da997f532e8e86858f606b1c18325ef
+    steps:
+      - name: Checkout backend commit (SHA256 repo)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git init .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch --depth=1 origin "$BACKEND_SHA"
+          git checkout --detach FETCH_HEAD
+          git rev-parse HEAD
+      - name: Build and test backend (timed)
+        working-directory: fahuo-backend
+        run: |
+          java -version
+          mvn -version | head -1
+          start=$(date +%s)
+          set +e
+          mvn -B -ntp verify
+          code=$?
+          set -e
+          end=$(date +%s)
+          echo "BACKEND_MVN_SECONDS=$((end-start)) exit=$code" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $code
+      - name: Run backend source gates
+        run: |
+          python3 scripts/check_backend_schema_bootstrap.py
+          python3 scripts/check_backend_runtime_config_contract.py
+          python3 scripts/check_backend_redis_config_contract.py
+          python3 scripts/check_backend_http_client_contract.py
+          python3 scripts/check_backend_migration_catalog.py
+          python3 scripts/check_backend_payment_config_contract.py
