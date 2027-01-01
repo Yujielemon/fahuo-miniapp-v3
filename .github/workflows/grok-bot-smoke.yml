@@ -7,6 +7,43 @@ jobs:
   smoke:
     runs-on: [self-hosted, grok-bot]
     steps:
+      - name: Install Java 21 and Maven
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          if [ -d "$HOME/.local/opt/jdk-21" ]; then
+            export JAVA_HOME="$HOME/.local/opt/jdk-21"
+            echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+          fi
+          java21() { command -v java >/dev/null 2>&1 && java -version 2>&1 | grep -q 'version "21'; }
+          if java21 && command -v mvn >/dev/null 2>&1; then
+            echo "Java 21 and Maven already installed"
+          else
+            if sudo -n true 2>/dev/null; then
+              echo "Installing via apt (sudo available)"
+              sudo apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y openjdk-21-jdk-headless maven || echo "apt install failed, falling back to user-local install"
+            else
+              echo "No passwordless sudo, using user-local install"
+            fi
+            if ! java21; then
+              mkdir -p "$HOME/.local/opt/jdk-21" "$HOME/.local/bin"
+              curl -fsSL "https://api.adoptium.net/v3/binary/latest/21/ga/linux/x64/jdk/hotspot/normal/eclipse" -o /tmp/jdk21.tar.gz
+              tar -xzf /tmp/jdk21.tar.gz -C "$HOME/.local/opt/jdk-21" --strip-components=1
+              ln -sf "$HOME/.local/opt/jdk-21/bin/java" "$HOME/.local/opt/jdk-21/bin/javac" "$HOME/.local/opt/jdk-21/bin/jar" "$HOME/.local/bin/"
+              export JAVA_HOME="$HOME/.local/opt/jdk-21"
+              echo "JAVA_HOME=$JAVA_HOME" >> "$GITHUB_ENV"
+            fi
+            if ! command -v mvn >/dev/null 2>&1; then
+              mkdir -p "$HOME/.local/opt/maven" "$HOME/.local/bin"
+              curl -fsSL "https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz" -o /tmp/maven.tar.gz
+              tar -xzf /tmp/maven.tar.gz -C "$HOME/.local/opt/maven" --strip-components=1
+              ln -sf "$HOME/.local/opt/maven/bin/mvn" "$HOME/.local/bin/mvn"
+            fi
+          fi
+          echo "--- verify Java 21 and Maven ---"
+          java -version
+          javac -version
+          mvn -version
       - name: Report environment
         run: |
           echo "runner_name=$RUNNER_NAME"
