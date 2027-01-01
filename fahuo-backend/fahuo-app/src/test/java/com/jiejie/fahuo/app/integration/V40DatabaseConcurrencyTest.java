@@ -13,6 +13,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 
 import javax.sql.DataSource;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -32,7 +33,8 @@ class V40DatabaseConcurrencyTest {
             .withDatabaseName("fahuo_v40_concurrency")
             .withUsername("test")
             .withPassword("test")
-            .withEnv("MYSQL_ROOT_HOST","%");
+            .withEnv("MYSQL_ROOT_HOST","%")
+            .withTmpFs(Map.of("/var/lib/mysql", "rw,noexec,nosuid,size=4g"));
 
     @org.junit.jupiter.api.extension.RegisterExtension
     static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
