@@ -1,7 +1,7 @@
 const { getShareLink, createShareOrder, getShareOrder } = require('../../api/share-order')
 const { getAddresses } = require('../../api/address')
 const { loginWithWechatCode } = require('../../api/auth')
-const { getAccessToken, storeAuthSession } = require('../../utils/request')
+const { getAccessToken, getSessionEpoch, storeAuthSessionIfEpoch } = require('../../utils/request')
 const { payload } = require('../../utils/catalog')
 const { validateAmount, linkView, shareOrderView } = require('../../utils/share-order')
 const { payShareOrder, paymentMessage } = require('../../utils/share-payment')
@@ -73,6 +73,15 @@ Page({
       this._refreshOnReturn = false
       return this.load(entry.code)
     }
+    // The form draft (amount, remark, manual address) and any displayed
+    // order belong to the session that loaded them. Logout / account
+    // switch bumps the epoch: start a blank entry for the same code
+    // instead of letting the new account see or submit the old draft.
+    // Same-account token rotation keeps the epoch and the draft.
+    if (this._formEpoch != null && this._formEpoch !== getSessionEpoch() && this.data.code) {
+      this._refreshOnReturn = false
+      return this.load(this.data.code)
+    }
     if (this._refreshOnReturn) {
       this._refreshOnReturn = false
       // Returning from my orders must not clear an unverified payment.
@@ -83,8 +92,17 @@ Page({
   onHide() { this._hidden = true },
   async ensureLogin() {
     if (getAccessToken()) return
+    const epoch = getSessionEpoch()
     const session = payload(await loginWithWechatCode(await loginCode()))
-    storeAuthSession(session)
+    // A delayed auto-login must never overwrite a session established
+    // meanwhile, nor resurrect one after logout. If a new session is
+    // already present, continue under it; if the user logged out in the
+    // meantime, stop instead of silently logging back in.
+    if (!storeAuthSessionIfEpoch(session, epoch) && !getAccessToken()) {
+      const error = new Error('登录状态已变化，请重试')
+      error.sessionChanged = true
+      throw error
+    }
   },
   // Button handler: the tap event must never be passed as the share code.
   reloadLink() { return this.load() },
@@ -98,6 +116,7 @@ Page({
     try {
       await this.ensureLogin()
       if (!this._isCurrent(seq, entryCode)) return
+      this._formEpoch = getSessionEpoch()
       const link = linkView(payload(await getShareLink(entryCode)))
       if (!this._isCurrent(seq, entryCode)) return
       if (!link || !link.valid) { this.setData({ loading: false, invalid: true, link: null }); return }
@@ -122,7 +141,7 @@ Page({
       if (this._isCurrent(seq, code)) this.setData({ addresses: [], manualVisible: true })
     }
   },
-  inputAmount(e) { this.setData({ amount: e.detail.value }) },
+  inputAmount(e) { this.setData({ amount: String(e.detail.value || '').slice(0, 12) }) },
   inputRemark(e) { this.setData({ remark: e.detail.value }) },
   selectVariant(e) {
     const option = this.data.link.variants.find(v => String(v.skuId) === String(e.currentTarget.dataset.id))
@@ -198,6 +217,7 @@ Page({
       if (!confirmed || !this._isCurrent(seq, code)) return
       await this.ensureLogin()
       if (!this._isCurrent(seq, code)) return
+      this._formEpoch = getSessionEpoch()
       // 后端契约：地址字段平铺（recipientName/detailAddress 等现有风格），
       // addressSource 仅 WECHAT_IMPORT/MANUAL，已有地址只传 addressId；
       // idempotencyKey 必填，同一次提交重试时复用，重新打开链接后使用新键。
@@ -236,9 +256,27 @@ Page({
           success: r => { if (r.confirm) wx.navigateTo({ url: '/pages/account/index' }) },
         })
       }
-      else if (e && e.statusCode === 409) { wx.showToast({ title: e.message || '订单状态已变化，请刷新', icon: 'none' }); await this.load() }
+      else if (e && e.statusCode === 409) {
+        // Keep the filled draft (V7-013): only the link/variants are
+        // refreshed; amount, address, remark and the idempotency key
+        // survive so the user can adjust and resubmit safely.
+        wx.showToast({ title: e.message || '订单状态已变化，已刷新规格，请核对后重新提交', icon: 'none', duration: 2500 })
+        await this.refreshLinkPreservingDraft(seq, code)
+      }
       else wx.showToast({ title: (e && e.message) || '提交失败，请重试', icon: 'none', duration: 2500 })
     } finally { if (this._isCurrent(seq, code)) this.setData({ submitting: false }) }
+  },
+  async refreshLinkPreservingDraft(seq, code) {
+    try {
+      const link = linkView(payload(await getShareLink(code)))
+      if (!this._isCurrent(seq, code)) return
+      if (!link || !link.valid) { this.setData({ loading: false, invalid: true, link: null }); return }
+      const keepSku = link.variants.some(v => v.available && v.skuId === this.data.selectedSkuId)
+      this.setData({ link, loading: false, selectedSkuId: keepSku ? this.data.selectedSkuId : null })
+      if (!keepSku) wx.showToast({ title: '原规格已不可购买，请重新选择规格', icon: 'none', duration: 2500 })
+    } catch (_) {
+      if (this._isCurrent(seq, code)) wx.showToast({ title: '刷新规格失败，已保留填写内容，请稍后重试', icon: 'none', duration: 2500 })
+    }
   },
   async pay(seq, code) {
     const order = this.data.displayOrder
@@ -246,7 +284,7 @@ Page({
     if (seq === undefined) { seq = this._entrySeq || 0; code = this.data.code }
     this.setData({ paying: true })
     try {
-      const status = await payShareOrder(order.id, order.amountDueText, order.status)
+      const status = await payShareOrder(order.id, order.amountDueText, order.status, () => this._isCurrent(seq, code))
       if (this._isCurrent(seq, code)) wx.showToast({ title: paymentMessage(status), icon: 'none', duration: 2500 })
     } catch (e) {
       if (this._isCurrent(seq, code)) wx.showToast({ title: e.message || '请先核实订单状态', icon: 'none', duration: 2500 })
@@ -275,6 +313,7 @@ Page({
     try {
       await this.ensureLogin()
       if (!this._isCurrent(seq, code)) return
+      this._formEpoch = getSessionEpoch()
       const latest = payload(await getShareOrder(id))
       if (!this._isCurrent(seq, code)) return
       this.setData({ displayOrder: shareOrderView(latest), verifyOrderId: null, verifyError: '' })

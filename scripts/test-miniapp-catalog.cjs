@@ -11,7 +11,7 @@ function page(file){
  global.Page=x=>{config=x}
  delete require.cache[require.resolve(root+file)]
  require(root+file)
- const p={...config,data:structuredClone(config.data),setData(v){Object.assign(this.data,v)}}
+ const p={...config,data:structuredClone(config.data),setData(v){for(const [k,val] of Object.entries(v)){const m=k.match(/^([A-Za-z]+)\[(\d+)\]\.(\w+)$/);if(m)this.data[m[1]][Number(m[2])][m[3]]=val;else this.data[k]=val}}}
  return p
 }
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return {promise,resolve}}
@@ -272,7 +272,7 @@ test('order page invalidates older filters and paginates with exact cursor',asyn
  assert.deepEqual(p.data.items.map(x=>x.orderNo),['ORDER-3'])
  await p.loadMore();assert.equal(lastCursor,'3');assert.deepEqual(p.data.items.map(x=>x.orderNo),['ORDER-3','ORDER-2'])
  p.openOrder({currentTarget:{dataset:{no:'ORDER-2'}}});assert.equal(nav,'/pages/order-detail/index?orderNo=ORDER-2')
- p.onHide();assert.deepEqual(p.data.items,[])
+ p.onHide();assert.deepEqual(p.data.items.map(x=>x.orderNo),['ORDER-3','ORDER-2'],'same-session hide keeps list for silent return refresh (V7-031)')
  storage.delete('fahuo_consumer_access_token')
 })
 test('account ignores a profile response after the page is hidden',async()=>{

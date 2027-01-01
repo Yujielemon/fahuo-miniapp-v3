@@ -4,7 +4,7 @@ page {
   --color-primary: #2563EB; --color-primary-hover: #1D4ED8; --color-primary-deep: #1E40AF;
   --color-primary-light: #EFF6FF; --color-primary-subtle: #DBEAFE; --color-primary-border: #BFDBFE;
   --bg-page: #F1F5F9; --bg-surface: #FFFFFF; --bg-muted: #E2E8F0; --border-default: #E2E8F0;
-  --text-primary: #0F172A; --text-regular: #475569; --text-muted: #94A3B8;
+  --text-primary: #0F172A; --text-regular: #475569; --text-muted: #5B6B82;
   --color-success: #16A34A; --color-success-bg: #DCFCE7;
   --color-warning: #D97706; --color-warning-bg: #FFFBEB;
   --color-danger: #DC2626; --color-danger-bg: #FEF2F2;
@@ -21,3 +21,7 @@ button[disabled] { opacity: .55; }
 .ui-field { min-height: 88rpx; border: 2rpx solid #E2E8F0; border-radius: 12rpx; color: #0F172A; background: #FFFFFF; }
 .ui-money { font-weight: 700; font-variant-numeric: tabular-nums; color: #DC2626; }
 .ui-wrap { overflow-wrap: break-word; word-break: break-word; }
+
+/* Large screens / landscape tablets: cap content width instead of
+   stretching phone layouts edge to edge (V7-043). */
+.page{max-width:900px;margin-left:auto;margin-right:auto}

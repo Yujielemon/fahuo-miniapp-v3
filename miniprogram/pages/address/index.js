@@ -16,7 +16,7 @@ Page({
   const token=getAccessToken(),epoch=getSessionEpoch(),seq=(this._seq||0)+1;this._seq=seq
   if(!token){this._token=null;this._epoch=null;this.setData({loading:false,loginRequired:true,addresses:[],formVisible:false,form:empty(),editingId:null,error:''});return}
   if(this._epoch!==epoch)this.setData({addresses:[],formVisible:false,form:empty(),editingId:null,parseText:''})
-  this.setData({loading:true,error:'',loginRequired:false})
+  this.setData({loading:this.data.addresses.length===0,error:'',loginRequired:false})
   try{
    const list=payload(await api.getAddresses());if(seq!==this._seq||this._hidden)return
    if(epoch!==getSessionEpoch())return this._sessionChanged(seq)
@@ -45,7 +45,7 @@ Page({
  pickRegion(e){if(this.data.saving)return;const a=e.detail.value;if(Array.isArray(a)&&a.length===3)this.setData({form:{...this.data.form,province:a[0],city:a[1],district:a[2]}})},
  toggleDefault(e){if(!this.data.saving)this.setData({form:{...this.data.form,isDefault:!!e.detail.value}})},
  cancelForm(){if(!this.data.saving)this.setData({formVisible:false,editingId:null,form:empty(),parseText:'',error:''})},
- inputParseText(e){if(!this.data.saving)this.setData({parseText:e.detail.value||''})},
+ inputParseText(e){if(!this.data.saving)this.setData({parseText:String(e.detail.value||'').slice(0,500)})},
  parseAddress(){
   if(this.data.saving)return
   const text=(this.data.parseText||'').trim()
@@ -77,7 +77,15 @@ Page({
  },
  validate(form){for(const k of Object.keys(limits)){if(k!=='postalCode'&&!form[k])return '请完整填写收货人、电话及地址';if(form[k].length>limits[k])return '地址字段长度超限'}if(!/^[0-9+() -]{6,24}$/.test(form.phone)||form.phone.replace(/\D/g,'').length<6)return '联系电话格式不正确';return ''},
  choose(e){if(!this.ready()||!this.data.selectMode)return;const id=e.currentTarget.dataset.id;const x=this.data.addresses.find(a=>String(a.id)===String(id));if(x)this.returnAddress(x)},
- returnAddress(x){const channel=this.getOpenerEventChannel();if(channel&&typeof channel.emit==='function'){channel.emit('addressSelected',{id:x.id});wx.navigateBack()}},
+ returnAddress(x){
+  const channel=typeof this.getOpenerEventChannel==='function'?this.getOpenerEventChannel():null
+  if(channel&&typeof channel.emit==='function'){channel.emit('addressSelected',{id:x.id});wx.navigateBack();return}
+  // No opener (direct entry / stack rebuilt): never silently swallow
+  // the tap (V7-038). The address is saved; send the user to checkout
+  // where it can be picked, with an explanation.
+  wx.showToast({title:'地址已保存，请在结算页选择该地址',icon:'none',duration:2500})
+  wx.navigateTo({url:'/pages/checkout/index?addressId='+x.id,fail:()=>wx.reLaunch({url:'/pages/index/index'})})
+ },
  async saveAddress(){
   if(!this.ready()||!this.data.formVisible)return
   const form={...this.data.form};for(const k of Object.keys(limits))form[k]=String(form[k]||'').trim()

@@ -1,9 +1,9 @@
 .page { min-height: 100vh; padding: 22rpx 24rpx 50rpx; }
 .state-card, .address-card, .form-card { margin-bottom: 18rpx; padding: 26rpx; border-radius: 20rpx; background: #FFFFFF; }
-.state-card { color: #94A3B8; text-align: center; }
+.state-card { color: #5B6B82; text-align: center; }
 .empty { margin-top: 70rpx; padding: 54rpx 24rpx; }
 .empty-title, .form-title { color: #0F172A; font-size: 29rpx; font-weight: 700; }
-.empty-desc { margin-top: 12rpx; color: #94A3B8; font-size: 24rpx; }
+.empty-desc { margin-top: 12rpx; color: #5B6B82; font-size: 24rpx; }
 .address-top { display: flex; align-items: center; gap: 18rpx; }
 .recipient { color: #0F172A; font-size: 27rpx; font-weight: 700; }
 .phone { color: #475569; font-size: 24rpx; }

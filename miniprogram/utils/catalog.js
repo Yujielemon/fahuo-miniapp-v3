@@ -26,7 +26,8 @@ function decorate(item) {
   const sku = item.representativeSku
   return { ...item, specLabel: sku ? [sku.colorName, sku.sizeName].filter(Boolean).join(' / ') || sku.skuCode : '',
     priceLabel: sku ? '报价读取中' : '暂无可选规格', priceReady: false, imageFailed: false,
-    displayImage: item.coverImage || (sku && sku.imageUrl) || '' }
+    displayImage: item.coverImage || (sku && sku.imageUrl) || '',
+    fallbackImage: item.coverImage && sku && sku.imageUrl && sku.imageUrl !== item.coverImage ? sku.imageUrl : '' }
 }
 function applyQuotes(items, lines) {
   const bySku = new Map((Array.isArray(lines) ? lines : []).map(x => [String(x.skuId), x]))

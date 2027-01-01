@@ -6,8 +6,8 @@
    <view class="summary-title">物流信息</view>
    <view class="provider">{{shipment?providerText:(packageShipments.length?'多仓包裹独立物流':'商家尚未登记发货')}}</view>
    <view wx:if="{{shipment}}" class="tracking-row"><text>{{shipment.carrierName}}</text><text class="tracking">{{shipment.trackingNo}}</text><text class="copy" bindtap="copyTracking">复制</text></view>
-   <view wx:if="{{shipment}}" class="meta">商家确认发货：{{shipment.shippedText}}</view>
-   <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}</view>
+   <view wx:if="{{shipment}}" class="meta">商家确认发货：{{shipment.shippedText}}（北京时间）</view>
+   <view wx:if="{{shipment && shipment.trackText}}" class="meta">轨迹更新时间：{{shipment.trackText}}（北京时间）</view>
    <view wx:if="{{shipment}}" class="sync-state">{{syncText}}</view>
   </view>
   <view wx:if="{{packageShipments.length}}" class="timeline-card">
@@ -16,8 +16,8 @@
     <view class="package-title">{{item.warehouseName}} · {{item.packageNo}}</view>
     <view class="meta">状态：{{item.status === 'SIGNED' ? '已签收' : item.status === 'SHIPPED' ? '已发货' : item.status === 'PACKED' ? '已打包' : '待发货'}}</view>
     <view wx:if="{{item.trackingNo}}" class="tracking-row"><text>{{item.carrierName}}</text><text class="tracking">{{item.trackingNo}}</text></view>
-    <view wx:if="{{item.shippedText}}" class="meta">商家确认发货：{{item.shippedText}}</view>
-    <view wx:if="{{item.trackText}}" class="meta">轨迹更新时间：{{item.trackText}}</view>
+    <view wx:if="{{item.shippedText}}" class="meta">商家确认发货：{{item.shippedText}}（北京时间）</view>
+    <view wx:if="{{item.trackText}}" class="meta">轨迹更新时间：{{item.trackText}}（北京时间）</view>
     <view wx:if="{{item.trackingNo}}" class="sync-state">{{item.syncText}}</view>
     <view wx:if="{{item.eta}}" class="meta">预计 {{item.eta.arrivalTime}} 送达（约 {{item.eta.deliveryExpendTimeDays}} 天，{{item.eta.mode==='IN_TRANSIT'?'在途预估':'全程预估'}}）</view>
     <block wx:if="{{item.mapNodes && item.mapNodes.length}}">

@@ -103,6 +103,15 @@ public class WechatConsumerAuthService {
             throw BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期");
         }
 
+        // Mirror the staff flow (V7-003): serialize refresh and logout on
+        // the customer row so a logout racing a refresh either waits for
+        // the successor token and revokes the whole family, or lands
+        // first and the refresh re-read below sees the revocation.
+        RefreshRecord found = findRefreshToken(sha256(rawToken), false);
+        if (found == null) {
+            throw BusinessException.unauthorized("CONSUMER_REFRESH_INVALID", "刷新令牌无效或已过期");
+        }
+        lockCustomerRow(found.merchantId(), found.customerId());
         List<RefreshRecord> records = jdbc.query("""
                 SELECT id, customer_id, merchant_id, family_id, expires_at, revoked_at, auth_version
                 FROM customer_refresh_token
@@ -151,14 +160,47 @@ public class WechatConsumerAuthService {
         return tokenResponse(customer, nextRefreshToken);
     }
 
+    /**
+     * Logout revokes the whole session family of the presented refresh
+     * token, including a successor minted by a concurrent refresh; other
+     * devices (other families) are untouched. The access token may have
+     * expired, so this does not depend on an authenticated principal:
+     * when a principal is present its ownership is checked, otherwise
+     * holding the refresh token is the credential (same grade as the
+     * refresh endpoint itself). Unknown tokens are a silent no-op.
+     */
     @Transactional
     public void logout(String rawToken, ConsumerPrincipal principal) {
-        if (!StringUtils.hasText(rawToken) || principal == null) return;
+        if (!StringUtils.hasText(rawToken)) return;
+        RefreshRecord found = findRefreshToken(sha256(rawToken), false);
+        if (found == null) return;
+        if (principal != null && (principal.customerId() != found.customerId()
+                || principal.merchantId() != found.merchantId())) return;
+        lockCustomerRow(found.merchantId(), found.customerId());
         jdbc.update("""
                 UPDATE customer_refresh_token
                 SET revoked_at=NOW(3)
-                WHERE token_hash=? AND merchant_id=? AND customer_id=? AND revoked_at IS NULL
-                """, sha256(rawToken), principal.merchantId(), principal.customerId());
+                WHERE family_id=? AND customer_id=? AND merchant_id=? AND revoked_at IS NULL
+                """, found.familyId(), found.customerId(), found.merchantId());
+    }
+
+    private RefreshRecord findRefreshToken(String tokenHash, boolean forUpdate) {
+        List<RefreshRecord> records = jdbc.query("""
+                SELECT id, customer_id, merchant_id, family_id, expires_at, revoked_at, auth_version
+                FROM customer_refresh_token
+                WHERE token_hash=?
+                """ + (forUpdate ? " FOR UPDATE" : ""), (rs, rowNum) -> new RefreshRecord(
+                rs.getLong("id"), rs.getLong("customer_id"), rs.getLong("merchant_id"),
+                rs.getString("family_id"), rs.getTimestamp("expires_at").toLocalDateTime(),
+                rs.getTimestamp("revoked_at") == null ? null
+                        : rs.getTimestamp("revoked_at").toLocalDateTime(),
+                rs.getLong("auth_version")), tokenHash);
+        return records.isEmpty() ? null : records.get(0);
+    }
+
+    private void lockCustomerRow(long merchantId, long customerId) {
+        jdbc.query("SELECT id FROM customer WHERE merchant_id=? AND id=? FOR UPDATE",
+                (rs, rowNum) -> rs.getLong("id"), merchantId, customerId);
     }
 
     public ConsumerProfile profile(ConsumerPrincipal principal) {

@@ -10,12 +10,28 @@ let sessionEpoch = 0
 // authExpired instead of a generic session change.
 let authClearedEpoch = -1
 
+// Token strings poisoned by a clear whose storage removal failed: those
+// exact strings stay unusable for this process even if still readable
+// from storage. A different stored token is a newer session and wins.
+let clearedTokenStrings = null
+
+function poisonClearedTokens() {
+  clearedTokenStrings = {
+    access: wx.getStorageSync(ACCESS_TOKEN_KEY) || '',
+    refresh: wx.getStorageSync(REFRESH_TOKEN_KEY) || '',
+  }
+}
+
 function getAccessToken() {
-  return wx.getStorageSync(ACCESS_TOKEN_KEY) || ''
+  const stored = wx.getStorageSync(ACCESS_TOKEN_KEY) || ''
+  if (clearedTokenStrings && stored && stored === clearedTokenStrings.access) return ''
+  return stored
 }
 
 function getRefreshToken() {
-  return wx.getStorageSync(REFRESH_TOKEN_KEY) || ''
+  const stored = wx.getStorageSync(REFRESH_TOKEN_KEY) || ''
+  if (clearedTokenStrings && stored && stored === clearedTokenStrings.refresh) return ''
+  return stored
 }
 
 // Read-only session generation. A same-session token rotation (refresh)
@@ -26,12 +42,34 @@ function getSessionEpoch() {
   return sessionEpoch
 }
 
+// The access/refresh pair must never be a mix of two accounts. Storage
+// writes are not atomic, so snapshot the old pair first: if either write
+// fails, roll back to the snapshot; if the rollback also fails, remove
+// both keys and poison the in-memory view so no half-written pair can be
+// used. The epoch only advances after a fully successful store.
 function writeAuthSession(session) {
   if (!session || !session.accessToken || !session.refreshToken) {
     throw new Error('服务器未返回完整登录凭证')
   }
-  wx.setStorageSync(ACCESS_TOKEN_KEY, session.accessToken)
-  wx.setStorageSync(REFRESH_TOKEN_KEY, session.refreshToken)
+  const oldAccess = wx.getStorageSync(ACCESS_TOKEN_KEY)
+  const oldRefresh = wx.getStorageSync(REFRESH_TOKEN_KEY)
+  try {
+    wx.setStorageSync(ACCESS_TOKEN_KEY, session.accessToken)
+    wx.setStorageSync(REFRESH_TOKEN_KEY, session.refreshToken)
+  } catch (writeError) {
+    try {
+      if (oldAccess) wx.setStorageSync(ACCESS_TOKEN_KEY, oldAccess)
+      else wx.removeStorageSync(ACCESS_TOKEN_KEY)
+      if (oldRefresh) wx.setStorageSync(REFRESH_TOKEN_KEY, oldRefresh)
+      else wx.removeStorageSync(REFRESH_TOKEN_KEY)
+    } catch (_) {
+      try { wx.removeStorageSync(ACCESS_TOKEN_KEY) } catch (_) {}
+      try { wx.removeStorageSync(REFRESH_TOKEN_KEY) } catch (_) {}
+      poisonClearedTokens()
+    }
+    throw writeError
+  }
+  clearedTokenStrings = null
 }
 
 function storeAuthSession(session) {
@@ -40,11 +78,25 @@ function storeAuthSession(session) {
   refreshPromise = null
 }
 
+// Store only if the session generation is still the one the login was
+// started under. A delayed auto-login (share entry) must never overwrite
+// a session established meanwhile, nor resurrect one after logout.
+// Returns true when stored.
+function storeAuthSessionIfEpoch(session, epoch) {
+  if (epoch !== sessionEpoch) return false
+  storeAuthSession(session)
+  return true
+}
+
 function clearAuthSession() {
   sessionEpoch++
   refreshPromise = null
-  wx.removeStorageSync(ACCESS_TOKEN_KEY)
-  wx.removeStorageSync(REFRESH_TOKEN_KEY)
+  let removalFailed = false
+  try { wx.removeStorageSync(ACCESS_TOKEN_KEY) } catch (_) { removalFailed = true }
+  try { wx.removeStorageSync(REFRESH_TOKEN_KEY) } catch (_) { removalFailed = true }
+  // Only a failed removal needs the in-memory poison; a clean clear
+  // leaves nothing behind to resurrect.
+  if (removalFailed) poisonClearedTokens()
 }
 
 // Only an explicit credential rejection ends the session. Network failure,
@@ -310,6 +362,7 @@ module.exports = {
   request,
   uploadFile,
   storeAuthSession,
+  storeAuthSessionIfEpoch,
   clearAuthSession,
   getAccessToken,
   getRefreshToken,

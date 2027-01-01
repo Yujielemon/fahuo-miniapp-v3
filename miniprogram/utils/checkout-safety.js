@@ -1,5 +1,5 @@
 const env=require('../config/env')
-const {requestKey}=require('./cart-safety')
+const {requestKey,MAX_ORDER_LINES}=require('./cart-safety')
 const {extra}=require('./product-selection')
 function storageKey(owner){
  if(typeof owner!=='string'||!/^\d+:\d+$/.test(owner))throw Error('结算身份无效')
@@ -26,6 +26,7 @@ function decorate(c){
  if(!c||!Array.isArray(c.items)||!Array.isArray(c.addresses)||typeof c.checkoutOwner!=='string')throw Error('结算数据无效')
  return {...c,items:c.items.map(x=>({...x,extraSpecs:extra(x.specificationSnapshot?.specification),priceLabel:money(x.unitPrice),lineLabel:money(x.lineAmount),sourceLabel:labels[x.priceSource]||'实时价格',imageFailed:false})),
  itemLabel:money(c.itemAmount),shippingLabel:c.shippingFeeConfigured?Number(c.shippingFee)===0?'免运费':money(c.shippingFee):'待商家配置',payableLabel:money(c.payableAmount),
- ready:c.canCreateOrder===true&&!!c.selectedAddress&&typeof c.confirmationFingerprint==='string'&&/^[0-9a-f]{64}$/.test(c.confirmationFingerprint)}
+ overLimit:c.items.length>MAX_ORDER_LINES,
+ ready:c.canCreateOrder===true&&c.items.length<=MAX_ORDER_LINES&&!!c.selectedAddress&&typeof c.confirmationFingerprint==='string'&&/^[0-9a-f]{64}$/.test(c.confirmationFingerprint)}
 }
 module.exports={readPending,getOrCreatePending,clearPending,decorate}

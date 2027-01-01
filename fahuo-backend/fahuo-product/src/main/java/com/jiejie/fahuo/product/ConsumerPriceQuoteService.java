@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.product;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -135,14 +136,21 @@ public class ConsumerPriceQuoteService {
             String skuCode,
             int quantity,
             Long livestreamActivityId,
-            BigDecimal productBasePrice,
-            BigDecimal skuBasePrice,
-            BigDecimal customerPrice,
-            BigDecimal livestreamPrice,
+            // Internal price composition (V7-028): kept for the order
+            // snapshot, never serialized to the public quote caller.
+            // The caller gets the payable unit price, its source, and
+            // whether a livestream price hit -- not the base/customer
+            // price ladder it could scrape anonymously.
+            @JsonIgnore BigDecimal productBasePrice,
+            @JsonIgnore BigDecimal skuBasePrice,
+            @JsonIgnore BigDecimal customerPrice,
+            @JsonIgnore BigDecimal livestreamPrice,
             BigDecimal unitPrice,
             BigDecimal lineAmount,
             String priceSource,
             boolean priceAvailable,
             String unavailableReason
-    ) {}
+    ) {
+        public boolean livestreamPriceHit() { return livestreamPrice != null; }
+    }
 }

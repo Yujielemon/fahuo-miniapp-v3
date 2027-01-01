@@ -115,7 +115,7 @@ class Stage0MysqlIntegrationTest {
         Flyway.configure().dataSource(jdbc.getDataSource())
                 .locations("classpath:db/migration").load().migrate();
 
-        assertEquals(58, jdbc.queryForObject(
+        assertEquals(59, jdbc.queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(4,jdbc.queryForObject("""
                 SELECT COUNT(*) FROM information_schema.tables

@@ -1,5 +1,6 @@
 package com.jiejie.fahuo.app.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -119,6 +120,7 @@ public class ConsumerOrderService {
 
         List<String> blockingReasons = new ArrayList<>();
         if (lines.isEmpty()) blockingReasons.add("CART_EMPTY");
+        if (lines.size() > MAX_ORDER_LINES) blockingReasons.add("ORDER_ITEM_LIMIT_REACHED");
         if (lines.stream().anyMatch(line -> !line.sellable())) blockingReasons.add("SKU_UNAVAILABLE");
         if (!allPricesAvailable) blockingReasons.add("PRICE_UNAVAILABLE");
         if (!canAllocate(stock)) blockingReasons.add("ORDER_STOCK_NOT_ENOUGH");
@@ -144,12 +146,14 @@ public class ConsumerOrderService {
                     line.sellable(),
                     stockItem.totalAvailable(),
                     stockItem.maxSingleWarehouseAvailable(),
-                    // Per-item flag must agree with the whole-order judgement:
-                    // with the switch off, SKUs split across warehouses are
-                    // not individually sellable as one checkout.
-                    canAllocate(stock) && (multiWarehouseCheckoutEnabled
+                    // Per-item flag is this SKU's own availability only
+                    // (V7-011): when no single warehouse can fulfil the
+                    // whole order, sufficient SKUs must not be labelled
+                    // out of stock. The whole-order judgement remains in
+                    // blockingReasons / canCreateOrder.
+                    multiWarehouseCheckoutEnabled
                             ? stockItem.totalAvailable() >= aggregateQuantity(lines).get(line.skuId())
-                            : stockItem.stockAvailable()),
+                            : stockItem.stockAvailable(),
                     line.sellable()
                             ? (priceAvailable ? null : "PRICE_UNAVAILABLE")
                             : "SKU_UNAVAILABLE",
@@ -674,6 +678,22 @@ public class ConsumerOrderService {
         jdbc.query("SELECT "+ORDER_CATEGORY+" AS category,COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.customer_id=? GROUP BY category",
             (org.springframework.jdbc.core.RowCallbackHandler)r->counts.put(r.getString(1),r.getLong(2)),principal.merchantId(),principal.customerId());
         counts.put("ALL",counts.values().stream().mapToLong(Long::longValue).sum());
+        // Share orders awaiting the consumer (V7-040): not yet converted
+        // to a formal order, so the formal counts above never show them.
+        // SHARE_UNPAID = prepay outstanding; SHARE_ACTION_REQUIRED =
+        // price change awaiting confirmation. Converted shares are
+        // counted through their formal order instead.
+        jdbc.query("""
+                SELECT status,COUNT(*) FROM share_order
+                WHERE merchant_id=? AND customer_id=? AND sales_order_id IS NULL
+                  AND (status='PENDING_PAYMENT'
+                       OR (status='PRICE_CONFIRMING' AND price_confirmed_at IS NULL))
+                GROUP BY status
+                """,(org.springframework.jdbc.core.RowCallbackHandler)r->
+                counts.put("PENDING_PAYMENT".equals(r.getString(1))?"SHARE_UNPAID":"SHARE_ACTION_REQUIRED",
+                        r.getLong(2)),principal.merchantId(),principal.customerId());
+        counts.putIfAbsent("SHARE_UNPAID",0L);
+        counts.putIfAbsent("SHARE_ACTION_REQUIRED",0L);
         return new OrderSummary(Map.copyOf(counts));
     }
     @Transactional(readOnly=true)
@@ -681,18 +701,50 @@ public class ConsumerOrderService {
         requireActiveCustomer(principal,false);
         if(filter==null||!ORDER_FILTERS.contains(filter)||size<1||size>20||(beforeId!=null&&beforeId<1))
             throw BusinessException.badRequest("ORDER_LIST_INVALID","订单查询参数无效");
-        String sql="""
-            SELECT q.*, i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,
-              (SELECT COALESCE(SUM(x.quantity),0) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS total_qty,
-              (SELECT COUNT(*) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS line_count
-            FROM (SELECT o.id,o.merchant_id,o.order_no,o.order_status,o.payment_status,o.fulfillment_status,o.payable_amount,o.paid_amount,
-              o.created_at,CASE WHEN o.payment_deadline_at<=NOW(3) THEN 1 ELSE 0 END AS deadline_elapsed,
-            """+ORDER_CATEGORY+"""
-              AS category FROM sales_order o WHERE o.merchant_id=? AND o.customer_id=?
-            """+(beforeId==null?"":" AND o.id<?")+") q LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
-              +("ALL".equals(filter)?"":" WHERE q.category=?")+" ORDER BY q.id DESC LIMIT ?";
+        // V7-020: ORDER_CATEGORY carries two EXISTS probes. For ALL,
+        // page first (cursor + LIMIT inside) and compute the category
+        // only for the page rows. For a category filter, a status
+        // prefilter that is a superset of the category (precedence is
+        // still decided by ORDER_CATEGORY itself) keeps the EXISTS
+        // probes off orders that cannot match.
+        boolean all="ALL".equals(filter);
+        String prefilter=switch(filter){
+            case "UNPAID"->" AND o.order_status='PENDING_PAYMENT'";
+            case "WAIT_SHIP"->" AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED')";
+            case "SHIPPED"->" AND (o.order_status='SHIPPED' OR (o.order_status='PAID' AND o.fulfillment_status='PARTIALLY_SHIPPED'))";
+            case "COMPLETED"->" AND o.order_status='COMPLETED'";
+            case "CLOSED"->" AND o.order_status='CLOSED'";
+            case "REVIEW"->" AND o.order_status='PAYMENT_REVIEW'";
+            case "AFTERSALE"->" AND (o.order_status='REFUNDED'"
+                +" OR EXISTS(SELECT 1 FROM aftersale_case a WHERE a.merchant_id=o.merchant_id AND a.order_id=o.id AND a.active_order_id IS NOT NULL)"
+                +" OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id))";
+            default->"";
+        };
+        String innerColumns="o.id,o.merchant_id,o.order_no,o.order_status,o.payment_status,o.fulfillment_status,o.payable_amount,o.paid_amount,"
+            +"o.created_at,CASE WHEN o.payment_deadline_at<=NOW(3) THEN 1 ELSE 0 END AS deadline_elapsed";
+        String sql;
         List<Object> args=new ArrayList<>(List.of(principal.merchantId(),principal.customerId()));
-        if(beforeId!=null)args.add(beforeId);if(!"ALL".equals(filter))args.add(filter);args.add(size+1);
+        if(beforeId!=null)args.add(beforeId);
+        if(all){
+            sql="SELECT q.*, i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,"
+              +"(SELECT COALESCE(SUM(x.quantity),0) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS total_qty,"
+              +"(SELECT COUNT(*) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS line_count"
+              +" FROM (SELECT o.id,o.merchant_id,o.order_no,o.order_status,o.payment_status,o.fulfillment_status,o.payable_amount,o.paid_amount,o.created_at,o.deadline_elapsed,"+ORDER_CATEGORY+" AS category FROM (SELECT "+innerColumns+" FROM sales_order o"
+              +" WHERE o.merchant_id=? AND o.customer_id=?"+(beforeId==null?"":" AND o.id<?")
+              +" ORDER BY o.id DESC LIMIT ?) o) q"
+              +" LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
+              +" ORDER BY q.id DESC";
+            args.add(size+1);
+        }else{
+            sql="SELECT q.*, i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,"
+              +"(SELECT COALESCE(SUM(x.quantity),0) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS total_qty,"
+              +"(SELECT COUNT(*) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS line_count"
+              +" FROM (SELECT "+innerColumns+","+ORDER_CATEGORY+" AS category FROM sales_order o"
+              +" WHERE o.merchant_id=? AND o.customer_id=?"+(beforeId==null?"":" AND o.id<?")+prefilter+") q"
+              +" LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
+              +" WHERE q.category=? ORDER BY q.id DESC LIMIT ?";
+            args.add(filter);args.add(size+1);
+        }
         List<OrderListItem> rows=jdbc.query(sql,(r,n)->new OrderListItem(String.valueOf(r.getLong("id")),r.getString("order_no"),r.getString("category"),
             r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getBigDecimal("payable_amount"),r.getBigDecimal("paid_amount"),
             r.getObject("created_at",LocalDateTime.class),r.getBoolean("deadline_elapsed"),r.getString("product_name_snapshot"),r.getString("style_code_snapshot"),r.getString("sku_code_snapshot"),r.getLong("total_qty"),r.getLong("line_count")),args.toArray());
@@ -1204,14 +1256,15 @@ public class ConsumerOrderService {
         }
         OrderRow order = orders.get(0);
         List<OrderItemView> items = jdbc.query("""
-                SELECT id, product_name_snapshot, style_code_snapshot, sku_code_snapshot,
+                SELECT id, product_id, sku_id, product_name_snapshot, style_code_snapshot, sku_code_snapshot,
                        CAST(specification_snapshot AS CHAR) AS specification_snapshot,
                        unit_price, quantity, line_amount, price_source_snapshot
                 FROM sales_order_item
                 WHERE merchant_id=? AND order_id=?
                 ORDER BY id
                 """, (rs, rowNum) -> new OrderItemView(
-                rs.getLong("id"), rs.getString("product_name_snapshot"),
+                rs.getLong("id"), rs.getLong("product_id"), rs.getLong("sku_id"),
+                rs.getString("product_name_snapshot"),
                 rs.getString("style_code_snapshot"), rs.getString("sku_code_snapshot"),
                 readJsonMap(rs.getString("specification_snapshot")),
                 rs.getBigDecimal("unit_price"), rs.getInt("quantity"),
@@ -1324,7 +1377,7 @@ return new OrderView(
             long id, String orderNo, String orderStatus, String paymentStatus,
             String fulfillmentStatus, String currency, BigDecimal itemAmount,
             BigDecimal discountAmount, BigDecimal shippingFee, BigDecimal payableAmount,
-            BigDecimal paidAmount, long warehouseId, String warehouseName,
+            BigDecimal paidAmount, @JsonIgnore long warehouseId, @JsonIgnore String warehouseName,
             String recipientName, String recipientPhone, String addressSnapshot,
             String remark, LocalDateTime createdAt, LocalDateTime paymentDeadlineAt,
             LocalDateTime paidAt, LocalDateTime closedAt) {}
@@ -1336,7 +1389,7 @@ return new OrderView(
             int quantity, Long livestreamActivityId,
             BigDecimal unitPrice, BigDecimal lineAmount, String priceSource,
             boolean priceAvailable, boolean sellable,
-            long totalAvailableQuantity, long maxSingleWarehouseAvailableQuantity,
+            @JsonIgnore long totalAvailableQuantity, @JsonIgnore long maxSingleWarehouseAvailableQuantity,
             boolean stockAvailable, String unavailableReason,Map<String,Object> specificationSnapshot) {}
 
     public record ConfirmationView(
@@ -1352,8 +1405,8 @@ return new OrderView(
             boolean stockAvailable,
             boolean shippingFeeConfigured,
             boolean canCreateOrder,
-            Long warehouseId,
-            String warehouseName,
+            @JsonIgnore Long warehouseId,
+            @JsonIgnore String warehouseName,
             List<String> blockingReasons,String confirmationFingerprint,String checkoutOwner,
             boolean multiWarehouseStockAvailable) {
         public ConfirmationView {
@@ -1364,24 +1417,38 @@ return new OrderView(
     }
 
     public record OrderItemView(
-            long itemId, String productName, String styleCode, String skuCode,
+            long itemId, long productId, long skuId,
+            String productName, String styleCode, String skuCode,
             Map<String, Object> specificationSnapshot,
             BigDecimal unitPrice, int quantity, BigDecimal lineAmount, String priceSource) {}
 
+    // Damaged track JSON must degrade to an empty track list, never
+    // fail the whole order detail (V7-019). Covers malformed JSON, a
+    // JSON null, and null elements inside the array.
     private List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> readTracks(String data){
-        if(data==null)return List.of();
-        try{return objectMapper.readValue(data,new TypeReference<>(){});}catch(Exception e){throw new IllegalStateException("物流轨迹无法读取");}
+        if(data==null||data.isBlank())return List.of();
+        try{
+            List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks=
+                objectMapper.readValue(data,new TypeReference<>(){});
+            if(tracks==null)return List.of();
+            return tracks.stream().filter(java.util.Objects::nonNull).toList();
+        }catch(Exception e){
+            log.warn("物流轨迹 JSON 损坏，已降级为空轨迹: {}", e.getClass().getSimpleName());
+            return List.of();
+        }
     }
     public record ShipmentView(String carrierName,String trackingNo,LocalDateTime shippedAt,
         List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
-        String provider,String syncStatus,int refreshRemainingSeconds,boolean refreshSupported){}
+        String provider,String syncStatus,int refreshRemainingSeconds,boolean refreshSupported){
+        public ShipmentView { tracks=tracks==null?List.of():List.copyOf(tracks); }
+    }
 
-    public record PackageShipmentView(long packageId,long fulfillmentId,Long waybillId,
+    public record PackageShipmentView(long packageId,@JsonIgnore long fulfillmentId,@JsonIgnore Long waybillId,
             String packageNo,String status,String warehouseName,
             String carrierName,String trackingNo,LocalDateTime shippedAt,
             List<com.jiejie.fahuo.app.wechat.WechatLogisticsGateway.Track> tracks,LocalDateTime trackAt,
             String syncStatus,int refreshRemainingSeconds,boolean refreshSupported) {
-        public PackageShipmentView { tracks=List.copyOf(tracks); }
+        public PackageShipmentView { tracks=tracks==null?List.of():List.copyOf(tracks); }
     }
 
     public record OrderView(

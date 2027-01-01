@@ -68,13 +68,96 @@ public class AdminAftersaleService {
         c.exchange_sku_id,c.exchange_diff_amount,c.supplement_status,c.source,c.refund_channel,
         (SELECT GROUP_CONCAT(sr.out_refund_no ORDER BY sr.id SEPARATOR ',')
           FROM share_payment_refund sr WHERE sr.merchant_id=c.merchant_id
-            AND sr.aftersale_case_id=c.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0) AS refund_nos
+            AND sr.aftersale_case_id=c.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0) AS refund_nos,
+        c.merchant_id,o.fulfillment_status
         FROM aftersale_case c JOIN sales_order o ON o.merchant_id=c.merchant_id AND o.id=c.order_id
         LEFT JOIN payment_refund r ON r.merchant_id=c.merchant_id AND r.out_refund_no=c.refund_no
         """;
     public ConsumerView consumerGet(ConsumerPrincipal p,String no){
         Case c=jdbc.query(SELECT+" WHERE c.merchant_id=? AND o.order_no=? AND c.customer_id=? ORDER BY c.id DESC LIMIT 1",r->r.next()?map(r):null,p.merchantId(),no,p.customerId());
         return c==null?null:consumer(c);
+    }
+    /**
+     * V7-015/016/025: server-computed apply gate for the consumer page.
+     * Read-only mirror of the submit rules (active-case slot, shipped-only
+     * per-line partial, partially-shipped exchange block, signed return
+     * window, whole-order block after a successful refund, cumulative
+     * refund cap) so the client never offers an apply that is certain to
+     * be rejected, and can show the remaining refundable quota. Submit
+     * paths re-validate everything; this changes no refund/stock rule.
+     */
+    public Eligibility consumerEligibility(ConsumerPrincipal p,String no){
+        long m=p.merchantId();
+        return tx.execute(status->{
+            Order o=lockOrder(m,no);
+            if(o.customer()!=p.customerId())missing();
+            Case active=priorActive(m,o.id());
+            boolean unshipped="PAID".equals(o.status())&&Set.of("UNFULFILLED","PACKED").contains(o.fulfillment());
+            boolean inTransit="SHIPPED".equals(o.status())&&"SHIPPED".equals(o.fulfillment());
+            boolean signed="COMPLETED".equals(o.status())&&"SIGNED".equals(o.fulfillment());
+            boolean partiallyShipped="PAID".equals(o.status())&&"PARTIALLY_SHIPPED".equals(o.fulfillment());
+            boolean paidOk="PAID".equals(o.payment())&&o.reviewReason()==null
+                &&o.payable().signum()>0&&o.paid().compareTo(o.payable())==0;
+            LocalDateTime signedAt=signed?(o.completedAt()!=null?o.completedAt():o.updatedAt()):null;
+            LocalDateTime windowEnds=signedAt==null?null:signedAt.plusDays(Math.max(0,returnWindowDays));
+            boolean windowExpired=signed&&(windowEnds==null||LocalDateTime.now().isAfter(windowEnds));
+            BigDecimal occupied=sum("""
+                SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r
+                JOIN payment_transaction t ON t.merchant_id=r.merchant_id AND t.id=r.payment_id
+                WHERE r.merchant_id=? AND t.order_id=? AND r.superseded=0""",m,o.id())
+                .add(sum("""
+                SELECT COALESCE(SUM(sr.amount),0) FROM share_payment_refund sr
+                JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id
+                WHERE sr.merchant_id=? AND so.sales_order_id=? AND sr.superseded=0
+                  AND sr.refund_type='AFTERSALE'""",m,o.id()));
+            BigDecimal success=sum("""
+                SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r
+                JOIN payment_transaction t ON t.merchant_id=r.merchant_id AND t.id=r.payment_id
+                WHERE r.merchant_id=? AND t.order_id=? AND r.superseded=0 AND r.status='SUCCESS'""",m,o.id())
+                .add(sum("""
+                SELECT COALESCE(SUM(sr.amount),0) FROM share_payment_refund sr
+                JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id
+                WHERE sr.merchant_id=? AND so.sales_order_id=? AND sr.superseded=0
+                  AND sr.refund_type='AFTERSALE' AND sr.status='SUCCESS'""",m,o.id()));
+            BigDecimal remaining=o.payable().subtract(occupied);
+            if(remaining.signum()<0)remaining=BigDecimal.ZERO;
+            List<EligibilityLine> lines=jdbc.query("""
+                SELECT id,quantity FROM sales_order_item
+                WHERE merchant_id=? AND order_id=? ORDER BY id""",
+                (r,n)->{long itemId=r.getLong(1);int qty=r.getInt(2);long claimed=claimedQty(m,itemId);
+                    return new EligibilityLine(itemId,claimed,Math.max(0,qty-claimed));},m,o.id());
+            boolean anyReturnable=lines.stream().anyMatch(l->l.returnableQuantity()>0);
+            BigDecimal unshippedAmt=null;
+            if(partiallyShipped){
+                try{unshippedAmt=unshippedAmount(m,o);}
+                catch(BusinessException e){unshippedAmt=BigDecimal.ZERO;}
+            }
+            boolean slotFree=active==null;
+            BigDecimal wholeWant=partiallyShipped?(unshippedAmt==null?BigDecimal.ZERO:unshippedAmt):o.payable();
+            boolean canWhole=paidOk&&slotFree&&(unshipped||inTransit||signed||partiallyShipped)
+                &&!windowExpired&&success.signum()==0
+                &&wholeWant.signum()>0&&occupied.add(wholeWant).compareTo(o.payable())<=0;
+            boolean canPartial=paidOk&&slotFree&&(inTransit||signed)&&!windowExpired
+                &&remaining.signum()>0&&anyReturnable;
+            boolean canExchange=paidOk&&slotFree&&(unshipped||inTransit||signed)
+                &&!windowExpired&&anyReturnable;
+            String reason="";
+            if(!canWhole){
+                if(!slotFree)reason="已有售后申请处理中";
+                else if(o.reviewReason()!=null)reason="订单待商家人工核实，暂不能在线申请售后，请联系商家处理";
+                else if(!paidOk)reason="仅正常全额已付款订单支持售后";
+                else if(windowExpired)reason="已超过签收后"+Math.max(0,returnWindowDays)+"天退货申请期限，请联系商家处理";
+                else if(success.signum()>0)reason="已有成功售后退款记录，整单售后请走人工核实";
+                else if(remaining.signum()<=0)reason="累计退款已达订单实付金额，无剩余可退额度";
+                else if(partiallyShipped&&wholeWant.signum()<=0)reason="没有可退的未发货包裹";
+            }
+            return new Eligibility(canWhole,canPartial,canExchange,reason,remaining,
+                unshippedAmt,windowEnds,windowExpired,lines);
+        });
+    }
+    private BigDecimal sum(String sql,long m,long orderId){
+        BigDecimal v=jdbc.queryForObject(sql,BigDecimal.class,m,orderId);
+        return v==null?BigDecimal.ZERO:v;
     }
     public List<ConsumerEvent> consumerEvents(ConsumerPrincipal p,String no,long caseId){
         if(p==null)throw BusinessException.unauthorized("CONSUMER_AUTH_REQUIRED","请先登录");
@@ -1489,8 +1572,18 @@ String refund=null;
         String refundNo=r.getString(19),refundNos=r.getString(28);
         List<String> nos=refundNos!=null&&!refundNos.isBlank()?List.of(refundNos.split(","))
             :refundNo!=null?List.of(refundNo):List.of();
-        return new Case(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getBigDecimal(8),r.getObject(9,Long.class),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getObject(14,Long.class),r.getString(15),r.getString(16),r.getObject(17,Long.class),r.getString(18),refundNo,r.getString(20),r.getObject(21,LocalDateTime.class),r.getString(22),r.getObject(23,Long.class),r.getBigDecimal(24),r.getString(25),r.getString(26),r.getString(27),nos);}
-    private ConsumerView consumer(Case c){return new ConsumerView(c.id(),c.type(),c.status(),c.amount(),c.reason(),c.reviewNote(),c.returnInstruction(),c.returnCarrier(),c.returnTracking(),c.refundStatus(),c.orderStatus(),c.createdAt(),c.exchangeSkuId(),c.exchangeDiffAmount(),c.supplementStatus(),c.source());}
+        return new Case(r.getLong(1),r.getLong(2),r.getString(3),r.getLong(4),r.getString(5),r.getString(6),r.getString(7),r.getBigDecimal(8),r.getObject(9,Long.class),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getObject(14,Long.class),r.getString(15),r.getString(16),r.getObject(17,Long.class),r.getString(18),refundNo,r.getString(20),r.getObject(21,LocalDateTime.class),r.getString(22),r.getObject(23,Long.class),r.getBigDecimal(24),r.getString(25),r.getString(26),r.getString(27),nos,r.getLong(29),r.getString(30));}
+    private ConsumerView consumer(Case c){
+        // V7-015: the client must not guess return registration from type
+        // alone (an unshipped-part PARTIAL_REFUND has no item rows and the
+        // backend rejects its return). Mirror sendReturn's predicate here.
+        boolean hasItems=Set.of("PARTIAL_REFUND","EXCHANGE").contains(c.type())&&hasItems(c.merchantId(),c.id());
+        boolean returnable=Set.of("RETURN_REFUND","EXCHANGE").contains(c.type())
+            ||("PARTIAL_REFUND".equals(c.type())
+                &&Set.of("SHIPPED","SIGNED").contains(c.fulfillmentStatus())&&hasItems);
+        boolean canSendReturn="ACCEPTED".equals(c.status())&&returnable;
+        return new ConsumerView(c.id(),c.type(),c.status(),c.amount(),c.reason(),c.reviewNote(),c.returnInstruction(),c.returnCarrier(),c.returnTracking(),c.refundStatus(),c.orderStatus(),c.createdAt(),c.exchangeSkuId(),c.exchangeDiffAmount(),c.supplementStatus(),c.source(),canSendReturn,hasItems);
+    }
     private String note(String s,int max){if(s==null||s.isBlank()||s.length()>max)bad("AFTERSALE_NOTE","请填写有效业务说明");return s.trim();}
     private void event(long m,long id,String type,long actor,String action){jdbc.update("INSERT INTO aftersale_event(merchant_id,case_id,actor_type,actor_id,action) VALUES(?,?,?,?,?)",m,id,type,actor,action);}
     private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
@@ -1498,8 +1591,10 @@ String refund=null;
     private record Order(long id,long customer,String status,String payment,String fulfillment,BigDecimal paid,BigDecimal payable,String reviewReason,String fulfillmentMode,String orderNo,LocalDateTime completedAt,LocalDateTime updatedAt,BigDecimal itemAmount,BigDecimal discountAmount,BigDecimal shippingFee){}
     private record Payment(long id,String status,BigDecimal amount,String currency,String channel,String transaction){}
     private record Task(long id,String status){}
-    public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source,String refundChannel,List<String> refundNos){}
-    public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus,LocalDateTime createdAt,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source){}
+    public record Case(long id,long orderId,String orderNo,long customerId,String type,String status,String reason,BigDecimal amount,Long reviewedBy,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,Long inspectedBy,String inspectionNote,String disposition,Long financeBy,String financeNote,String refundNo,String refundStatus,LocalDateTime createdAt,String orderStatus,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source,String refundChannel,List<String> refundNos,long merchantId,String fulfillmentStatus){}
+    public record ConsumerView(long id,String type,String status,BigDecimal amount,String reason,String reviewNote,String returnInstruction,String returnCarrier,String returnTracking,String refundStatus,String orderStatus,LocalDateTime createdAt,Long exchangeSkuId,BigDecimal exchangeDiffAmount,String supplementStatus,String source,boolean canSendReturn,boolean hasItems){}
+    public record Eligibility(boolean canApply,boolean canApplyPartial,boolean canApplyExchange,String blockedReason,BigDecimal remainingRefundableAmount,BigDecimal unshippedAmount,LocalDateTime returnWindowEndsAt,boolean returnWindowExpired,List<EligibilityLine> lines){}
+    public record EligibilityLine(long orderItemId,long claimedQuantity,long returnableQuantity){}
     // Public timeline deliberately omits staff/customer actor IDs and internal notes.
     public record ConsumerEvent(String actorType,String action,LocalDateTime createdAt){}
     public record Event(String actorType,long actorId,String action,LocalDateTime createdAt){}

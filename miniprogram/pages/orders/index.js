@@ -16,14 +16,16 @@ Page({
  onHide(){
   this._hidden=true
   this._seq=(this._seq||0)+1;this._shareSeq=(this._shareSeq||0)+1
-  this._cursor=null;this._shareCursor=null;this._token=null;this._epoch=null
-  this._formalState='idle';this._shareState='idle'
+  // Keep the loaded lists for a same-session return (V7-031): no
+  // whole-page loading flash, scroll position survives. refresh()
+  // clears synchronously when the session generation has changed, so
+  // a previous account's orders are never shown or acted on.
   this._formalInFlight=null;this._shareInFlight=null
   // In-flight write locks (R25/R31) deliberately survive hide/show:
   // clearing shareBusyId here let a second tap after onShow submit the
   // same cancel/confirm/pay again. The lock registry is instance state,
   // released only when the write itself settles.
-  this.setData({items:[],shareOrders:[],displayItems:[],loading:false,shareLoading:false,loaded:false,shareLoaded:false,hasMore:false,shareHasMore:false,error:'',moreError:'',shareError:'',bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false})
+  this.setData({loading:false,shareLoading:false})
  },
  onUnload(){this.onHide()},
  onPullDownRefresh(){this.refresh().finally(()=>wx.stopPullDownRefresh())},
@@ -60,13 +62,13 @@ Page({
   this._formalState='loading'
   this.setData({items:[],loaded:false,hasMore:false,loading:true})
   this._syncBanners()
-  this.rebuild()
   return this.fetch(seq,null,this._epoch)
  },
  refresh(){
   const epoch=getSessionEpoch(),token=getAccessToken()
   const seq=(this._seq||0)+1;this._seq=seq
   const shareSeq=(this._shareSeq||0)+1;this._shareSeq=shareSeq
+  const keep=!!token&&this._epoch===epoch&&(this.data.items.length>0||this.data.shareOrders.length>0)
   this._epoch=epoch;this._token=token;this._cursor=null;this._shareCursor=null
   this._formalState=token?'loading':'idle';this._shareState=token?'loading':'idle'
   // Restore the busy marker from a write still in flight under this
@@ -74,7 +76,10 @@ Page({
   // disables the new account's buttons.
   const busy=this._busyLockFor(epoch)
   if(busy)this._busyToken=busy.token
-  this.setData({items:[],shareOrders:[],displayItems:[],loading:!!token,shareLoading:!!token,error:'',moreError:'',shareError:'',loaded:false,shareLoaded:false,hasMore:false,shareHasMore:false,loginRequired:!token,shareBusyId:busy?busy.id:null,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false})
+  if(keep){
+   this.setData({loading:true,shareLoading:true,error:'',moreError:'',shareError:'',loginRequired:false,shareBusyId:busy?busy.id:null,bothFailed:false})
+   this._syncBanners()
+  }else this.setData({items:[],shareOrders:[],displayItems:[],loading:!!token,shareLoading:!!token,error:'',moreError:'',shareError:'',loaded:false,shareLoaded:false,hasMore:false,shareHasMore:false,loginRequired:!token,shareBusyId:busy?busy.id:null,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false})
   if(!token)return Promise.resolve()
   // One concurrent first read = one round for both streams (R24): the
   // formal row wins a same-round conflict, so a converted WAIT_SHIP
@@ -216,7 +221,6 @@ Page({
    this._reconcileShares()
    this._shareState='ok'
    this._syncBanners()
-   this.rebuild()
   }catch(e){
    if(!this._isCurrent(seq,epoch,true)){
     if(!this._hidden&&seq===this._shareSeq&&epoch!==getSessionEpoch())return this.refresh()
@@ -226,7 +230,6 @@ Page({
    this._shareState='failed'
    this.setData({shareLoaded:true})
    this._syncBanners()
-   this.rebuild()
   }finally{
    if(this._shareInFlight===inFlight)this._shareInFlight=null
    if(seq===this._shareSeq&&!this._hidden)this.setData({shareLoading:false})
@@ -248,7 +251,6 @@ Page({
   this._formalState='loading'
   this.setData({items:[],loaded:false,hasMore:false,loading:true,moreError:''})
   this._syncBanners()
-  this.rebuild()
   return this.fetch(seq,null,this._epoch)
  },
  // Write guard (R25/R31): locks live in an instance registry keyed by
@@ -329,7 +331,7 @@ Page({
      await this.refresh()
      throw Error('订单已变化，请重新核对')
     }
-    const status=await payShareOrder(id,order.amountDueText,order.status)
+    const status=await payShareOrder(id,order.amountDueText,order.status,()=>this._writeLocks().get(write.epoch+'|'+String(id))===write)
     if(!this._writeStillCurrent(write))return this._staleWriteReturn(write)
     wx.showToast({title:paymentMessage(status),icon:'none'})
    }else wx.showToast({title:'已拒绝改价，已付金额将退回',icon:'success'})
@@ -357,7 +359,7 @@ Page({
   try{
    const order=this.data.shareOrders.find(x=>String(x.id)===String(id))
    if(!order||!order.canPay)return
-   const status=await payShareOrder(id,order.amountDueText,order.status)
+   const status=await payShareOrder(id,order.amountDueText,order.status,()=>this._writeLocks().get(write.epoch+'|'+String(id))===write)
    if(!this._writeStillCurrent(write))return this._staleWriteReturn(write)
    wx.showToast({title:paymentMessage(status),icon:'none'})
    await this.refresh()
@@ -366,6 +368,12 @@ Page({
  },
  loadMore(){
   if(this.data.loading||this.data.shareLoading)return Promise.resolve()
+  // Retained-list cap (V7-022): beyond this, whole-list setData and
+  // rendering degrade low-end devices; filtering narrows the list.
+  if(this.data.items.length+this.data.shareOrders.length>=900){
+   this.setData({moreError:'已加载较多订单，可切换分类或下拉刷新查看最新订单'})
+   return Promise.resolve()
+  }
   if(!this._sessionOwnsData())return this.refresh()
   if(!this._token)return this.refresh()
   const jobs=[]
@@ -399,7 +407,6 @@ Page({
    this._reconcileShares()
    this._formalState='ok'
    this._syncBanners()
-   this.rebuild()
   }catch(e){
    if(!this._isCurrent(seq,epoch,false)){
     if(!this._hidden&&seq===this._seq&&epoch!==getSessionEpoch())return this.refresh()

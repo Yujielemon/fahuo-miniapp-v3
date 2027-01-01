@@ -80,6 +80,7 @@ public class SecurityConfig {
                                     "/api/v1/auth/logout",
                                     "/api/v1/auth/wechat/login",
                                     "/api/v1/auth/wechat/refresh",
+                                    "/api/v1/auth/wechat/logout",
                                     "/api/v1/share-events",
                                     "/api/v1/payments/wechat/notify",
                                     "/api/v1/payments/wechat/refund-notify",
@@ -103,7 +104,7 @@ public class SecurityConfig {
                     authorize
                             .requestMatchers("/api/v1/auth/me")
                             .hasAuthority("ROLE_STAFF")
-                            .requestMatchers("/api/v1/auth/wechat/logout", "/api/v1/consumer/**")
+                            .requestMatchers("/api/v1/consumer/**")
                             .hasAuthority("ROLE_CONSUMER")
                             .requestMatchers("/api/v1/admin/**", "/api/v1/system/**")
                             .hasAuthority("ROLE_STAFF")

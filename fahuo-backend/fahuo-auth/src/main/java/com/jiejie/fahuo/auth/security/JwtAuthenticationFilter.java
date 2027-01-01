@@ -40,6 +40,12 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             WHERE s.id=? AND s.merchant_id=? AND s.status=1 AND s.deleted=0 AND s.auth_version=?
             """,Long.class,p.staffId(),p.merchantId(),p.authVersion()),1L);
     }
+    private boolean isPricingQuote(HttpServletRequest request) {
+        String uri = request.getRequestURI();
+        return "POST".equalsIgnoreCase(request.getMethod())
+                && uri != null && uri.endsWith("/api/v1/pricing/quote");
+    }
+
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
@@ -67,6 +73,21 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 SecurityContextHolder.getContext().setAuthentication(authentication);
             } catch (JwtException | IllegalArgumentException | org.springframework.dao.DataAccessException ex) {
                 SecurityContextHolder.clearContext();
+                if (isPricingQuote(request)) {
+                    // A quote request that carries a credential must never
+                    // silently degrade to the anonymous price: the client
+                    // would show a guest price to a logged-in customer
+                    // whose access token merely expired. 401 lets the
+                    // client refresh once and re-quote as the customer;
+                    // a request without any Authorization header is a
+                    // genuine guest and still quotes anonymously below.
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setCharacterEncoding("UTF-8");
+                    response.setContentType("application/json;charset=UTF-8");
+                    response.getWriter().write(
+                            "{\"code\":\"UNAUTHORIZED\",\"message\":\"请先登录或登录状态已过期\",\"data\":null}");
+                    return;
+                }
             }
         }
         filterChain.doFilter(request, response);

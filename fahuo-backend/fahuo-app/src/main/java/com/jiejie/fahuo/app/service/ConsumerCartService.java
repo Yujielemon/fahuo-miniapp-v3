@@ -1,5 +1,7 @@
 package com.jiejie.fahuo.app.service;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
@@ -579,7 +581,7 @@ public class ConsumerCartService {
     ) {}
 
     public record CartView(
-            Long cartId,
+            @JsonIgnore Long cartId,
             List<CartItemView> items,
             int itemCount,
             int selectedItemCount,

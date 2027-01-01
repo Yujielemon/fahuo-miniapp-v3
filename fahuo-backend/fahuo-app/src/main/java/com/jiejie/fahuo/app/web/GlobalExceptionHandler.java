@@ -152,8 +152,8 @@ public class GlobalExceptionHandler {
         String message = ex.getBindingResult().getFieldErrors()
                 .stream()
                 .findFirst()
-                .map(error -> error.getField() + ": "
-                        + error.getDefaultMessage())
+                .map(error -> validationMessage(error.getField(),
+                        error.getDefaultMessage()))
                 .orElse("请求参数不正确");
 
         return ResponseEntity.badRequest()
@@ -177,8 +177,9 @@ public class GlobalExceptionHandler {
 
         String message = ex.getParameterValidationResults().stream()
                 .flatMap(result -> result.getResolvableErrors().stream()
-                        .map(error -> result.getMethodParameter().getParameterName()
-                                + ": " + error.getDefaultMessage()))
+                        .map(error -> validationMessage(
+                                result.getMethodParameter().getParameterName(),
+                                error.getDefaultMessage())))
                 .findFirst()
                 .orElse("请求参数不正确");
 
@@ -208,8 +209,9 @@ public class GlobalExceptionHandler {
 
         String message = ex.getConstraintViolations().stream()
                 .findFirst()
-                .map(violation -> violation.getPropertyPath() + ": "
-                        + violation.getMessage())
+                .map(violation -> validationMessage(
+                        lastPathNode(violation.getPropertyPath()),
+                        violation.getMessage()))
                 .orElse("请求参数不正确");
 
         return ResponseEntity.badRequest()
@@ -440,5 +442,72 @@ public class GlobalExceptionHandler {
                     ? "系统繁忙，请稍后重试"
                     : "请求无法处理";
         };
+    }
+
+    // V7-033: validation failures are shown to consumers verbatim, so
+    // they must not leak English field names / constraint text. Known
+    // fields get a Chinese label; unknown fields fall back to a generic
+    // label rather than the raw property name. Already-Chinese custom
+    // messages pass through unchanged.
+    private static final java.util.Map<String, String> FIELD_LABELS = java.util.Map.ofEntries(
+            java.util.Map.entry("recipientName", "收货人"),
+            java.util.Map.entry("phone", "联系电话"),
+            java.util.Map.entry("province", "省份"),
+            java.util.Map.entry("city", "城市"),
+            java.util.Map.entry("district", "区县"),
+            java.util.Map.entry("detailAddress", "详细地址"),
+            java.util.Map.entry("postalCode", "邮政编码"),
+            java.util.Map.entry("remark", "备注"),
+            java.util.Map.entry("amount", "金额"),
+            java.util.Map.entry("displayName", "昵称"),
+            java.util.Map.entry("code", "登录凭证"),
+            java.util.Map.entry("refreshToken", "登录凭证"),
+            java.util.Map.entry("shareCode", "分享链接"),
+            java.util.Map.entry("skuId", "商品规格"),
+            java.util.Map.entry("addressId", "收货地址"),
+            java.util.Map.entry("idempotencyKey", "提交编号"),
+            java.util.Map.entry("reason", "原因"),
+            java.util.Map.entry("tracking", "退货单号"),
+            java.util.Map.entry("carrier", "快递公司"),
+            java.util.Map.entry("quantity", "数量"),
+            java.util.Map.entry("keyword", "搜索关键词"));
+
+    static String validationMessage(String field, String defaultMessage) {
+        String label = FIELD_LABELS.getOrDefault(field == null ? "" : field, "填写内容");
+        String detail = translateConstraint(defaultMessage);
+        return label + detail;
+    }
+
+    private static String translateConstraint(String message) {
+        if (message == null || message.isBlank()) return "不正确，请检查后重试";
+        if (message.chars().anyMatch(c -> c >= 0x4E00 && c <= 0x9FFF)) {
+            return "：" + message;
+        }
+        String m = message.trim();
+        if (m.equals("must not be blank") || m.equals("must not be null")
+                || m.equals("must not be empty")) {
+            return "不能为空";
+        }
+        java.util.regex.Matcher size = java.util.regex.Pattern
+                .compile("size must be between (\\d+) and (\\d+)").matcher(m);
+        if (size.matches()) {
+            return "长度须在" + size.group(1) + "至" + size.group(2) + "个字符之间";
+        }
+        java.util.regex.Matcher digits = java.util.regex.Pattern
+                .compile("numeric value out of bounds.*").matcher(m);
+        if (digits.matches()) return "超出允许范围";
+        if (m.startsWith("must be greater than")) return "必须大于允许的最小值";
+        if (m.startsWith("must be less than")) return "必须小于允许的最大值";
+        if (m.startsWith("must match")) return "格式不正确";
+        if (m.startsWith("must be a well-formed email")) return "邮箱格式不正确";
+        return "不正确，请检查后重试";
+    }
+
+    private static String lastPathNode(Path path) {
+        String last = null;
+        for (Path.Node node : path) {
+            if (node.getName() != null) last = node.getName();
+        }
+        return last;
     }
 }

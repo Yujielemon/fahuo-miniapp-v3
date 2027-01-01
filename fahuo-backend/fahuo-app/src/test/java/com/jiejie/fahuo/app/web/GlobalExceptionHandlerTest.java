@@ -248,7 +248,8 @@ class GlobalExceptionHandlerTest {
         expect(post("/api/v1/consumer/share-orders")
                         .contentType(MediaType.APPLICATION_JSON).content("{}"),
                 400, "VALIDATION_ERROR")
-                .andExpect(jsonPath("$.message", containsString("must not be blank")));
+                .andExpect(jsonPath("$.message", containsString("不能为空")))
+                .andExpect(jsonPath("$.message", not(containsString("must not be blank"))));
     }
 
     @Test
@@ -383,7 +384,7 @@ class GlobalExceptionHandlerTest {
 
         expect(get("/api/v1/consumer/orders/X1/payment-status"),
                 400, "VALIDATION_ERROR")
-                .andExpect(jsonPath("$.message", containsString("code")))
+                .andExpect(jsonPath("$.message", containsString("格式不正确")))
                 .andExpect(content().string(not(containsString("bad!"))));
     }
 

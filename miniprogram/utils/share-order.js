@@ -1,10 +1,11 @@
 // 分享单（先付款后审核）前端工具：状态文案、金额校验、视图模型。
 // 支付网关以整数分传递金额。
+const { MAX_PAYABLE, moneyText } = require('./money')
 const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
   PENDING_REVIEW: '已付款，待审核',
   PRICE_CONFIRMING: '改价待确认',
-  APPROVED: '已通过，待付款',
+  APPROVED: '已通过，正在生成订单',
   PAID: '已付款，待发货',
   REJECTED: '已驳回',
   EXPIRED: '已过期',
@@ -15,12 +16,8 @@ function validateAmount(value) {
   if (!/^\d+(\.\d{1,2})?$/.test(text)) return { ok: false, message: '请输入金额，最多两位小数' }
   const amount = Number(text)
   if (!(amount > 0)) return { ok: false, message: '金额必须大于 0' }
-  if (amount > 21474836.47) return { ok: false, message: '金额超出支付范围' }
+  if (amount > MAX_PAYABLE) return { ok: false, message: '金额超出支付范围' }
   return { ok: true, amount: amount.toFixed(2) }
-}
-function moneyText(value) {
-  const n = Number(value)
-  return Number.isFinite(n) ? n.toFixed(2) : '—'
 }
 function shareOrderView(raw) {
   if (!raw || typeof raw !== 'object') return null
@@ -30,6 +27,21 @@ function shareOrderView(raw) {
   const payable = raw.payableAmount != null ? Number(raw.payableAmount) : (amountApproved != null ? Number(amountApproved) + Number(freight || 0) : null)
   const converting = status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt
     && payable != null && raw.paidAmount != null && Number(raw.paidAmount) >= payable
+  // Payment deadline (V7-032): the server field is a local datetime
+  // string; compare as local time and never offer payment past it.
+  // The server still re-checks on startPayment, this only stops the
+  // dead-end button and shows the cutoff. A missing/unparseable
+  // deadline keeps the old behaviour (server decides).
+  const deadlineRaw = typeof raw.paymentDeadlineAt === 'string' ? raw.paymentDeadlineAt : ''
+  const deadlineMs = deadlineRaw ? Date.parse(deadlineRaw.replace(' ', 'T')) : NaN
+  const remaining = raw.paymentRemainingSeconds == null ? null : Number(raw.paymentRemainingSeconds)
+  const deadlineElapsed = remaining != null && Number.isFinite(remaining) ? remaining <= 0 : (Number.isFinite(deadlineMs) && deadlineMs <= Date.now())
+  const paymentDeadlineText = deadlineRaw ? deadlineRaw.replace('T', ' ').slice(0, 16)
+    : (remaining != null && Number.isFinite(remaining) && remaining > 0
+      ? (() => { const d = new Date(Date.now() + remaining * 1000); const p = n => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) })()
+      : '')
+  const dueNow = status === 'PENDING_PAYMENT' ? Number(raw.amountInput != null ? raw.amountInput : raw.amount) : payable
+  const payableOverLimit = dueNow != null && Number.isFinite(dueNow) && dueNow > MAX_PAYABLE
   return {
     converting,
     id: raw.id,
@@ -37,7 +49,7 @@ function shareOrderView(raw) {
     productName: raw.productName || '分享商品',
     coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
     status,
-    statusLabel: converting ? '已付款，正在生成订单' : STATUS_LABELS[status] || status || '处理中',
+    statusLabel: converting ? '已付款，正在生成订单' : (deadlineElapsed && status === 'PENDING_PAYMENT' ? '付款时限已到，待核实' : STATUS_LABELS[status] || '状态待核实'),
     amountInputText: moneyText(raw.amountInput != null ? raw.amountInput : raw.amount),
     amountApprovedText: amountApproved != null ? moneyText(amountApproved) : '',
     freightText: moneyText(freight),
@@ -75,10 +87,13 @@ function shareOrderView(raw) {
       ? moneyText(raw.amountInput != null ? raw.amountInput : raw.amount)
       : (status === 'PRICE_CONFIRMING' && payable != null && raw.paidAmount != null
         ? Math.max(0, payable - Number(raw.paidAmount)).toFixed(2) : ''),
+    paymentDeadlineText,
+    deadlineElapsed,
+    payableOverLimit,
     canConfirmPrice: status === 'PRICE_CONFIRMING' && !raw.priceConfirmedAt,
     canCancel: status === 'PENDING_PAYMENT' || (status === 'PRICE_CONFIRMING' && !converting),
-    canPay: status === 'PENDING_PAYMENT'
-      || (status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt && payable > Number(raw.paidAmount)),
+    canPay: !deadlineElapsed && !payableOverLimit && (status === 'PENDING_PAYMENT'
+      || (status === 'PRICE_CONFIRMING' && !!raw.priceConfirmedAt && payable > Number(raw.paidAmount))),
   }
 }
 function linkView(raw) {
@@ -95,7 +110,6 @@ function linkView(raw) {
     productName: raw.productName || raw.title || '',
     coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
     title: raw.title || raw.productName || '',
-    customerServiceWechat: raw.customerServiceWechat || '',
   }
 }
 module.exports = { STATUS_LABELS, validateAmount, moneyText, shareOrderView, linkView }

@@ -38,11 +38,23 @@ function getPaymentStatus(orderNo) {
   })
 }
 
+// Aftersale reads may renew the session and retry once; aftersale writes
+// (submit / partial / exchange / cancel case / return registration) and
+// order cancellation (which can trigger a refund) are never replayed
+// after a 401. recoverSessionOn401 only recovers the same-account session
+// so the page can re-read the original state and let the user explicitly
+// decide whether to act again.
 function aftersale(orderNo, method = 'GET', data, suffix = '') {
-  return request({ url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/aftersale' + suffix, method, data })
+  const write = method !== 'GET'
+  return request({ url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/aftersale' + suffix, method, data,
+    ...(write ? { skipAuthRefresh: true, recoverSessionOn401: true } : {}) })
 }
 
-function cancelOrder(orderNo){return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/cancel',method:'POST',data:{}})}
+function getAftersaleEligibility(orderNo) {
+  return request({ url: '/consumer/orders/' + encodeURIComponent(orderNo) + '/aftersale/eligibility', method: 'GET' })
+}
+
+function cancelOrder(orderNo){return request({url:'/consumer/orders/'+encodeURIComponent(orderNo)+'/cancel',method:'POST',data:{},skipAuthRefresh:true,recoverSessionOn401:true})}
 // Logistics refresh writes are never replayed after a 401 (the server may
 // already have claimed the 60s query slot); recoverSessionOn401 only
 // renews/clears the same-account session so the page can re-read state and
@@ -71,7 +83,7 @@ function getOrderSummary(){return request({url:'/consumer/orders/summary',method
 module.exports = {
   listOrders,getOrderSummary,refreshShipment,refreshPackageShipment,getAftersaleEvents,cancelOrder,
   findOrderByRequest,
-  aftersale,
+  aftersale,getAftersaleEligibility,
   getOrderConfirmation,
   createOrder,
   getOrder,

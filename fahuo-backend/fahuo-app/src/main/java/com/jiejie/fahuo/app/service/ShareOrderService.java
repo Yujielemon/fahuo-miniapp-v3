@@ -1362,7 +1362,15 @@ public class ShareOrderService {
                                          String formalCategory, String formalOrderStatus,
                                          String formalPaymentStatus,
                                          String formalFulfillmentStatus,
-                                         LocalDateTime formalCreatedAt) {}
+                                         LocalDateTime formalCreatedAt) {
+        // Server-computed remaining payment window (V7-032): the client
+        // must not compare the deadline against a possibly skewed or
+        // differently-zoned device clock. Null when no deadline applies.
+        public Long paymentRemainingSeconds() {
+            if (paymentDeadlineAt == null) return null;
+            return java.time.Duration.between(LocalDateTime.now(), paymentDeadlineAt).getSeconds();
+        }
+    }
     public record ReviewCommand(String action, Long skuId, BigDecimal amountApproved,
                                 BigDecimal freight, String reviewRemark) {}
     public record SkuOption(long skuId, String skuCode, String colorName, String sizeName,

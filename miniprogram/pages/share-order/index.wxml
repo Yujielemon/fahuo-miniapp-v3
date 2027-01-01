@@ -22,6 +22,8 @@
       <view wx:if="{{displayOrder.paidAmountText}}" class="row"><text>已付金额</text><text>¥{{displayOrder.paidAmountText}}</text></view>
       <view wx:if="{{displayOrder.refundAmountText}}" class="row"><text>退款</text><text>¥{{displayOrder.refundAmountText}}（{{displayOrder.refundStatusLabel}}）</text></view>
       <view wx:if="{{displayOrder.customerCode}}" class="row"><text>客户编号</text><text>{{displayOrder.customerCode}}{{displayOrder.codeStatus === 'TEMPORARY' ? '（临时，付款后保留）' : ''}}</text></view>
+      <view wx:if="{{displayOrder.status === 'PENDING_PAYMENT'&&displayOrder.paymentDeadlineText}}" class="hint">请在 {{displayOrder.paymentDeadlineText}} 前完成付款，逾期本单将过期。</view>
+      <view wx:if="{{displayOrder.deadlineElapsed}}" class="hint">付款时限已到，请刷新核实本单状态，勿重复下单。</view>
       <view wx:if="{{displayOrder.status === 'PENDING_PAYMENT'}}" class="hint">付款成功后才进入商家审核；未付款前商家不会处理本单，请在时限内完成付款。</view>
       <view wx:elif="{{displayOrder.status === 'PENDING_REVIEW'}}" class="hint">已付款，商家审核金额与运费后发货；应付低于已付自动退差额，高于已付需确认补差。</view>
       <view wx:if="{{displayOrder.payableText}}" class="row"><text>审核应付（含运费）</text><text>¥{{displayOrder.payableText}}</text></view>
@@ -33,7 +35,7 @@
     <block wx:else>
       <view class="section-card">
         <view class="section-heading">商品金额</view>
-        <view class="amount-row"><text class="yuan">¥</text><input class="amount-input" type="digit" value="{{amount}}" placeholder="请输入金额" bindinput="inputAmount" /></view>
+        <view class="amount-row"><text class="yuan">¥</text><input class="amount-input" type="digit" maxlength="12" value="{{amount}}" placeholder="请输入金额" bindinput="inputAmount" /></view>
         <view class="field-label">选择规格（1 件）</view>
         <view class="variants">
           <button wx:for="{{link.variants}}" wx:key="skuId" data-id="{{item.skuId}}" bindtap="selectVariant"

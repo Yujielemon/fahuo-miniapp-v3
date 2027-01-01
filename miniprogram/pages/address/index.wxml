@@ -13,7 +13,7 @@
   <view wx:if="{{formVisible}}" class="form-card">
    <view class="form-title">{{editingId?'编辑收货地址':'新增收货地址'}}</view>
    <view class="field-label">粘贴地址文本（自动识别）</view>
-   <textarea class="form-textarea parse-textarea" value="{{parseText}}" disabled="{{saving}}" placeholder="粘贴如：张三 13800000000 山东省济南市历下区xx路xx号" bindinput="inputParseText"/>
+   <textarea class="form-textarea parse-textarea" maxlength="500" value="{{parseText}}" disabled="{{saving}}" placeholder="粘贴如：张三 13800000000 山东省济南市历下区xx路xx号" bindinput="inputParseText"/>
    <button class="parse-button" disabled="{{saving}}" bindtap="parseAddress">自动识别并填入表单</button>
    <view class="field-label">收货人</view><input class="form-input" data-field="recipientName" maxlength="64" value="{{form.recipientName}}" disabled="{{saving}}" placeholder="姓名" bindinput="inputField"/>
    <view class="field-label">联系电话</view><input class="form-input" data-field="phone" maxlength="24" value="{{form.phone}}" disabled="{{saving}}" type="text" placeholder="手机号或联系电话" bindinput="inputField"/>
