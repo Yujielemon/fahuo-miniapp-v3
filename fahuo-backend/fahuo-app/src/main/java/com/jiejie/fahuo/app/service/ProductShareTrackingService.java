@@ -17,6 +17,14 @@ public class ProductShareTrackingService {
     private static final List<String> SOURCES = List.of("PRODUCT_DETAIL", "LIVESTREAM");
     private static final List<String> CHANNELS = List.of("FRIEND", "TIMELINE", "LIVE_ROOM");
 
+    // Anonymous endpoint: cap events per share id so one forged id
+    // cannot flood the statistics. Duplicate event ids are already
+    // ignored by the unique key; this bounds distinct-id flooding
+    // under a single share id. (Rotating share ids remains possible;
+    // that needs gateway/IP rate limiting, noted as residual.)
+    private static final int MAX_EVENTS_PER_SHARE_PER_MINUTE = 30;
+    private final java.util.concurrent.ConcurrentHashMap<String, long[]> shareWindows =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final JdbcTemplate jdbc;
     private final String merchantCode;
 
@@ -37,6 +45,10 @@ public class ProductShareTrackingService {
             throw BusinessException.badRequest("PRODUCT_SHARE_EVENT_INVALID", "分享追踪参数无效");
         }
 
+        if (!withinShareRateLimit(command.shareId())) {
+            throw BusinessException.tooManyRequests("PRODUCT_SHARE_EVENT_RATE_LIMITED", "分享统计请求过于频繁");
+        }
+
         Long merchantId = jdbc.query("""
                 SELECT id FROM sys_merchant WHERE merchant_code=? AND status=1
                 """, rs -> rs.next() ? rs.getLong(1) : null, merchantCode);
@@ -44,9 +56,13 @@ public class ProductShareTrackingService {
             throw BusinessException.notFound("CONSUMER_MERCHANT_NOT_CONFIGURED", "消费者商城尚未配置有效商家");
         }
 
+        // Only public products can be opened/shared from the consumer
+        // catalogue (V7-042); a SHARE_ONLY or hidden product id must not
+        // be confirmable or countable through this anonymous endpoint.
         Integer productExists = jdbc.queryForObject("""
                 SELECT COUNT(*) FROM product p
                 WHERE p.merchant_id=? AND p.id=? AND p.status=1 AND p.deleted=0
+                  AND p.visibility='PUBLIC'
                 """, Integer.class, merchantId, command.productId());
         if (productExists == null || productExists != 1) {
             throw BusinessException.notFound("PRODUCT_NOT_FOUND", "商品不存在或已下架");
@@ -116,6 +132,19 @@ public class ProductShareTrackingService {
                 rs.getLong("share_count"), rs.getLong("open_count"), rs.getLong("opened_share_count")),
                 merchantId, start, end);
         return new ShareAnalyticsView(from, to, totals.shareCount(), totals.openCount(), rows);
+    }
+
+    private boolean withinShareRateLimit(String shareId) {
+        long minute = System.currentTimeMillis() / 60000L;
+        long[] window = shareWindows.compute(shareId, (key, old) -> {
+            if (old == null || old[0] != minute) return new long[]{minute, 1};
+            old[1]++;
+            return old;
+        });
+        if (shareWindows.size() > 10000) {
+            shareWindows.entrySet().removeIf(e -> e.getValue()[0] != minute);
+        }
+        return window[1] <= MAX_EVENTS_PER_SHARE_PER_MINUTE;
     }
 
     private boolean validId(String value) {

@@ -19,6 +19,6 @@ function providerLabel(provider){
  return provider==='WECHAT'?'微信物流助手':provider==='EXTERNAL'?'外部物流平台':'物流运单'
 }
 function syncLabel(status){
- return status==='SUCCESS'?'轨迹已同步':status==='QUERYING'?'正在查询':status==='FAILED'?'上次查询失败':status==='SUPERSEDED'?'查询结果已更新':'尚未查询'
+ return status==='SUCCESS'?'轨迹已同步':status==='QUERYING'||status==='PENDING'?'正在查询':status==='FAILED'?'上次查询失败':status==='SUPERSEDED'?'查询结果已更新':'尚未查询'
 }
-module.exports={localTime,trackTime,decorateTracks,providerLabel,syncLabel}
+module.exports={localTime,trackTime,decorateTracks,providerLabel,syncLabel,TIMEZONE_LABEL:'北京时间'}

@@ -4,6 +4,13 @@ const { payload } = require('../../utils/catalog')
 const { shareOrderView } = require('../../utils/share-order')
 const { payShareOrder, paymentMessage } = require('../../utils/share-payment')
 
+// Write locks live at module scope keyed by session epoch + order id, so
+// hide/show and even a fresh page instance for the same order cannot
+// start a second pay / confirm / cancel while the first is in flight.
+// A previous account's lock never blocks the new account, and a late
+// completion only releases its own lock. Released when the write settles.
+const writeLocks = new Map()
+
 Page({
   data: { order: null, error: '', busy: false },
   onLoad(options) { this.id = options.id },
@@ -16,7 +23,9 @@ Page({
     this.requestId = (this.requestId || 0) + 1
     this.token = null
     this._epoch = null
-    this.setData({ order: null, busy: false })
+    // busy mirrors the module write lock: hiding must not re-enable the
+    // buttons while a write for this session + order is still in flight.
+    this.setData({ order: null, busy: this._writeLockHeld() })
   },
   onUnload() {
     this._visible = false
@@ -39,6 +48,21 @@ Page({
     this.token = getAccessToken()
     return !!this.token
   },
+  _writeLockKey(epoch) { return epoch + '|' + String(this.id) },
+  _writeLockHeld() { return writeLocks.has(this._writeLockKey(getSessionEpoch())) },
+  _beginWrite(action) {
+    const epoch = getSessionEpoch()
+    const key = this._writeLockKey(epoch)
+    if (writeLocks.has(key)) return null
+    const write = { epoch, id: this.id, action, key }
+    writeLocks.set(key, write)
+    this.setData({ busy: true })
+    return write
+  },
+  _endWrite(write) {
+    if (write && writeLocks.get(write.key) === write) writeLocks.delete(write.key)
+    if (this._isVisible() && !this._writeLockHeld()) this.setData({ busy: false })
+  },
   async refresh() {
     if (!this._isVisible()) return
     const epoch = getSessionEpoch()
@@ -46,8 +70,8 @@ Page({
     this._epoch = epoch
     this.token = token
     const requestId = this.requestId = (this.requestId || 0) + 1
-    if (!token) return this.setData({ order: null, error: '请先登录后查看分享单' })
-    this.setData({ order: null, error: '' })
+    if (!token) return this.setData({ order: null, error: '请先登录后查看分享单', busy: this._writeLockHeld() })
+    this.setData({ order: null, error: '', busy: this._writeLockHeld() })
     if (!this.id) return this.setData({ order: null, error: '未找到该分享单' })
     try {
       const result = payload(await getShareOrder(this.id))
@@ -120,9 +144,9 @@ Page({
     if (getSessionEpoch() !== epoch) return
     wx.showToast({ title: (err && err.message) || fallback, icon: 'none' })
   },
-  _finishWrite() {
+  _finishWrite(write) {
+    this._endWrite(write)
     if (!this._isVisible()) return Promise.resolve()
-    this.setData({ busy: false })
     // Re-read under whatever session is current now (rotated, recovered,
     // cleared or switched); refresh() itself discards stale results.
     return this.refresh()
@@ -131,28 +155,31 @@ Page({
   // 服务器状态为准，操作期间 busy 防重复点击（确认弹窗期间同样占用）。
   async payShare() {
     const order = this.data.order
-    if (!order || !order.canPay || this.data.busy) return
+    if (!order || !order.canPay) return
     if (!this._sessionStillOwnsOrder()) return this.refresh()
-    const epoch = getSessionEpoch()
-    this.setData({ busy: true })
+    const write = this._beginWrite('pay')
+    if (!write) return
+    const epoch = write.epoch
     try {
-      const status = await payShareOrder(order.id, order.amountDueText, order.status)
+      const status = await payShareOrder(order.id, order.amountDueText, order.status,
+        () => String(this.id) === String(order.id))
       if (this._isVisible() && getSessionEpoch() === epoch) {
         wx.showToast({ title: paymentMessage(status), icon: 'none' })
       }
     } catch (e) {
       this._handleWriteError(e, epoch, '请先核实订单状态')
     } finally {
-      await this._finishWrite()
+      await this._finishWrite(write)
     }
   },
   async confirmPrice(e) {
     const order = this.data.order
     const accept = e.currentTarget.dataset.accept === 'true'
-    if (!order || !order.canConfirmPrice || this.data.busy) return
+    if (!order || !order.canConfirmPrice) return
     if (!this._sessionStillOwnsOrder()) return this.refresh()
-    const epoch = getSessionEpoch()
-    this.setData({ busy: true })
+    const write = this._beginWrite(accept ? 'confirm-price' : 'reject-price')
+    if (!write) return
+    const epoch = write.epoch
     const confirmed = await new Promise(resolve => wx.showModal({
       title: accept ? '确认补差付款' : '拒绝改价并取消订单',
       content: accept ? [
@@ -164,7 +191,7 @@ Page({
       success: r => resolve(r.confirm), fail: () => resolve(false),
     }))
     if (!confirmed || !this._isVisible() || getSessionEpoch() !== epoch) {
-      if (this._isVisible()) this.setData({ busy: false })
+      this._endWrite(write)
       if (confirmed && this._isVisible() && getSessionEpoch() !== epoch) await this.refresh()
       return
     }
@@ -177,7 +204,8 @@ Page({
           throw new Error('订单已变化，请重新核对')
         }
         if (!this._isVisible() || getSessionEpoch() !== epoch) return
-        const status = await payShareOrder(order.id, updated.amountDueText, updated.status)
+        const status = await payShareOrder(order.id, updated.amountDueText, updated.status,
+          () => String(this.id) === String(order.id))
         if (this._isVisible() && getSessionEpoch() === epoch) {
           wx.showToast({ title: paymentMessage(status), icon: 'none' })
         }
@@ -187,22 +215,23 @@ Page({
     } catch (err) {
       this._handleWriteError(err, epoch, '操作失败，请重试')
     } finally {
-      await this._finishWrite()
+      await this._finishWrite(write)
     }
   },
   async cancelShare() {
     const order = this.data.order
-    if (!order || !order.canCancel || this.data.busy) return
+    if (!order || !order.canCancel) return
     if (!this._sessionStillOwnsOrder()) return this.refresh()
-    const epoch = getSessionEpoch()
-    this.setData({ busy: true })
+    const write = this._beginWrite('cancel')
+    if (!write) return
+    const epoch = write.epoch
     const confirmed = await new Promise(resolve => wx.showModal({
       title: '取消分享单',
       content: '确定取消这张分享单吗？已付金额将原路退回。',
       success: r => resolve(!!r.confirm), fail: () => resolve(false),
     }))
     if (!confirmed || !this._isVisible() || getSessionEpoch() !== epoch) {
-      if (this._isVisible()) this.setData({ busy: false })
+      this._endWrite(write)
       if (confirmed && this._isVisible() && getSessionEpoch() !== epoch) await this.refresh()
       return
     }
@@ -214,7 +243,7 @@ Page({
     } catch (err) {
       this._handleWriteError(err, epoch, '取消失败，请重试')
     } finally {
-      await this._finishWrite()
+      await this._finishWrite(write)
     }
   },
   openOrder() {

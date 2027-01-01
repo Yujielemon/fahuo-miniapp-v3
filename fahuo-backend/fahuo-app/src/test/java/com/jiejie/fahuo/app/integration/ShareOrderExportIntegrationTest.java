@@ -183,7 +183,7 @@ class ShareOrderExportIntegrationTest {
     @Test
     void migrationSeedsPermissionsAndTables() {
         Fixture f = fixture();
-        assertEquals(58, f.jdbc().queryForObject(
+        assertEquals(59, f.jdbc().queryForObject(
                 "SELECT COUNT(*) FROM flyway_schema_history WHERE success=1", Integer.class));
         assertEquals(3, f.jdbc().queryForObject("""
                 SELECT COUNT(*) FROM sys_permission

@@ -1,4 +1,4 @@
-const tabs=[['ALL','全部'],['UNPAID','待付款'],['WAIT_SHIP','待发货'],['SHIPPED','已发货'],['AFTERSALE','退款/售后']].map(([key,label])=>({key,label}))
+const tabs=[['ALL','全部'],['UNPAID','待付款'],['WAIT_SHIP','待发货'],['SHIPPED','已发货'],['AFTERSALE','退款/售后'],['COMPLETED','已完成'],['CLOSED','已关闭'],['REVIEW','付款核实']].map(([key,label])=>({key,label}))
 const categoryLabels={ALL:'全部',UNPAID:'待付款',WAIT_SHIP:'待发货',SHIPPED:'已发货',AFTERSALE:'退款/售后',COMPLETED:'已完成',CLOSED:'已关闭',REVIEW:'付款核实',OTHER:'其他'}
 const filter=v=>tabs.some(t=>t.key===v)?v:'ALL'
 // Full-precision sort key: keep seconds and fractional seconds so two
@@ -18,6 +18,7 @@ function decorate(row){
  if(row.orderStatus==='REFUNDED')status='已全额退款'
  if(row.category==='UNPAID'&&row.deadlineElapsed)status='付款时限已到，待核实'
  if(row.category==='AFTERSALE'&&row.orderStatus!=='REFUNDED')status='退款/售后记录'
+ if(row.category==='SHIPPED'&&row.fulfillmentStatus==='PARTIALLY_SHIPPED')status='部分发货'
  return {...row,statusLabel:status,payableText:money(row.payableAmount),paidText:money(row.paidAmount),dateText:String(row.createdAt||'').replace('T',' ').slice(0,19),createdAtFull:String(row.createdAt||'').replace('T',' ')}
 }
 // Duplicate IDs update in place (R24): a later page / retry row for

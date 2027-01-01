@@ -24,6 +24,9 @@
       <view class="hint">提交时间：{{order.createdAtText}}</view>
       <view wx:if="{{order.customerCode}}" class="hint">客户编号：{{order.customerCode}}</view>
       <view wx:if="{{order.salesOrderNo}}" class="hint">正式订单号：{{order.salesOrderNo}}</view>
+      <view wx:if="{{order.canPay&&order.paymentDeadlineText}}" class="hint">请在 {{order.paymentDeadlineText}} 前完成付款，逾期本单将过期。</view>
+      <view wx:if="{{order.deadlineElapsed}}" class="hint">付款时限已到，请刷新核实本单状态。</view>
+      <view wx:if="{{order.payableOverLimit}}" class="hint">应付金额超出支付范围，请联系商家处理。</view>
       <view wx:if="{{order.status==='PRICE_CONFIRMING'&&order.canPay}}" class="hint">已确认新价格，请补差付款 ¥{{order.amountDueText}}。</view>
       <view class="actions">
         <button wx:if="{{order.canConfirmPrice}}" class="detail-btn" data-accept="true" disabled="{{busy}}" bindtap="confirmPrice">确认新价格</button>

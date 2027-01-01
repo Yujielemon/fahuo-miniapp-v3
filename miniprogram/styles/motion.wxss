@@ -69,7 +69,7 @@
 @keyframes fx-check-draw { to { transform: rotate(45deg) scaleX(1); } }
 @keyframes fx-check-draw-long { to { transform: rotate(-45deg) scaleX(1); } }
 .fx-success-title { font-size: 34rpx; font-weight: 700; color: #0F172A; }
-.fx-success-no { margin-top: 10rpx; font-size: 25rpx; color: #94A3B8; word-break: break-all; }
+.fx-success-no { margin-top: 10rpx; font-size: 25rpx; color: #5B6B82; word-break: break-all; }
 
 /* 减少动态兜底：系统/媒体查询可感知时全部停掉（JS 层另有关闭逻辑） */
 @media (prefers-reduced-motion: reduce) {

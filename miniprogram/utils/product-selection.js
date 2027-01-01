@@ -35,11 +35,17 @@ function initial(skus,requested){
 function gallery(product,sku){
  return [...new Set([sku&&sku.imageUrl,product&&product.coverImage,...((product&&product.images)||[]).map(x=>x.imageUrl)].filter(x=>typeof x==='string'&&x.trim()))]
 }
+// Specification JSON is merchant-entered: never render internal-looking
+// keys (cost / supplier / internal notes) to consumers (V7-037), and
+// cap count/length so a bloated spec cannot break the layout.
+const INTERNAL_SPEC_KEY=/内部|成本|供应商|进价|底价|备注|internal|cost|supplier|remark|note/i
 function extra(raw){
  try{
   const v=typeof raw==='string'?JSON.parse(raw):raw
-  if(Array.isArray(v))return v.filter(x=>x&&typeof x==='object').map((x,i)=>({label:String(x.label||x.name||('规格'+(i+1))),value:String(x.value??x.text??'')})).filter(x=>x.value)
-  if(v&&typeof v==='object')return Object.keys(v).filter(k=>!['color','colorName','size','sizeName','颜色','尺码'].includes(k)).map(k=>({label:k,value:String(v[k]??'')}))
+  const clean=rows=>rows.filter(x=>x.value&&!INTERNAL_SPEC_KEY.test(x.label))
+   .slice(0,12).map(x=>({label:x.label.slice(0,32),value:x.value.slice(0,128)}))
+  if(Array.isArray(v))return clean(v.filter(x=>x&&typeof x==='object').map((x,i)=>({label:String(x.label||x.name||('规格'+(i+1))),value:String(x.value??x.text??'')})))
+  if(v&&typeof v==='object')return clean(Object.keys(v).filter(k=>!['color','colorName','size','sizeName','颜色','尺码'].includes(k)).map(k=>({label:k,value:String(v[k]??'')})))
  }catch(_){}
  return []
 }

@@ -256,6 +256,7 @@ function aftersalePage(impl) {
   orderApi.getOrder = impl.order
   orderApi.aftersale = impl.case
   orderApi.getAftersaleEvents = impl.events || (() => Promise.resolve(ok([])))
+  orderApi.getAftersaleEligibility = impl.eligibility || (() => Promise.resolve(ok({ canApply: true, canApplyPartial: true, canApplyExchange: true, blockedReason: '', remainingRefundableAmount: 10, lines: [] })))
   const p = page('/pages/aftersale/index.js'); p.onLoad({ orderNo: 'NO1' }); p._hidden = false
   return p
 }
@@ -365,7 +366,7 @@ test('aftersale: hide during submit + refresh writes nothing back; re-show reads
 })
 
 // ---------- aftersale v2: session isolation before queueing, no circular wait ----------
-const returnCase = { id: 9, type: 'RETURN_REFUND', status: 'ACCEPTED', amount: 10, returnCarrier: 'ZTO', returnTracking: 'ZTO-OLD-1' }
+const returnCase = { id: 9, type: 'RETURN_REFUND', status: 'ACCEPTED', amount: 10, returnCarrier: 'ZTO', returnTracking: 'ZTO-OLD-1', canSendReturn: true, hasItems: false }
 function assertIsolated(p, label) {
   assert.equal(p.data.order, null, label + ': old order cleared synchronously')
   assert.equal(p.data.caseData, null, label + ': old case cleared synchronously')

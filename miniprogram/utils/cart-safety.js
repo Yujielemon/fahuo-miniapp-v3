@@ -1,4 +1,5 @@
 const sourceLabels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
+const MAX_ORDER_LINES=50
 function requestKey(){
  // Idempotency identifier, not an authentication credential.
  return 'cart-'+Date.now().toString(36)+'-'+Array.from({length:4},()=>Math.random().toString(36).slice(2,12)).join('')
@@ -15,6 +16,7 @@ function decorateCart(cart,previous){
    unitText:x.priceAvailable?Number(x.unitPrice).toFixed(2):'',lineText:x.priceAvailable?Number(x.lineAmount).toFixed(2):'',imageFailed:false}
  })
  return {...cart,items,amountText:cart.selectedPriceAvailable?Number(cart.selectedAmount).toFixed(2):'',
-  canCheckout:cart.selectedItemCount>0&&cart.selectedPriceAvailable===true&&cart.selectedStockAvailable===true&&cart.pricingStatus==='READY'&&!items.some(x=>x.selected&&x.invalid)}
+  selectedOverLimit:cart.selectedItemCount>MAX_ORDER_LINES,
+  canCheckout:cart.selectedItemCount>0&&cart.selectedItemCount<=MAX_ORDER_LINES&&cart.selectedPriceAvailable===true&&cart.selectedStockAvailable===true&&cart.pricingStatus==='READY'&&!items.some(x=>x.selected&&x.invalid)}
 }
-module.exports={requestKey,decorateCart}
+module.exports={requestKey,decorateCart,MAX_ORDER_LINES}

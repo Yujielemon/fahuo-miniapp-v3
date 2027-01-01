@@ -3,7 +3,7 @@
     wx:for="{{items}}"
     wx:key="key"
     class="nav-item {{current === item.key ? 'active' : ''}}"
-    data-key="{{item.key}}"
+    data-key="{{item.key}}" aria-label="{{item.label}}" aria-role="button"
     bindtap="switchTab"
   >
     <view class="icon-wrap">

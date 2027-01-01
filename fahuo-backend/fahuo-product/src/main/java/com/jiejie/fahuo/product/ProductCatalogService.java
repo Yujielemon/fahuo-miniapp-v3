@@ -49,6 +49,7 @@ public class ProductCatalogService {
                     matched_sku.sku_code AS matched_sku_code,
                     matched_sku.color_name AS matched_color_name,
                     matched_sku.size_name AS matched_size_name,
+                    matched_sku.image_url AS matched_image_url,
                     EXISTS (
                         SELECT 1
                         FROM product_sku active_sku
@@ -86,7 +87,8 @@ public class ProductCatalogService {
                     matchedSkuId,
                     rs.getString("matched_sku_code"),
                     rs.getString("matched_color_name"),
-                    rs.getString("matched_size_name")
+                    rs.getString("matched_size_name"),
+                    rs.getString("matched_image_url")
             );
             return new ProductSearchItem(
                     rs.getLong("id"),
@@ -280,7 +282,8 @@ public class ProductCatalogService {
             long id,
             String skuCode,
             String colorName,
-            String sizeName
+            String sizeName,
+            String imageUrl
     ) {
     }
 

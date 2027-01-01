@@ -391,8 +391,10 @@ public class ConsumerLogisticsService {
     private List<WechatLogisticsGateway.Track> readTracks(String trackJson) {
         if (trackJson == null || trackJson.isBlank()) return List.of();
         try {
-            return json.readValue(trackJson,
+            List<WechatLogisticsGateway.Track> tracks = json.readValue(trackJson,
                     new com.fasterxml.jackson.core.type.TypeReference<List<WechatLogisticsGateway.Track>>() {});
+            return tracks == null ? List.of()
+                    : tracks.stream().filter(java.util.Objects::nonNull).toList();
         } catch (Exception ex) {
             log.warn("package track json unreadable: {}", ex.getMessage());
             return List.of();

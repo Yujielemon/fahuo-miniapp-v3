@@ -21,8 +21,9 @@
     <view wx:if="{{item.priceAvailable}}" class="item-subtotal">小计 ¥{{item.lineText}}</view>
    </view>
   </view>
+  <view wx:if="{{cart.selectedOverLimit}}" class="inline-error">一次最多结算 50 种规格，请取消勾选部分商品后再结算。</view>
   <view wx:if="{{cart.selectedItemCount&&!cart.selectedStockAvailable}}" class="inline-error">已选商品库存不足，请减少数量或分开下单。</view>
-  <view class="bottom-bar fx-glass"><view class="total-area"><view class="total-label">已选 {{cart.selectedItemCount}} 种 · {{cart.selectedQuantity}} 件</view><view wx:if="{{cart.selectedPriceAvailable}}" class="total-price">合计 ¥{{displayAmount||cart.amountText}}</view><view wx:else class="total-unavailable">部分商品价格不可用</view><view class="total-label">不含运费</view></view><button class="checkout-button fx-btn" hover-class="fx-ripple" loading="{{mutating}}" disabled="{{mutating||loading||!cart.canCheckout}}" bindtap="checkout">去结算</button></view>
+  <view class="bottom-bar fx-glass"><view class="total-area"><view class="total-label">已选 {{cart.selectedItemCount}} 种 · {{cart.selectedQuantity}} 件</view><view wx:if="{{cart.selectedPriceAvailable}}" class="total-price">合计 ¥{{displayAmount||cart.amountText}}</view><view wx:else class="total-unavailable">部分商品价格不可用</view><view class="total-label">不含运费</view></view><button class="checkout-button fx-btn" hover-class="fx-ripple" loading="{{mutating}}" disabled="{{mutating||loading||(!cart.canCheckout&&!cartStale)}}" bindtap="checkout">去结算</button></view>
  </block>
  <view wx:if="{{editing}}" class="edit-mask"><view class="edit-panel"><view class="edit-header"><text>修改商品规格</text><button size="mini" disabled="{{mutating}}" bindtap="closeEdit">关闭</button></view>
   <scroll-view scroll-y="{{true}}" class="edit-scroll"><view wx:if="{{editLoading}}">正在读取规格…</view><view wx:elif="{{editError}}" class="inline-error">{{editError}}</view>

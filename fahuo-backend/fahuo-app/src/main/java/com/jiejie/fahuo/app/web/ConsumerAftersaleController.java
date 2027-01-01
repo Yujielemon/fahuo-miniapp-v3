@@ -26,6 +26,12 @@ public class ConsumerAftersaleController {
         return ApiResponse.success(service.consumerGet(principal, no));
     }
 
+    @GetMapping("/eligibility")
+    public ApiResponse<AdminAftersaleService.Eligibility> eligibility(
+            @AuthenticationPrincipal ConsumerPrincipal principal, @PathVariable String no) {
+        return ApiResponse.success(service.consumerEligibility(principal, no));
+    }
+
     @GetMapping("/{id}/events")
     public ApiResponse<List<AdminAftersaleService.ConsumerEvent>> events(
             @AuthenticationPrincipal ConsumerPrincipal principal, @PathVariable String no,

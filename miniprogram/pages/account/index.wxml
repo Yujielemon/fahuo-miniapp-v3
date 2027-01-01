@@ -44,7 +44,7 @@
  </view>
 
  <view class="card"><view class="heading"><text>我的订单</text><text class="link" data-filter="ALL" bindtap="goOrders">全部订单 ›</text></view>
- <view class="order-grid"><view wx:for="{{counts}}" wx:key="key" wx:if="{{item.key==='UNPAID'||item.key==='WAIT_SHIP'||item.key==='SHIPPED'||item.key==='AFTERSALE'}}" class="order-entry" data-filter="{{item.key}}" bindtap="goOrders"><view class="count">{{item.count===null?'—':item.count}}</view><view>{{item.label}}</view></view></view><view wx:if="{{summaryError}}" class="hint">{{summaryError}}</view></view>
+ <view class="order-grid"><view wx:for="{{counts}}" wx:key="key" wx:if="{{item.key==='UNPAID'||item.key==='WAIT_SHIP'||item.key==='SHIPPED'||item.key==='AFTERSALE'}}" class="order-entry" data-filter="{{item.key}}" bindtap="goOrders"><view class="count">{{item.count===null?'—':item.count}}</view><view>{{item.label}}</view></view></view><view wx:if="{{sharePending}}" class="share-pending" data-filter="ALL" bindtap="goOrders">有 {{sharePending}} 笔分享单待付款或待确认价格，去处理 ›</view><view wx:if="{{summaryError}}" class="hint">{{summaryError}}</view></view>
  <view class="card"><view class="entry" bindtap="goAddress"><text>收货地址</text><text>›</text></view><view class="entry" bindtap="goCart"><text>购物车</text><text>›</text></view><view class="entry" bindtap="goHome"><text>返回首页继续选购</text><text>›</text></view></view>
  <view class="card"><view class="heading">账户安全</view><view class="hint">订单和客户专属价格以服务端绑定身份为准。退出登录后需重新验证微信身份。</view><button wx:if="{{loggedIn}}" class="logout" disabled="{{busy||loading}}" bindtap="logout">退出登录</button></view>
  <bottom-nav current="account" />

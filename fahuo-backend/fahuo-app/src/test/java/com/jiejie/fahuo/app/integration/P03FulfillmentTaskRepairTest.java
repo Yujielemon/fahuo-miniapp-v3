@@ -524,7 +524,7 @@ class P03FulfillmentTaskRepairTest {
                 """, order.orderId()));
     }
 
-    // ---- Item 7: migration count tracks Stage0 (49 after V49 merchant branding) ----
+    // ---- Item 7: migration count tracks Stage0 (59 after V59 consumer order list index) ----
 
     @Test
     void flywayMigrationCountTracksStage0() {
@@ -533,6 +533,6 @@ class P03FulfillmentTaskRepairTest {
                 SELECT COUNT(*) FROM flyway_schema_history
                 WHERE success=1 AND version IS NOT NULL
                 """, Long.class);
-        assertEquals(58L, applied);
+        assertEquals(59L, applied);
     }
 }

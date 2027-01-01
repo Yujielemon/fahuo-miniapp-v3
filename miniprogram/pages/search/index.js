@@ -20,10 +20,10 @@ Page({
      const rows=payload(await searchProducts(q))
      if(seq!==this._seq)return
      if(!Array.isArray(rows))throw new Error('商品搜索响应无效')
-     this.setData({products:rows.map(x=>({...x,imageFailed:false})),searched:true,history:remember(q)})
+     this.setData({products:rows.map(x=>({...x,imageFailed:false,displayImage:x.coverImage||(x.matchedSku&&x.matchedSku.imageUrl)||'',fallbackImage:x.coverImage&&x.matchedSku&&x.matchedSku.imageUrl&&x.matchedSku.imageUrl!==x.coverImage?x.matchedSku.imageUrl:''})),searched:true,history:remember(q)})
    }catch(e){if(seq===this._seq)this.setData({error:e.message||'搜索失败，请重试',searched:true})}
    finally{if(seq===this._seq)this.setData({loading:false})}
  },
  openProduct(e){const {id,sku}=e.currentTarget.dataset;if(id)wx.navigateTo({url:productUrl(id,sku)})},
- imageError(e){const id=String(e.currentTarget.dataset.id);this.setData({products:this.data.products.map(x=>String(x.id)===id?{...x,imageFailed:true}:x)})}
+ imageError(e){const id=String(e.currentTarget.dataset.id);const i=this.data.products.findIndex(x=>String(x.id)===id);if(i<0)return;const row=this.data.products[i];if(row.fallbackImage&&row.displayImage!==row.fallbackImage)this.setData({['products['+i+'].displayImage']:row.fallbackImage});else this.setData({['products['+i+'].imageFailed']:true})}
 })

@@ -18,7 +18,7 @@ Page({
   const seq=(this._seq||0)+1;this._seq=seq;const token=getAccessToken(),epoch=getSessionEpoch()
   if(!token){this._cartToken=null;this._cartEpoch=null;this.setData({loading:false,loginRequired:true,cart:null,cartStale:false,error:'',editing:false});return}
   if(this._cartEpoch!==epoch)this.setData({cart:null,cartStale:false,editing:false,editItem:null,editSelection:null})
-  this.setData({loading:true,error:'',loginRequired:false})
+  this.setData({loading:!this.data.cart,error:'',loginRequired:false})
   try{const r=await api.getCart();if(seq!==this._seq||this._hidden)return
    if(epoch!==getSessionEpoch())return this._sessionChanged(seq)
    this.apply(r,epoch)
@@ -102,7 +102,7 @@ Page({
  removeSelected(){const ids=(this.data.cart?.items||[]).filter(x=>x.selected).map(x=>x.itemId);if(ids.length)this.confirmDelete(ids,'删除已选 '+ids.length+' 种商品？')},
  confirmDelete(ids,msg){if(this.data.mutating||this.data.loading||this.data.cartStale)return;wx.showModal({title:'删除购物车商品',content:msg,confirmText:'删除',confirmColor:'#DC2626',success:r=>{if(r.confirm)this.run(()=>api.removeCartItems(ids))}})},
  clear(){if(this.data.cart?.itemCount&&!this.data.cartStale)wx.showModal({title:'清空购物车',content:'确定删除当前购物车中的全部商品？',confirmText:'清空',confirmColor:'#DC2626',success:r=>{if(r.confirm)this.run(()=>api.clearCart())}})},
- imageError(e){const id=e.currentTarget.dataset.id;const cart=this.data.cart;if(cart)this.setData({cart:{...cart,items:cart.items.map(x=>String(x.itemId)===String(id)?{...x,imageFailed:true}:x)}})},
+ imageError(e){const id=e.currentTarget.dataset.id;const cart=this.data.cart;if(!cart)return;const i=cart.items.findIndex(x=>String(x.itemId)===String(id));if(i>=0)this.setData({['cart.items['+i+'].imageFailed']:true})},
  openProduct(e){const x=this.find(e.currentTarget.dataset.id);if(x&&!this.data.mutating)wx.navigateTo({url:productUrl(x.productId,x.skuId)+(x.livestreamActivityId?'&livestreamActivityId='+encodeURIComponent(x.livestreamActivityId):'')})},
  async beginEdit(e){
   const x=this.find(e.currentTarget.dataset.id);if(!x||this.data.mutating||this.data.loading||this.data.cartStale)return

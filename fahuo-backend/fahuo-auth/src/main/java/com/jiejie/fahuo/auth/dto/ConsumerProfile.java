@@ -1,11 +1,13 @@
 package com.jiejie.fahuo.auth.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+
 import java.time.LocalDateTime;
 
 public record ConsumerProfile(
-        long customerId,
+        @JsonIgnore long customerId,
         String customerNo,
-        long merchantId,
+        @JsonIgnore long merchantId,
         String displayName,
         String avatarUrl,
         String phone,

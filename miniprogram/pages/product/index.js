@@ -5,6 +5,7 @@ const {getAccessToken,getSessionEpoch}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
 const {requestKey}=require('../../utils/cart-safety')
 const {recordShareEvent}=require('../../api/share')
+const {getCart}=require('../../api/cart')
 const {createTrackingId,isTrackingId,buildShareQuery}=require('../../utils/share-tracking')
 const {norm,stock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
 const {currentMotionLevel,shouldAnimate,flyGeometry,priceFrames,moneyText}=require('../../utils/motion')
@@ -23,7 +24,14 @@ Page({
   this.setData({productId:o.id,livestreamActivityId:activityId})
   return this.loadProduct(o.id)
  },
- onShow(){this._hidden=false;if(this.data.selectedSku&&!this.data.loading&&!this.data.cartSubmitting)this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
+ onShow(){this._hidden=false;this.refreshCartBadge();if(this.data.selectedSku&&!this.data.loading&&!this.data.cartSubmitting)this.loadPriceQuote(this.data.selectedSku.id,this.data.quantity)},
+ // Cart badge reflects the existing cart on entry (V7-041); a failed
+ // read keeps the last known count instead of flashing zero.
+ async refreshCartBadge(){
+  if(!getAccessToken()){this.setData({cartBadge:0});return}
+  const epoch=getSessionEpoch()
+  try{const cart=payload(await getCart());if(!this._hidden&&epoch===getSessionEpoch())this.setData({cartBadge:Number(cart.totalQuantity)||0})}catch(_){}
+ },
  onHide(){this._hidden=true;this._quoteSeq=(this._quoteSeq||0)+1;this._writeSeq=(this._writeSeq||0)+1;this.clearMotionTimers();this.setData({canBuy:false,priceQuote:null,priceLoading:false,fly:null,badgeBounce:false})},
  onUnload(){this._hidden=true;this._detailSeq=(this._detailSeq||0)+1;this._quoteSeq=(this._quoteSeq||0)+1;this._writeSeq=(this._writeSeq||0)+1;this.clearMotionTimers()},
  async loadProduct(id){
@@ -116,9 +124,10 @@ Page({
     if(!quoteMatches(line,productId,skuId,quantity,quoteActivity))throw Error('报价与当前规格不匹配，请刷新')
     if(line.priceAvailable!==true||!money(line.unitPrice)||!money(line.lineAmount))throw Error('该规格暂未配置有效价格')
     this._quoteToken=getAccessToken();this._quoteEpoch=epoch
-    const activityNotice=activityFallbackNotice||(activity&&quoteActivity===activity&&line.livestreamPrice==null
+    const liveHit=line.livestreamPriceHit!=null?line.livestreamPriceHit:line.livestreamPrice!=null
+    const activityNotice=activityFallbackNotice||(activity&&quoteActivity===activity&&!liveHit
       ?'直播活动尚未开始、已结束或当前规格未配置活动价，已按现行客户/商品价格报价'
-      :activity&&line.livestreamPrice!=null?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':'')
+      :activity&&liveHit?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':'')
     this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},activityNotice,canBuy:max!==null&&max>=quantity});this.animatePrices(Number(line.unitPrice),Number(line.lineAmount))
    }catch(e){this.setData({priceQuote:null,priceError:e.message||'报价失败，请刷新',canBuy:false})}
   }finally{if(seq===this._quoteSeq)this.setData({priceLoading:false})}
@@ -158,7 +167,7 @@ Page({
   return share?{title:share.title,query:share.query,imageUrl:share.imageUrl}:{title:'商品分享',query:''}
  },
  goCart(){if(!this.data.cartSubmitting)wx.navigateTo({url:'/pages/cart/index'})},
- retry(){if(this.data.productId)this.loadProduct(this.data.productId);else wx.navigateBack()},
+ retry(){if(this.data.productId)this.loadProduct(this.data.productId);else wx.navigateBack({fail:()=>wx.reLaunch({url:'/pages/index/index'})})},
  async submit(buyNow){
   if(this.data.cartSubmitting||this._flying)return
   const sku=this.data.selectedSku

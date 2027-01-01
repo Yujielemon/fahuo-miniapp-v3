@@ -37,4 +37,8 @@ public class BusinessException extends RuntimeException {
     public static BusinessException notFound(String code, String message) {
         return new BusinessException(code, message, 404);
     }
+
+    public static BusinessException tooManyRequests(String code, String message) {
+        return new BusinessException(code, message, 429);
+    }
 }

@@ -236,11 +236,30 @@ Page({
  autoRefreshOnce(){
   if(this._autoRefreshed||this._hidden||this._unloaded||(this._epoch!=null&&this._epoch!==getSessionEpoch()))return
   this._autoRefreshed=true
-  if(this.data.shipment&&this.data.shipment.refreshSupported&&!this.data.refreshing&&this.topCooldownSeconds()<=0&&this.data.cooldown<=0)this.refresh(true)
-  for(const parcel of this.data.packageShipments){
+  // Bounded-concurrency queue (V7-021): firing every package at once
+  // stampeded the provider and the server rate limit. At most two
+  // queries run together, unfinished parcels first; cooldown and
+  // in-flight guards inside refresh()/refreshPackage() still apply
+  // when each queued task actually starts.
+  const tasks=[]
+  if(this.data.shipment&&this.data.shipment.refreshSupported&&!this.data.refreshing&&this.topCooldownSeconds()<=0&&this.data.cooldown<=0)tasks.push(()=>this.refresh(true))
+  const parcels=[...this.data.packageShipments].sort((a,b)=>(a.status==='SIGNED'?1:0)-(b.status==='SIGNED'?1:0))
+  for(const parcel of parcels){
    const state=this.pkgState(this.pkgKey(parcel),parcel)
-   if(parcel.refreshSupported&&!state.refreshing&&this.cooldownSeconds(state)<=0)this.refreshPackage({currentTarget:{dataset:{packageId:parcel.packageId!=null?parcel.packageId:this.pkgKey(parcel)}}},true)
+   if(parcel.refreshSupported&&!state.refreshing&&this.cooldownSeconds(state)<=0){
+    const packageId=parcel.packageId!=null?parcel.packageId:this.pkgKey(parcel)
+    tasks.push(()=>this.refreshPackage({currentTarget:{dataset:{packageId}}},true))
+   }
   }
+  let running=0
+  const pump=()=>{
+   while(running<2&&tasks.length){
+    if(this._hidden||this._unloaded)return
+    running++
+    const task=tasks.shift();let result;try{result=task()}catch(_){result=null}Promise.resolve(result).catch(()=>{}).finally(()=>{running--;pump()})
+   }
+  }
+  pump()
  },
  // --- Refresh failure classification --------------------------------------
  // The server claims the 60s query slot (sync_at) before calling the
