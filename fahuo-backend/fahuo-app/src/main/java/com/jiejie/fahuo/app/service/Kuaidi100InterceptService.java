@@ -128,8 +128,74 @@ public class Kuaidi100InterceptService {
                 ? view.returnTrackingNo() : view.trackingNo();
         Long caseId = aftersale.createSystemReturnCase(merchantId, orderId, "INTERCEPT",
                 view.carrierCode(), returnTracking, "快递拦截退回，验收后退款");
+        if (caseId == null) {
+            // V6-22: not linked. createSystemReturnCase left a traceable
+            // manual-review record (other active case, historical refund,
+            // funding conflict, ...); never report another case's id as
+            // the linkage result.
+            log.warn("[{}] intercept return NOT auto-linked, manual review recorded returnTracking={}",
+                    view.orderNo(), returnTracking);
+            return;
+        }
         log.info("[{}] intercept return linked aftersale caseId={} returnTracking={}",
                 view.orderNo(), caseId, returnTracking);
+    }
+
+    /**
+     * V6-22:补建 sweep for successful return intercepts whose aftersale
+     * linkage never landed — callback linkage threw, or nobody polled the
+     * status afterwards. Runs on a schedule so recovery does not depend on
+     * a later status query. Rows already routed to manual review for a
+     * reason staff must decide (historical refund, funding conflict, ...)
+     * are skipped; an ACTIVE_CASE_OTHER row is retried because the other
+     * case may have finished since, and is marked DONE once the intercept
+     * case exists. Idempotent via createSystemReturnCase reuse.
+     */
+    @org.springframework.scheduling.annotation.Scheduled(
+            fixedDelayString = "${fahuo.logistics.kuaidi100.intercept-link-retry-ms:300000}",
+            initialDelayString = "${fahuo.logistics.kuaidi100.intercept-link-retry-initial-ms:60000}")
+    public int retryInterceptReturnLinkage() {
+        if (aftersale == null) return 0;
+        List<long[]> candidates = jdbc.query("""
+                SELECT i.merchant_id, i.id, o.id
+                FROM kuaidi100_intercept_order i
+                JOIN sales_order o ON o.merchant_id=i.merchant_id AND o.order_no=i.order_no
+                WHERE i.status='SUCCESS'
+                  AND i.intercept_type IN ('RETURN_SEND_ADDR','RETURN_SEND_STATION')
+                  AND i.updated_at < DATE_SUB(NOW(3), INTERVAL 1 MINUTE)
+                  AND NOT EXISTS (SELECT 1 FROM aftersale_case c
+                                  WHERE c.merchant_id=i.merchant_id AND c.order_id=o.id
+                                    AND c.source='INTERCEPT')
+                  AND NOT EXISTS (SELECT 1 FROM aftersale_manual_review r
+                                  WHERE r.merchant_id=i.merchant_id AND r.order_id=o.id
+                                    AND r.source='INTERCEPT' AND r.status='PENDING'
+                                    AND r.reason_code<>'ACTIVE_CASE_OTHER')
+                ORDER BY i.id LIMIT 50
+                """, (r, n) -> new long[]{r.getLong(1), r.getLong(2), r.getLong(3)});
+        int linked = 0;
+        for (long[] candidate : candidates) {
+            try {
+                linkInterceptReturnCase(candidate[0], get(candidate[0], candidate[1]));
+                Long caseId = jdbc.query("""
+                        SELECT id FROM aftersale_case
+                        WHERE merchant_id=? AND order_id=? AND source='INTERCEPT'
+                        ORDER BY id DESC LIMIT 1
+                        """, r -> r.next() ? r.getLong(1) : null, candidate[0], candidate[2]);
+                if (caseId != null) {
+                    linked++;
+                    jdbc.update("""
+                            UPDATE aftersale_manual_review
+                            SET status='DONE', resolved_at=NOW(3), updated_at=NOW(3)
+                            WHERE merchant_id=? AND order_id=? AND source='INTERCEPT' AND status='PENDING'
+                            """, candidate[0], candidate[2]);
+                }
+            } catch (RuntimeException ex) {
+                log.error("intercept return linkage retry failed interceptId={}", candidate[1], ex);
+            }
+        }
+        if (!candidates.isEmpty())
+            log.info("intercept return linkage retry candidates={} linked={}", candidates.size(), linked);
+        return linked;
     }
 
     public InterceptView requestIntercept(long merchantId, long actor, long waybillId, InterceptCommand command) {

@@ -803,12 +803,43 @@ class V49Kuaidi100ExtensionsTest {
                 [{"time":1765400000,"type":200001,"description":"快件运输中"},
                  {"time":1765480000,"type":300003,"description":"已签收"}]
                 """);
-        var files = f.valueAdded().attachments(f.merchantId(), waybill);
-        assertEquals(1, files.size());
-        assertEquals("https://file.kuaidi100.com/backOrder/TEST.jpg", files.get(0).fileUrl());
+        var result = f.valueAdded().attachments(f.merchantId(), waybill);
+        assertFalse(result.preparing());
+        assertEquals(1, result.files().size());
+        assertEquals("https://file.kuaidi100.com/backOrder/TEST.jpg", result.files().get(0).fileUrl());
         assertEquals(1, f.valueAddedClient().backOrderCalls.get());
         assertEquals("shunfeng", f.valueAddedClient().lastBackOrderParams.get("kuaidicom"));
         assertEquals("SFV49ATT0002", f.valueAddedClient().lastBackOrderParams.get("kuaidinum"));
+    }
+
+    @Test
+    void shunfengAttachmentsEmptyReturnsPreparingWithoutBlocking() {
+        Fixture f = fixture();
+        OrderData order = paidPackedShippedOrder(f, "shunfeng", "SFV49ATT0003");
+        long waybill = waybillId(f, order);
+        setTracks(f, waybill, """
+                [{"time":1765400000,"type":200001,"description":"快件运输中"},
+                 {"time":1765480000,"type":300003,"description":"已签收"}]
+                """);
+        // V6-17: SF subscribes on the first request; attachments appear on a
+        // later request. The service must return "preparing" immediately
+        // instead of sleeping 10s on the request thread and querying twice.
+        f.valueAddedClient().backOrderEmpty = true;
+        long started = System.nanoTime();
+        var preparing = f.valueAdded().attachments(f.merchantId(), waybill);
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000;
+        assertTrue(preparing.preparing());
+        assertTrue(preparing.files().isEmpty());
+        assertTrue(preparing.retryAfterSeconds() >= 1);
+        assertEquals(1, f.valueAddedClient().backOrderCalls.get());
+        assertTrue(elapsedMs < 5_000, "attachments blocked for " + elapsedMs + "ms");
+
+        // A later bounded client retry sees the files once SF prepared them.
+        f.valueAddedClient().backOrderEmpty = false;
+        var ready = f.valueAdded().attachments(f.merchantId(), waybill);
+        assertFalse(ready.preparing());
+        assertEquals(1, ready.files().size());
+        assertEquals(2, f.valueAddedClient().backOrderCalls.get());
     }
 
     // ---- Consumer: ETA + map nodes ride on the refresh response ----

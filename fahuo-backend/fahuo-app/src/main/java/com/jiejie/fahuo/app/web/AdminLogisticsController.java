@@ -43,6 +43,8 @@ public class AdminLogisticsController {
     public ResponseEntity<byte[]> pdf(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return attachment(s.pdf(p.merchantId(),id,p.staffId(),"LOCAL"),id);}
     @PostMapping("/prints/{id}/finish") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_PRINT')")
     public ApiResponse<AdminLogisticsService.PrintJob> finish(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody AdminLogisticsService.Finish c){return ApiResponse.success(s.finish(p.merchantId(),id,p.staffId(),"LOCAL",c));}
+    @PostMapping("/prints/{id}/recover") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_PRINT')")
+    public ApiResponse<AdminLogisticsService.PrintJob> recoverClaimed(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,@RequestBody AdminLogisticsService.RecoverPrint c){return ApiResponse.success(s.recoverClaimed(p.merchantId(),id,p.staffId(),c));}
     @PostMapping("/cloud/{id}/claim") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_CLOUD_AGENT') and hasAuthority('ORDER_ADDRESS_READ')")
     public ApiResponse<AdminLogisticsService.PrintJob> cloudClaim(@AuthenticationPrincipal StaffPrincipal p,@PathVariable long id){return ApiResponse.success(s.claim(p.merchantId(),id,p.staffId(),"CLOUD"));}
     @GetMapping("/cloud/{id}/pdf") @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_CLOUD_AGENT') and hasAuthority('ORDER_ADDRESS_READ')")
