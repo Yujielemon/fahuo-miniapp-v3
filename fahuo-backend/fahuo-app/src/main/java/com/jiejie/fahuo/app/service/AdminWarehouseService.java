@@ -2,6 +2,8 @@ package com.jiejie.fahuo.app.service;
 
 import com.jiejie.fahuo.common.exception.BusinessException;
 import com.jiejie.fahuo.system.service.OperationLogService;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -12,6 +14,7 @@ import java.util.*;
 
 @Service
 public class AdminWarehouseService {
+    private static final Logger log = LoggerFactory.getLogger(AdminWarehouseService.class);
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final OperationLogService logs;
@@ -352,6 +355,114 @@ public class AdminWarehouseService {
         long total=count("SELECT COUNT(*) FROM inventory_operation"+where,args);args.add(size);args.add((long)(page-1)*size);
         return new Page<>(jdbc.query(OP_SELECT+where+" ORDER BY id DESC LIMIT ? OFFSET ?",(r,n)->mapOp(r),args.toArray()),total);
     }
+    /**
+     * V6-21 inventory patrol (read-only): verify each inventory row from a
+     * baseline balance plus the summed ledger deltas.
+     *
+     * Baseline is the before-balance of the earliest inventory_txn row for
+     * the warehouse/SKU (it captures any stock seeded before ledger
+     * recording); expected = baseline + SUM(delta) over all ledger rows.
+     * Merged ledger rows are safe here because their delta is the summed
+     * movement and their before stays the first movement's before (V6-20);
+     * after-before of a merged row is never used.
+     *
+     * Rows that cannot be verified are reported as UNVERIFIABLE instead of
+     * guessed: stock with no ledger at all, or any ledger row with NULL
+     * before/after balances (pre-V48 historical rows, or a merged row whose
+     * historical before is unknowable). Ledger rows whose inventory row is
+     * missing are reported as ORPHAN_LEDGER.
+     *
+     * Differences only alert: a WARN log line per differing row, an
+     * operation-log entry when an actor runs the patrol, and the returned
+     * report. Stock quantities are never auto-corrected; fixing a
+     * difference stays a reviewed STOCKTAKE/ADJUST operation.
+     */
+    public PatrolReport inventoryPatrol(long m,long actor){
+        record Raw(long warehouseId,long skuId,long onHand,long reserved,long txnCount,
+                   long onHandDeltaSum,long reservedDeltaSum,long unknownBalanceCount,
+                   Long firstOnHandBefore,Long firstReservedBefore){}
+        List<Raw> rows=jdbc.query("""
+                SELECT i.warehouse_id,i.sku_id,i.on_hand_qty,i.reserved_qty,
+                       COUNT(t.id),COALESCE(SUM(t.on_hand_delta),0),
+                       COALESCE(SUM(t.reserved_delta),0),
+                       COALESCE(SUM(CASE WHEN t.id IS NOT NULL AND
+                           (t.on_hand_before IS NULL OR t.on_hand_after IS NULL
+                            OR t.reserved_before IS NULL OR t.reserved_after IS NULL)
+                           THEN 1 ELSE 0 END),0),
+                       (SELECT t2.on_hand_before FROM inventory_txn t2
+                        WHERE t2.merchant_id=i.merchant_id AND t2.warehouse_id=i.warehouse_id
+                          AND t2.sku_id=i.sku_id ORDER BY t2.id LIMIT 1),
+                       (SELECT t3.reserved_before FROM inventory_txn t3
+                        WHERE t3.merchant_id=i.merchant_id AND t3.warehouse_id=i.warehouse_id
+                          AND t3.sku_id=i.sku_id ORDER BY t3.id LIMIT 1)
+                FROM inventory i
+                LEFT JOIN inventory_txn t
+                  ON t.merchant_id=i.merchant_id AND t.warehouse_id=i.warehouse_id
+                 AND t.sku_id=i.sku_id
+                WHERE i.merchant_id=?
+                GROUP BY i.warehouse_id,i.sku_id,i.on_hand_qty,i.reserved_qty
+                ORDER BY i.warehouse_id,i.sku_id
+                """,(r,n)->new Raw(r.getLong(1),r.getLong(2),r.getLong(3),r.getLong(4),
+                        r.getLong(5),r.getLong(6),r.getLong(7),r.getLong(8),
+                        r.getObject(9,Long.class),r.getObject(10,Long.class)),m);
+        List<PatrolRow> problems=new ArrayList<>();
+        long ok=0,diff=0,unverifiable=0;
+        for(Raw row:rows){
+            if(row.txnCount()==0){
+                if(row.onHand()==0&&row.reserved()==0){ok++;continue;}
+                unverifiable++;
+                problems.add(new PatrolRow(row.warehouseId(),row.skuId(),"UNVERIFIABLE_NO_LEDGER",
+                        null,null,row.onHand(),row.reserved(),null,null,row.txnCount()));
+                continue;
+            }
+            if(row.unknownBalanceCount()>0||row.firstOnHandBefore()==null||row.firstReservedBefore()==null){
+                unverifiable++;
+                problems.add(new PatrolRow(row.warehouseId(),row.skuId(),"UNVERIFIABLE_HISTORICAL_BALANCE",
+                        null,null,row.onHand(),row.reserved(),null,null,row.txnCount()));
+                continue;
+            }
+            long expectedOnHand=row.firstOnHandBefore()+row.onHandDeltaSum();
+            long expectedReserved=row.firstReservedBefore()+row.reservedDeltaSum();
+            if(expectedOnHand==row.onHand()&&expectedReserved==row.reserved()){ok++;continue;}
+            diff++;
+            problems.add(new PatrolRow(row.warehouseId(),row.skuId(),"DIFF",
+                    expectedOnHand,expectedReserved,row.onHand(),row.reserved(),
+                    row.onHand()-expectedOnHand,row.reserved()-expectedReserved,row.txnCount()));
+            log.warn("[库存巡检] 库存与流水不一致，只告警不自动改数 merchantId={} warehouseId={} skuId={} "
+                            +"expectedOnHand={} actualOnHand={} expectedReserved={} actualReserved={}",
+                    m,row.warehouseId(),row.skuId(),expectedOnHand,row.onHand(),
+                    expectedReserved,row.reserved());
+        }
+        List<PatrolRow> orphans=jdbc.query("""
+                SELECT t.warehouse_id,t.sku_id,COUNT(*)
+                FROM inventory_txn t
+                LEFT JOIN inventory i
+                  ON i.merchant_id=t.merchant_id AND i.warehouse_id=t.warehouse_id
+                 AND i.sku_id=t.sku_id
+                WHERE t.merchant_id=? AND i.id IS NULL
+                GROUP BY t.warehouse_id,t.sku_id
+                ORDER BY t.warehouse_id,t.sku_id
+                """,(r,n)->new PatrolRow(r.getLong(1),r.getLong(2),"ORPHAN_LEDGER",
+                        null,null,null,null,null,null,r.getLong(3)),m);
+        for(PatrolRow orphan:orphans){
+            unverifiable++;
+            problems.add(orphan);
+            log.warn("[库存巡检] 流水无对应库存行，只告警不自动改数 merchantId={} warehouseId={} skuId={} txnCount={}",
+                    m,orphan.warehouseId(),orphan.skuId(),orphan.txnCount());
+        }
+        long checked=rows.size()+orphans.size();
+        log.info("[库存巡检] 完成 merchantId={} checked={} ok={} diff={} unverifiable={}",
+                m,checked,ok,diff,unverifiable);
+        if(actor>0&&(diff>0||unverifiable>0)){
+            long diffCount=diff,unverifiableCount=unverifiable;
+            tx.executeWithoutResult(s->logs.record(m,actor,"INVENTORY","PATROL_DIFF","INVENTORY",null,
+                    "库存巡检差异告警：核对"+checked+"行，差异"+diffCount+"行，不可核实"
+                            +unverifiableCount+"行，只告警未自动改数",null,null));
+        }
+        boolean truncated=problems.size()>1000;
+        return new PatrolReport(checked,ok,diff,unverifiable,truncated,
+                truncated?List.copyOf(problems.subList(0,1000)):List.copyOf(problems));
+    }
     public Page<Flow> flows(long m,Long warehouse,Long sku,int page,int size){
         return flows(m,warehouse,sku,null,null,page,size);
     }
@@ -392,4 +503,11 @@ public class AdminWarehouseService {
     public record Operation(long id,String type,long warehouseId,Long targetWarehouseId,long skuId,long quantity,String reason,String status,long submitterId,Long reviewerId,String reviewNote,Long expectedOnHand,Long expectedReserved,LocalDateTime expectedUpdatedAt,LocalDateTime createdAt,LocalDateTime reviewedAt,Long expectedFlowId){}
     public record Flow(long id,long warehouseId,long skuId,String type,long onHandDelta,long reservedDelta,String referenceType,long referenceId,String remark,LocalDateTime createdAt,String operatorType,Long operatorId,Long onHandBefore,Long onHandAfter,Long reservedBefore,Long reservedAfter){}
     public record Page<T>(List<T> items,long total){}
+    /** V6-21 patrol result; rows lists only non-OK rows (capped at 1000). */
+    public record PatrolReport(long checked,long ok,long diff,long unverifiable,
+                               boolean truncated,List<PatrolRow> rows){}
+    public record PatrolRow(long warehouseId,long skuId,String status,
+                            Long expectedOnHand,Long expectedReserved,
+                            Long actualOnHand,Long actualReserved,
+                            Long onHandDiff,Long reservedDiff,long txnCount){}
 }

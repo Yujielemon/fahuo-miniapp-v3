@@ -228,7 +228,17 @@ jobs:
                   "TEST-com.jiejie.fahuo.app.integration.V5DOrderCategoryPaginationMysqlTest.xml",
                   4,
                   "V5-D order category pagination MySQL integration suite",
-              ),
+            ),
+                      (
+                          "TEST-com.jiejie.fahuo.app.integration.V6FFinanceSampleMysqlTest.xml",
+                          2,
+                          "V6-F finance sample MySQL integration suite",
+                      ),
+                      (
+                          "TEST-com.jiejie.fahuo.app.integration.V6FLatePaymentMysqlTest.xml",
+                          4,
+                          "V6-F late payment MySQL integration suite",
+                      ),
           ]
           report_dir = Path("fahuo-app/target/surefire-reports")
           for filename, expected_tests, label in reports:

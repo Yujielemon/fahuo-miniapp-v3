@@ -552,35 +552,50 @@ public class Kuaidi100LabelService {
 
     public LabelView reprint(long merchantId,long actor,long waybillId) {
         if(!client.enabled())bad("KUAIDI100_LABEL_DISABLED","快递100电子面单 API 未启用");
-        ReprintContext context=jdbc.query("""
-                SELECT l.id,l.kuaidi100_task_id,l.account_id,l.carrier_code,l.status,t.status,l.print_status,
-                       JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid'))
-                FROM logistics_waybill l
-                JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
-                JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
-                WHERE l.merchant_id=? AND l.id=?
-                """,r->r.next()?new ReprintContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
-                r.getString(5),r.getString(6),r.getString(7),r.getString(8)):null,merchantId,waybillId);
-        if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
-        if(!"KUAIDI100".equals(jdbc.query("SELECT provider FROM logistics_waybill WHERE merchant_id=? AND id=?",
-                r->r.next()?r.getString(1):null,merchantId,waybillId)))bad("KUAIDI100_REPRINT_SCOPE","仅快递100电子面单支持平台复打");
-        if(!"ACTIVE".equals(context.waybillStatus())||!"PACKED".equals(context.taskStatus())
-                ||!StringUtils.hasText(context.taskId()))bad("KUAIDI100_REPRINT_SCOPE","仅未发货且存在快递100任务编号的运单支持复打");
-        String printType=jdbc.query("""
-                SELECT JSON_UNQUOTE(JSON_EXTRACT(request_snapshot,'$.printType'))
-                FROM logistics_label_order WHERE merchant_id=? AND order_id=(
-                    SELECT provider_order_no FROM logistics_waybill WHERE merchant_id=? AND id=?
-                )
-                """,r->r.next()?r.getString(1):null,merchantId,merchantId,waybillId);
-        if(printType==null||!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(printType))
-            bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
-        if("PENDING".equals(context.printStatus())||"UNKNOWN".equals(context.printStatus()))
-            bad("KUAIDI100_REPRINT_IN_PROGRESS","已有打印任务正在处理或结果未知，请先核对快递100打印状态");
-        tx.executeWithoutResult(status -> {
-            jdbc.update("UPDATE logistics_waybill SET print_status='PENDING',provider_error_code=NULL,provider_error_message=NULL WHERE merchant_id=? AND id=?",
+        // V6-23: claim the reprint atomically under the order->task->waybill
+        // lock chain. The previous unlocked read + unconditional PENDING
+        // update let two concurrent reprints both pass the UNKNOWN check and
+        // both submit to the provider.
+        ReprintContext context=tx.execute(status -> {
+            String orderNo=jdbc.query("""
+                    SELECT o.order_no FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                    WHERE l.merchant_id=? AND l.id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,waybillId);
+            if(orderNo==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            SalesOrderLock.byNumber(jdbc,merchantId,orderNo,"id",r->r.next()?r.getLong(1):null);
+            jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND order_id="
+                    +"(SELECT id FROM sales_order WHERE merchant_id=? AND order_no=?) FOR UPDATE",
+                    r->r.next()?r.getLong(1):null,merchantId,merchantId,orderNo);
+            ReprintContext row=jdbc.query("""
+                    SELECT l.id,l.kuaidi100_task_id,l.account_id,l.carrier_code,l.status,t.status,l.print_status,
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printerSiid')),l.provider,
+                           JSON_UNQUOTE(JSON_EXTRACT(lo.request_snapshot,'$.printType'))
+                    FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE OF l
+                    """,r->r.next()?new ReprintContext(r.getLong(1),r.getString(2),r.getLong(3),r.getString(4),
+                    r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10)):null,
                     merchantId,waybillId);
+            if(row==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            if(!"KUAIDI100".equals(row.provider()))bad("KUAIDI100_REPRINT_SCOPE","仅快递100电子面单支持平台复打");
+            if(!"ACTIVE".equals(row.waybillStatus())||!"PACKED".equals(row.taskStatus())
+                    ||!StringUtils.hasText(row.taskId()))bad("KUAIDI100_REPRINT_SCOPE","仅未发货且存在快递100任务编号的运单支持复打");
+            if(row.printType()==null||!Set.of("IMAGE","CLOUD","ORDERFIRST").contains(row.printType()))
+                bad("KUAIDI100_REPRINT_UNSUPPORTED","仅IMAGE、CLOUD或ORDERFIRST模式支持平台复打");
+            if("PENDING".equals(row.printStatus())||"UNKNOWN".equals(row.printStatus()))
+                bad("KUAIDI100_REPRINT_IN_PROGRESS","已有打印任务正在处理或结果未知，请先核对快递100打印状态");
+            int claimed=jdbc.update("""
+                    UPDATE logistics_waybill SET print_status='PENDING',provider_error_code=NULL,
+                    provider_error_message=NULL WHERE merchant_id=? AND id=?
+                    AND (print_status IS NULL OR print_status NOT IN ('PENDING','UNKNOWN'))
+                    """,merchantId,waybillId);
+            if(claimed!=1)bad("KUAIDI100_REPRINT_IN_PROGRESS","已有打印任务正在处理或结果未知，请先核对快递100打印状态");
             logs.record(merchantId,actor,"LOGISTICS","LABEL_REPRINT_SUBMIT","WAYBILL",waybillId,
                     "提交快递100面单复打任务；实际打印结果以回调为准",null,null);
+            return row;
         });
         try {
             client.reprint(context.taskId(),context.siid());
@@ -601,6 +616,84 @@ public class Kuaidi100LabelService {
         return getWaybill(merchantId,waybillId);
     }
 
+    /**
+     * V6-23: manual resolution of a print UNKNOWN, independent of the label
+     * application state. A label-order UNKNOWN/PENDING must clear through
+     * {@link #reconcile} (same provider orderId) first -- attesting a print
+     * outcome never creates, replaces or re-orders a waybill. Mirrors the
+     * package-waybill print reconciliation, with mandatory evidence.
+     */
+    public LabelView reconcilePrint(long merchantId,long actor,long waybillId,
+            String decision,String evidenceReference,String note) {
+        if(decision==null||!Set.of("CONFIRMED_PRINTED","CONFIRMED_NOT_PRINTED").contains(decision.trim())
+                ||evidenceReference==null||evidenceReference.trim().length()<6
+                ||evidenceReference.trim().length()>128
+                ||note==null||note.trim().length()<8||note.trim().length()>255)
+            throw BusinessException.badRequest("KUAIDI100_PRINT_RECONCILE_EVIDENCE_INVALID",
+                    "核对结论无效；必须填写至少6位外部凭证编号和8至255字核实说明");
+        String normalizedDecision=decision.trim();
+        String evidence=evidenceReference.trim();
+        String resolutionNote=note.trim();
+        return tx.execute(status -> {
+            String orderNo=jdbc.query("""
+                    SELECT o.order_no FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
+                    WHERE l.merchant_id=? AND l.id=?
+                    """,r->r.next()?r.getString(1):null,merchantId,waybillId);
+            if(orderNo==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            SalesOrderLock.byNumber(jdbc,merchantId,orderNo,"id",r->r.next()?r.getLong(1):null);
+            jdbc.query("SELECT id FROM shipping_task WHERE merchant_id=? AND order_id="
+                    +"(SELECT id FROM sales_order WHERE merchant_id=? AND order_no=?) FOR UPDATE",
+                    r->r.next()?r.getLong(1):null,merchantId,merchantId,orderNo);
+            String[] current=jdbc.query("""
+                    SELECT l.provider,l.status,l.print_status,l.label_order_status,lo.status,t.status
+                    FROM logistics_waybill l
+                    JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
+                    JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id
+                        AND lo.order_id=l.provider_order_no
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE OF l
+                    """,r->r.next()?new String[]{r.getString(1),r.getString(2),r.getString(3),
+                    r.getString(4),r.getString(5),r.getString(6)}:null,merchantId,waybillId);
+            if(current==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
+            String next="CONFIRMED_PRINTED".equals(normalizedDecision)?"SUCCESS":"FAILED";
+            if(next.equals(current[2])&&"SUCCESS".equals(current[3])&&"SUCCESS".equals(current[4])) {
+                // Idempotent retry (or first attestation of an already
+                // terminal print state): record the evidence once.
+                Integer audited=jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM sys_operation_log
+                        WHERE merchant_id=? AND action='LABEL_PRINT_RECONCILED' AND target_id=?
+                        """,Integer.class,merchantId,waybillId);
+                if(audited==null||audited==0)
+                    logs.record(merchantId,actor,"LOGISTICS","LABEL_PRINT_RECONCILED","WAYBILL",waybillId,
+                            printResolutionDescription(normalizedDecision,evidence,resolutionNote),null,null);
+                return getWaybill(merchantId,waybillId);
+            }
+            if(!"KUAIDI100".equals(current[0])||!"ACTIVE".equals(current[1])
+                    ||!"PACKED".equals(current[5])
+                    ||!"SUCCESS".equals(current[3])||!"SUCCESS".equals(current[4])
+                    ||!"UNKNOWN".equals(current[2]))
+                bad("KUAIDI100_PRINT_RECONCILE_STATE",
+                        "只有面单申请已成功且打印结果未知的未发货运单允许人工核对打印结果；面单申请未知请先核对面单");
+            int changed=jdbc.update("""
+                    UPDATE logistics_waybill SET print_status=?,provider_error_code=?,
+                    provider_error_message=? WHERE merchant_id=? AND id=? AND status='ACTIVE'
+                    AND print_status='UNKNOWN'
+                    """,next,"SUCCESS".equals(next)?null:"MANUAL_PRINT_NOT_COMPLETED",
+                    "SUCCESS".equals(next)?null:"人工核实面单尚未打印成功；允许重新打印或取消",
+                    merchantId,waybillId);
+            if(changed!=1)bad("KUAIDI100_PRINT_RECONCILE_RACE","打印状态已变化，请刷新后重新核对");
+            logs.record(merchantId,actor,"LOGISTICS","LABEL_PRINT_RECONCILED","WAYBILL",waybillId,
+                    printResolutionDescription(normalizedDecision,evidence,resolutionNote),null,null);
+            return getWaybill(merchantId,waybillId);
+        });
+    }
+
+    private static String printResolutionDescription(String decision,String evidence,String note) {
+        String value="人工核实打印结果："+decision+"；外部凭证："+sanitize(evidence)+"；说明："+sanitize(note);
+        return value.length()>255?value.substring(0,255):value;
+    }
+
     public LabelView confirmLocalPrint(long merchantId,long actor,long waybillId) {
         return tx.execute(status -> {
             LocalPrintContext context=jdbc.query("""
@@ -610,7 +703,7 @@ public class Kuaidi100LabelService {
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                     JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
-                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE OF l
                     """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
                     r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8)):null,merchantId,waybillId);
             if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
@@ -644,7 +737,7 @@ public class Kuaidi100LabelService {
                     JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
                     JOIN logistics_carrier c ON c.carrier_code=l.carrier_code
                     JOIN logistics_label_order lo ON lo.merchant_id=l.merchant_id AND lo.order_id=l.provider_order_no
-                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE
+                    WHERE l.merchant_id=? AND l.id=? FOR UPDATE OF l
                     """,r->r.next()?new LocalPrintContext(r.getString(1),r.getString(2),r.getString(3),
                     r.getString(4),r.getString(5),r.getString(6),r.getBoolean(7),r.getString(8)):null,merchantId,waybillId);
             if(context==null)throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流运单不存在");
@@ -896,11 +989,15 @@ public class Kuaidi100LabelService {
                     WHERE merchant_id=? AND id=? AND task_id=? FOR UPDATE
                     """,r->r.next()?r.getLong(1):null,merchantId,waybillId,taskPk);
             if(lockedWaybill==null)return false;
+            // V6-23: a stale callback must not overwrite a terminal or
+            // manually reconciled print state. SUCCESS may still supersede
+            // FAILED (late success proof), never the reverse.
             if("exception".equalsIgnoreCase(kind)||"LABEL_EXCEPTION".equals(eventType)) {
                 jdbc.update("""
                         UPDATE logistics_waybill SET print_status='FAILED',provider_error_code='KUAIDI100_CALLBACK',
                         provider_error_message='快递100推送异常，请核对账号余额及订阅状态'
                         WHERE merchant_id=? AND id=?
+                        AND (print_status IS NULL OR print_status IN ('PENDING','UNKNOWN'))
                         """,merchantId,waybillId);
             } else {
                 try {
@@ -908,15 +1005,20 @@ public class Kuaidi100LabelService {
                     String remoteStatus=String.valueOf(payload.getOrDefault("status",""));
                     String printStatus="200".equals(remoteStatus)?"SUCCESS":
                             "201".equals(remoteStatus)?"FAILED":"UNKNOWN";
-                    jdbc.update("""
-                            UPDATE logistics_waybill SET print_status=?,provider_error_message=?
-                            WHERE merchant_id=? AND id=?
-                            """,printStatus,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,waybillId);
+                    String guard="SUCCESS".equals(printStatus)
+                            ?"(print_status IS NULL OR print_status IN ('PENDING','UNKNOWN','FAILED'))"
+                            :"UNKNOWN".equals(printStatus)
+                            ?"(print_status IS NULL OR print_status='PENDING')"
+                            :"(print_status IS NULL OR print_status IN ('PENDING','UNKNOWN'))";
+                    jdbc.update("UPDATE logistics_waybill SET print_status=?,provider_error_message=?"
+                            +" WHERE merchant_id=? AND id=? AND "+guard,
+                            printStatus,trimToNull(String.valueOf(payload.getOrDefault("message",""))),merchantId,waybillId);
                 } catch(Exception ex) {
                     jdbc.update("""
                             UPDATE logistics_waybill SET print_status='UNKNOWN',
                             provider_error_message='快递100打印回调格式无法识别'
                             WHERE merchant_id=? AND id=?
+                            AND (print_status IS NULL OR print_status='PENDING')
                             """,merchantId,waybillId);
                 }
             }
@@ -1054,7 +1156,7 @@ public class Kuaidi100LabelService {
             String providerTaskId,String carrierOrderNo,String carrierCode,String trackingNo,String waybillStatus,
             String cancelStatus,String printStatus,String taskStatus,long warehouseId) {}
     private record ReprintContext(long waybillId,String taskId,long accountId,String carrierCode,String waybillStatus,
-            String taskStatus,String printStatus,String siid) {}
+            String taskStatus,String printStatus,String siid,String provider,String printType) {}
     private record LocalPrintContext(String provider,String waybillStatus,String labelOrderStatus,String labelUrl,
             String printStatus,String printType,boolean supportsLabelTemplate,String taskStatus) {}
     private record RequestRef(long id,String status,String orderId,String orderNo) {}

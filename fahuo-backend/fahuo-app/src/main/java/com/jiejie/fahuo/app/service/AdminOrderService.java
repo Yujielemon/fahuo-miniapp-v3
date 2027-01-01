@@ -204,9 +204,15 @@ public class AdminOrderService {
      * (single-warehouse check via WarehouseAllocationPlanner; no cross-warehouse fallback).
      * Runs in one transaction under the canonical order lock (order -> reservation rows
      * -> warehouse shared rows -> inventory rows), the same order closeExpiredOrderInternal
-     * uses. Quantities never change, so the existing RESERVED rows are moved in place
-     * (warehouse_id update only); deleting them would risk fulfilment-detail references
-     * and is unnecessary here.
+     * uses. Total quantities never change. V6-15: one order item may be split
+     * across warehouses (one RESERVED row per warehouse); moving every row to
+     * the target with a bulk warehouse_id update collides on the V11 unique
+     * key uk_order_item_reservation_scope (merchant_id, order_item_id,
+     * warehouse_id). The rows of each item are therefore merged into a
+     * single target row with the summed quantity and the superseded rows are
+     * deleted, keeping the unique constraint. An unpaid order has no
+     * fulfilment items yet; if one somehow references a reservation, the
+     * assign is refused instead of breaking that reference.
      */
     public Summary assignWarehouse(long m,String no,long actor,Long targetWarehouseId){
         if(targetWarehouseId==null||targetWarehouseId<=0)
@@ -278,10 +284,7 @@ public class AdminOrderService {
                 if(released!=1)throw new IllegalStateException("指定仓库释放旧预占失败，订单ID="+order.id()+"，SKU="+reservation.skuId());
                 insertInventoryTxn(m,reservation.warehouseId(),reservation.skuId(),"RELEASE",0,-reservation.quantity(),order.id(),"后台指定仓库释放旧预占",actor);
             }
-            jdbc.update("""
-                    UPDATE sales_order_item_reservation SET warehouse_id=?, updated_at=NOW(3)
-                    WHERE merchant_id=? AND order_id=? AND status='RESERVED'
-                    """,targetWarehouseId,m,order.id());
+            mergeReservationsToWarehouse(m,order.id(),targetWarehouseId);
             for(var allocation:plan.allocations()){
                 int reserved=jdbc.update("""
                         UPDATE inventory SET reserved_qty=reserved_qty+?, updated_at=NOW(3)
@@ -298,6 +301,54 @@ public class AdminOrderService {
                     "指定发货仓库："+order.warehouseId()+" → "+targetWarehouseId,null,null);
             return require(m,no);
         });
+    }
+    /**
+     * V6-15: collapse each order item's RESERVED rows into one row at the
+     * target warehouse with the summed quantity. The kept row is the one
+     * already at the target when present, otherwise the first row; the
+     * superseded rows are deleted first so the kept row can move without
+     * colliding on uk_order_item_reservation_scope. Caller holds the order
+     * lock and the reservation rows are locked FOR UPDATE here (they were
+     * already locked by the integrity check in this transaction).
+     */
+    private void mergeReservationsToWarehouse(long m,long orderId,long targetWarehouseId){
+        Long referenced=jdbc.queryForObject("""
+                SELECT COUNT(*) FROM order_fulfillment_item
+                WHERE merchant_id=? AND order_id=?
+                """,Long.class,m,orderId);
+        if(referenced!=null&&referenced>0)
+            throw BusinessException.conflict("ORDER_ASSIGN_WAREHOUSE_BLOCKED",
+                    "订单已生成履约任务明细，不能指定仓库，请先核对履约任务");
+        record Row(long id,long itemId,long warehouseId,long quantity){}
+        List<Row> rows=jdbc.query("""
+                SELECT id,order_item_id,warehouse_id,quantity
+                FROM sales_order_item_reservation
+                WHERE merchant_id=? AND order_id=? AND status='RESERVED'
+                ORDER BY order_item_id,id FOR UPDATE
+                """,(rs,n)->new Row(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4)),m,orderId);
+        Map<Long,List<Row>> byItem=new LinkedHashMap<>();
+        rows.forEach(r->byItem.computeIfAbsent(r.itemId(),k->new ArrayList<>()).add(r));
+        for(List<Row> itemRows:byItem.values()){
+            long total=itemRows.stream().mapToLong(Row::quantity).reduce(0L,Math::addExact);
+            Row kept=itemRows.stream().filter(r->r.warehouseId()==targetWarehouseId)
+                    .findFirst().orElse(itemRows.getFirst());
+            for(Row row:itemRows){
+                if(row.id()==kept.id())continue;
+                int deleted=jdbc.update("""
+                        DELETE FROM sales_order_item_reservation
+                        WHERE merchant_id=? AND id=? AND order_id=? AND status='RESERVED'
+                        """,m,row.id(),orderId);
+                if(deleted!=1)throw new IllegalStateException(
+                        "指定仓库合并预占删除失败，订单ID="+orderId+"，预占ID="+row.id());
+            }
+            int moved=jdbc.update("""
+                    UPDATE sales_order_item_reservation
+                    SET warehouse_id=?,quantity=?,updated_at=NOW(3)
+                    WHERE merchant_id=? AND id=? AND order_id=? AND status='RESERVED'
+                    """,targetWarehouseId,total,m,kept.id(),orderId);
+            if(moved!=1)throw new IllegalStateException(
+                    "指定仓库合并预占失败，订单ID="+orderId+"，预占ID="+kept.id());
+        }
     }
     private void insertInventoryTxn(long m,long warehouseId,long skuId,String txnType,
             long onHandDelta,long reservedDelta,long orderId,String remark,long actor){

@@ -61,7 +61,13 @@ public class AdminAnalyticsService {
                 WHERE t.merchant_id=? AND t.shipped_at>=? AND t.shipped_at<? AND t.status='SHIPPED' AND o.paid_at IS NOT NULL AND t.shipped_at>=o.paid_at
                 """,r->{r.next();return new ShippingStats(r.getLong(1),r.getBigDecimal(2));},a);
             long waiting=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.payment_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED')",m);
-            long blocked=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') AND (EXISTS(SELECT 1 FROM aftersale_case c WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id AND c.active_order_id IS NOT NULL) OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) OR EXISTS(SELECT 1 FROM share_payment_refund sr JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id AND sr.refund_type='AFTERSALE' AND sr.status<>'CLOSED'))",m);
+            // V6-07: blocked must mirror the shipment guard
+            // (OrderFulfillmentTaskGenerator.refundBlockReason): any normal
+            // refund row, or a share AFTERSALE refund with superseded=0 in
+            // any status (CLOSED included). The old status<>'CLOSED' clause
+            // missed live CLOSED share refunds and counted superseded rows
+            // the guard ignores.
+            long blocked=count("SELECT COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') AND (EXISTS(SELECT 1 FROM aftersale_case c WHERE c.merchant_id=o.merchant_id AND c.order_id=o.id AND c.active_order_id IS NOT NULL) OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) OR EXISTS(SELECT 1 FROM share_payment_refund sr JOIN share_order so ON so.merchant_id=sr.merchant_id AND so.id=sr.share_order_id WHERE so.merchant_id=o.merchant_id AND so.sales_order_id=o.id AND sr.refund_type='AFTERSALE' AND sr.superseded=0))",m);
             InventoryStats stock=jdbc.query("""
                 SELECT COUNT(*),COALESCE(SUM(i.on_hand_qty),0),COALESCE(SUM(i.reserved_qty),0),
                 COALESCE(SUM(CASE WHEN i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty THEN 1 ELSE 0 END),0),
@@ -74,8 +80,10 @@ public class AdminAnalyticsService {
                     SELECT 1 FROM sales_order_item si JOIN sales_order o ON o.merchant_id=si.merchant_id AND o.id=si.order_id
                     WHERE si.merchant_id=i.merchant_id AND si.sku_id=i.sku_id AND o.warehouse_id=i.warehouse_id AND o.paid_at>=? AND o.paid_at<? AND
                 """+NORMAL+")",a);
+            // V6-24: same population as finance unconfirmedRefunds; mock
+            // share refunds never count as pending real money.
             long pendingRefunds=count("SELECT COUNT(*) FROM payment_refund WHERE merchant_id=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL') AND superseded=0",m)
-                +count("SELECT COUNT(*) FROM share_payment_refund WHERE merchant_id=? AND status IN ('PENDING','PROCESSING','ABNORMAL') AND superseded=0",m);
+                +count("SELECT COUNT(*) FROM share_payment_refund r JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id WHERE r.merchant_id=? AND r.status IN ('PENDING','PROCESSING','ABNORMAL') AND r.superseded=0 AND p.payment_channel<>'MOCK'",m);
             long paymentReview=count("SELECT COUNT(*) FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW'",m);
             return new Dashboard(from,to,now(),daily,created,paidCreated,normalPaid,transactions,receipts,orderPaid,refunds,refundedOrders,shipped,shipping,customers,stock,inactiveStock,waiting,blocked,pendingRefunds,paymentReview,received,returned);
         });

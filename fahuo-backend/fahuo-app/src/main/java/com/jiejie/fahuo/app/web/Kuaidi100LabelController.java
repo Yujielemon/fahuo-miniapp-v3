@@ -64,6 +64,15 @@ public class Kuaidi100LabelController {
         return ApiResponse.success(labels.confirmLocalPrint(p.merchantId(),p.staffId(),id));
     }
 
+    @PostMapping("/waybills/{id}/print/reconcile")
+    @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_LABEL_PRINT')")
+    public ApiResponse<Kuaidi100LabelService.LabelView> reconcilePrint(
+            @AuthenticationPrincipal StaffPrincipal p,@PathVariable long id,
+            @RequestBody PrintResolution c) {
+        return ApiResponse.success(labels.reconcilePrint(p.merchantId(),p.staffId(),id,
+                c==null?null:c.decision(),c==null?null:c.evidenceReference(),c==null?null:c.note()));
+    }
+
     @PostMapping("/waybills/{id}/reprint")
     @PreAuthorize("hasAuthority('LOGISTICS_READ') and hasAuthority('LOGISTICS_LABEL_PRINT')")
     public ApiResponse<Kuaidi100LabelService.LabelView> reprint(
@@ -72,4 +81,5 @@ public class Kuaidi100LabelController {
     }
 
     public record Note(String note) {}
+    public record PrintResolution(String decision,String evidenceReference,String note) {}
 }

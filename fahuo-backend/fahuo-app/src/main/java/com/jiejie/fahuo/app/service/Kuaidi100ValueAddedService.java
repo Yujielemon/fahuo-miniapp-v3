@@ -42,19 +42,44 @@ public class Kuaidi100ValueAddedService {
     private static final DateTimeFormatter KUAIDI_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final int MAP_TRACK_THROTTLE_MINUTES = 30;
     private static final long DETECT_CACHE_MS = 60_000;
-    private final java.util.concurrent.ConcurrentHashMap<String,Object[]> detectCache = new java.util.concurrent.ConcurrentHashMap<>();
+    public static final int DETECT_CACHE_MAX_ENTRIES = 512;
+    // V6-16: bounded access-order cache. Expiry alone never removed keys,
+    // so a long-lived process accumulated one permanent entry per tracking
+    // number ever detected. Eldest entries are evicted beyond the cap and
+    // expired entries are swept on every insert.
+    private final Map<String,Object[]> detectCache = new LinkedHashMap<>(128, 0.75f, true);
+    private final java.util.function.LongSupplier detectClock;
+    // V6-17: cap concurrent provider back-order calls so a burst of SF
+    // attachment polls cannot pile up request threads on the provider.
+    public static final int ATTACHMENT_MAX_CONCURRENT = 4;
+    private final java.util.concurrent.Semaphore attachmentPermits =
+            new java.util.concurrent.Semaphore(ATTACHMENT_MAX_CONCURRENT);
 
     private final JdbcTemplate jdbc;
     private final Kuaidi100ValueAddedClient client;
     private final Kuaidi100AccountService accounts;
     private final ObjectMapper json;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public Kuaidi100ValueAddedService(JdbcTemplate jdbc, Kuaidi100ValueAddedClient client,
             Kuaidi100AccountService accounts, ObjectMapper json) {
+        this(jdbc, client, accounts, json, System::currentTimeMillis);
+    }
+
+    Kuaidi100ValueAddedService(JdbcTemplate jdbc, Kuaidi100ValueAddedClient client,
+            Kuaidi100AccountService accounts, ObjectMapper json,
+            java.util.function.LongSupplier detectClock) {
         this.jdbc = jdbc;
         this.client = client;
         this.accounts = accounts;
         this.json = json == null ? new ObjectMapper() : json;
+        this.detectClock = detectClock == null ? System::currentTimeMillis : detectClock;
+    }
+
+    public int detectCacheSize() {
+        synchronized (detectCache) {
+            return detectCache.size();
+        }
     }
 
     // ---- 智能单号识别 ----
@@ -65,13 +90,25 @@ public class Kuaidi100ValueAddedService {
         }
         requireClient();
         String key = trackingNo.trim();
-        Object[] hit = detectCache.get(key);
-        if (hit != null && System.currentTimeMillis() - (Long) hit[0] < DETECT_CACHE_MS) {
-            @SuppressWarnings("unchecked") List<Kuaidi100ValueAddedClient.CarrierCandidate> cached = (List<Kuaidi100ValueAddedClient.CarrierCandidate>) hit[1];
-            return cached;
+        long now = detectClock.getAsLong();
+        synchronized (detectCache) {
+            Object[] hit = detectCache.get(key);
+            if (hit != null && now - (Long) hit[0] < DETECT_CACHE_MS) {
+                @SuppressWarnings("unchecked") List<Kuaidi100ValueAddedClient.CarrierCandidate> cached = (List<Kuaidi100ValueAddedClient.CarrierCandidate>) hit[1];
+                return cached;
+            }
         }
         var result = client.detectCarrier(key);
-        detectCache.put(key, new Object[]{System.currentTimeMillis(), result});
+        synchronized (detectCache) {
+            long insertedAt = detectClock.getAsLong();
+            detectCache.entrySet().removeIf(e -> insertedAt - (Long) e.getValue()[0] >= DETECT_CACHE_MS);
+            detectCache.put(key, new Object[]{insertedAt, result});
+            var it = detectCache.keySet().iterator();
+            while (detectCache.size() > DETECT_CACHE_MAX_ENTRIES && it.hasNext()) {
+                it.next();
+                it.remove();
+            }
+        }
         return result;
     }
 
@@ -359,7 +396,10 @@ public class Kuaidi100ValueAddedService {
 
     // ---- 运单附件（回单） ----
 
-    public List<Kuaidi100ValueAddedClient.AttachmentFile> attachments(long merchantId, long waybillId) {
+    public record AttachmentResult(List<Kuaidi100ValueAddedClient.AttachmentFile> files,
+            boolean preparing, int retryAfterSeconds) {}
+
+    public AttachmentResult attachments(long merchantId, long waybillId) {
         requireClient();
         WaybillRoute waybill = waybillRoute(merchantId, waybillId);
         String com = waybill.carrierCode();
@@ -378,19 +418,24 @@ public class Kuaidi100ValueAddedService {
                     "运单尚未签收，暂无回单附件");
         }
         Map<String, Object> param = buildBackOrderParams(merchantId, waybill);
-        List<Kuaidi100ValueAddedClient.AttachmentFile> files = client.backOrder(param);
-        if (files.isEmpty() && "shunfeng".equals(com)) {
-            // SF subscribes on the first request for a tracking number; the
-            // attachments only appear on a later request (doc: wait 10 seconds).
-            try {
-                Thread.sleep(10_000L);
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("运单附件查询等待中断", ex);
-            }
-            files = client.backOrder(param);
+        // V6-17: never sleep on the request thread. SF subscribes on the
+        // first request for a tracking number and the attachments only
+        // appear on a later request (doc: wait 10 seconds), so report
+        // "preparing" and let the client retry a bounded number of times.
+        // Concurrent provider calls are capped; excess callers get the same
+        // preparing signal instead of queueing unboundedly.
+        if (!attachmentPermits.tryAcquire()) {
+            return new AttachmentResult(List.of(), true, 2);
         }
-        return files;
+        try {
+            List<Kuaidi100ValueAddedClient.AttachmentFile> files = client.backOrder(param);
+            if (files.isEmpty() && "shunfeng".equals(com)) {
+                return new AttachmentResult(List.of(), true, 10);
+            }
+            return new AttachmentResult(files, false, 0);
+        } finally {
+            attachmentPermits.release();
+        }
     }
 
     private Map<String, Object> buildBackOrderParams(long merchantId, WaybillRoute waybill) {

@@ -43,6 +43,8 @@ public class FakeKuaidi100ValueAddedClient extends Kuaidi100ValueAddedClient {
     public final java.util.Set<String> unreachableCarriers = ConcurrentHashMap.newKeySet();
     /** Tracking numbers for which detectCarrier returns no candidate. */
     public final java.util.Set<String> detectEmptyNumbers = ConcurrentHashMap.newKeySet();
+    /** When true, backOrder returns no files (SF attachments not ready yet). */
+    public volatile boolean backOrderEmpty;
 
     public final AtomicInteger detectCalls = new AtomicInteger();
     public final AtomicInteger etaCalls = new AtomicInteger();
@@ -175,6 +177,9 @@ public class FakeKuaidi100ValueAddedClient extends Kuaidi100ValueAddedClient {
         backOrderCalls.incrementAndGet();
         lastBackOrderParams = parameters;
         failIf(backOrderMode);
+        if (backOrderEmpty) {
+            return List.of();
+        }
         return List.of(
                 new AttachmentFile("1", "回单.jpg", "https://file.kuaidi100.com/backOrder/TEST.jpg"));
     }
@@ -238,6 +243,7 @@ public class FakeKuaidi100ValueAddedClient extends Kuaidi100ValueAddedClient {
         priceUnsupportedCarriers.clear();
         unreachableCarriers.clear();
         detectEmptyNumbers.clear();
+        backOrderEmpty = false;
         detectCalls.set(0);
         etaCalls.set(0);
         priceCalls.set(0);

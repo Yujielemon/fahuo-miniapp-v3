@@ -301,14 +301,28 @@ class V453ConsumerPackageLogisticsTest {
         var result = consumerLogistics.refreshPackage(owner, ORDER_NO, shippedPackageId, MERCHANT_CODE);
         assertEquals("SUCCESS", result.syncStatus());
 
+        // V6 group A: this order is PARTIALLY_SHIPPED (one package refused,
+        // the other still packed), so a whole-order RETURN_REFUND case
+        // would fail finance validation and stick at inspection. The
+        // refusal event must instead leave a traceable manual-review
+        // record and must not auto-create the stuck case.
         var cases = jdbc.query("""
                 SELECT source,return_tracking,amount FROM aftersale_case
                 WHERE merchant_id=? AND source='REFUSAL'
                 """, (rs, n) -> new Object[]{rs.getString(1), rs.getString(2), rs.getBigDecimal(3)}, merchantId);
-        assertEquals(1, cases.size(), "refusal track must auto-create the return case");
-        assertEquals(TRACKING_NO, cases.get(0)[1]);
-        assertEquals(0, new BigDecimal("90.00").compareTo((BigDecimal) cases.get(0)[2]),
-                "payable minus outbound shipping fee, mirroring the SINGLE path");
+        assertEquals(0, cases.size(),
+                "partially shipped refusal must not auto-create a whole-order case");
+        var manual = jdbc.query("""
+                SELECT reason_code,return_tracking,status,detail FROM aftersale_manual_review
+                WHERE merchant_id=? AND source='REFUSAL'
+                """, (rs, n) -> new Object[]{rs.getString(1), rs.getString(2), rs.getString(3), rs.getString(4)},
+                merchantId);
+        assertEquals(1, manual.size(), "refusal event must leave a manual-review record");
+        assertEquals("VALIDATION_AFTERSALE_PARTIAL_SHIPMENT", manual.get(0)[0]);
+        assertEquals(TRACKING_NO, manual.get(0)[1]);
+        assertEquals("PENDING", manual.get(0)[2]);
+        assertTrue(String.valueOf(manual.get(0)[3]).contains("100.00"),
+                "manual record carries payable/shipping context: " + manual.get(0)[3]);
     }
 
     private static final class FakeLogisticsGateway implements Kuaidi100LogisticsGateway {

@@ -70,8 +70,12 @@ public class AdminLogisticsService {
         FROM logistics_waybill l JOIN shipping_task t ON t.merchant_id=l.merchant_id AND t.id=l.task_id
         JOIN sales_order o ON o.merchant_id=t.merchant_id AND o.id=t.order_id
         """;
+    // claim_stale mirrors PRINT_CLAIM_RECOVERY_MIN_MINUTES (10): a CLAIMED
+    // job older than that is flagged for the operator reminder list. It is a
+    // read-only flag only -- nothing auto-transitions a stale claim.
     private static final String JOB="""
-        SELECT id,waybill_id,mode,status,label_sha256,reason,created_by,claimed_by,claim_at,result_note,finished_at,created_at
+        SELECT id,waybill_id,mode,status,label_sha256,reason,created_by,claimed_by,claim_at,result_note,finished_at,created_at,
+          (status='CLAIMED' AND claim_at IS NOT NULL AND claim_at<=NOW(3)-INTERVAL 10 MINUTE) AS claim_stale
         FROM logistics_print_job
         """;
     public Page<Waybill> waybills(long m,String no,int page,int size){
@@ -533,6 +537,50 @@ public class AdminLogisticsService {
     }
     private record PackageTrackLocator(long fulfillmentId,long orderId,String orderNo,long packageId,long waybillId){}
     private record SyncInput(String providerNo,String openid,String carrier,String tracking,String recipientPhone,boolean useWechat){}
+    // V6-03: a CLAIMED job whose claimer/agent went silent (crash, lost
+    // finish write-back) otherwise blocks enqueue and waybill void forever.
+    // Recovery is a manual, audited operator attestation after checking the
+    // print queue, printer and paper output. There is deliberately no
+    // timeout auto-transition to UNKNOWN, no auto-reprint and no shipment
+    // side effect; the claimer may still retry the result write-back via
+    // finish() until a recovery disposition is recorded, after which a late
+    // receipt conflicts instead of overwriting it.
+    public static final int PRINT_CLAIM_RECOVERY_MIN_MINUTES=10;
+    public PrintJob recoverClaimed(long m,long id,long actor,RecoverPrint c){
+        if(c==null||c.outcome()==null||!Set.of("SUBMITTED","UNKNOWN","CANCELLED").contains(c.outcome()))
+            bad("LOGISTICS_PRINT_RESULT","恢复结果无效：须为已确认输出、结果未知或确认未输出");
+        String note=note(c.note());
+        return tx.execute(s->{
+            // Same order->task->waybill->job lock chain as finish(), so a
+            // concurrent late receipt and a manual recovery serialize and
+            // exactly one disposition wins.
+            PrintJob before=job(m,id,false);lock(m,before.waybillId());PrintJob j=job(m,id,true);
+            if(!"CLAIMED".equals(j.status())){
+                // Idempotent retry of the same attestation after a lost
+                // response (audit row proves it was a recovery, not the
+                // claimer's own receipt); anything else is a conflict.
+                Integer audited=jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM sys_operation_log
+                    WHERE merchant_id=? AND action='PRINT_RECOVER' AND target_id=?
+                    """,Integer.class,m,id);
+                if(audited!=null&&audited>0&&j.status().equals(c.outcome())
+                        &&Objects.equals(j.resultNote(),note))return j;
+                bad("LOGISTICS_PRINT_STATE","仅已领取未回写的打印任务可人工核实恢复");
+            }
+            LocalDateTime dbNow=jdbc.queryForObject("SELECT NOW(3)",LocalDateTime.class);
+            if(j.claimAt()==null||j.claimAt().plusMinutes(PRINT_CLAIM_RECOVERY_MIN_MINUTES).isAfter(dbNow))
+                bad("LOGISTICS_PRINT_CLAIM_FRESH","领取未满"+PRINT_CLAIM_RECOVERY_MIN_MINUTES
+                    +"分钟，领取人或打印代理可能仍在处理，先联系核实，不要重复打印");
+            int changed=jdbc.update("UPDATE logistics_print_job SET status=?,result_note=?,finished_at=NOW(3) WHERE merchant_id=? AND id=? AND status='CLAIMED'",
+                    c.outcome(),note,m,id);
+            if(changed!=1)bad("LOGISTICS_PRINT_STATE","打印任务状态已变化，请刷新后重新核对");
+            String audit="人工核实恢复已领取打印任务 outcome="+c.outcome()
+                +" claimedBy="+j.claimedBy()+" claimAt="+j.claimAt()+" note="+note;
+            logs.record(m,actor,"LOGISTICS","PRINT_RECOVER","PRINT_JOB",id,
+                    audit.length()>255?audit.substring(0,255):audit,null,null);
+            return job(m,id,false);
+        });
+    }
     public PrintJob cancelQueued(long m,long id,long actor,String note){
         PrintJob j=job(m,id,false);
         return finish(m,id,actor,j.mode(),new Finish("CANCELLED",note));
@@ -544,7 +592,7 @@ public class AdminLogisticsService {
     private void bad(String code,String msg){throw BusinessException.conflict(code,msg);}
     private void missing(){throw BusinessException.notFound("LOGISTICS_NOT_FOUND","物流任务不存在");}
     private Waybill mapWay(java.sql.ResultSet r)throws java.sql.SQLException{return new Waybill(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getString(7),r.getString(8),r.getString(9),r.getString(10),r.getString(11),r.getString(12),r.getString(13),r.getString(14),r.getString(15),r.getObject(16,LocalDateTime.class),r.getObject(17,LocalDateTime.class),r.getString(18),r.getString(19));}
-    private PrintJob mapJob(java.sql.ResultSet r)throws java.sql.SQLException{return new PrintJob(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getObject(8,Long.class),r.getObject(9,LocalDateTime.class),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class));}
+    private PrintJob mapJob(java.sql.ResultSet r)throws java.sql.SQLException{return new PrintJob(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),r.getString(5),r.getString(6),r.getLong(7),r.getObject(8,Long.class),r.getObject(9,LocalDateTime.class),r.getString(10),r.getObject(11,LocalDateTime.class),r.getObject(12,LocalDateTime.class),r.getBoolean(13));}
     private record Task(long id,String status,String carrier,String tracking){}
     public record Register(String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo){}
     public record Waybill(long id,long taskId,String orderNo,String provider,String providerOrderNo,String carrierCode,String trackingNo,
@@ -552,6 +600,7 @@ public class AdminLogisticsService {
         String kuaidi100TaskId,String syncStatus,LocalDateTime trackAt,LocalDateTime createdAt,String taskStatus,String subscriptionStatus){}
     public record PrintCommand(Long waybillId,String mode,String requestKey,String reason){}
     public record Finish(String status,String note){}
-    public record PrintJob(long id,long waybillId,String mode,String status,String labelSha256,String reason,long createdBy,Long claimedBy,LocalDateTime claimAt,String resultNote,LocalDateTime finishedAt,LocalDateTime createdAt){}
+    public record RecoverPrint(String outcome,String note){}
+    public record PrintJob(long id,long waybillId,String mode,String status,String labelSha256,String reason,long createdBy,Long claimedBy,LocalDateTime claimAt,String resultNote,LocalDateTime finishedAt,LocalDateTime createdAt,boolean claimStale){}
     public record Page<T>(List<T> items,long total){}
 }

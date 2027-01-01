@@ -6,6 +6,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 @RestController
 @RequestMapping("/api/v1/admin/finance/reconciliation")
@@ -15,12 +16,27 @@ public class AdminReconciliationController{
     @PostMapping
     @PreAuthorize("hasAuthority('RECONCILIATION_RUN')")
     public ApiResponse<PaymentReconciliationService.RunView> run(@AuthenticationPrincipal StaffPrincipal staff,@RequestParam LocalDate date){
-        return ApiResponse.success(service.run(staff.merchantId(),date));
+        // Operator is recorded on the run and in the operation log (V6-25).
+        return ApiResponse.success(service.run(staff.merchantId(),date,staff.staffId()));
     }
     @GetMapping
     @PreAuthorize("hasAuthority('RECONCILIATION_READ')")
     public ApiResponse<List<PaymentReconciliationService.RunView>> list(@AuthenticationPrincipal StaffPrincipal staff,@RequestParam(defaultValue="30") int limit){
         return ApiResponse.success(service.list(staff.merchantId(),limit));
+    }
+    /** Per-day state for recent bill dates: MISSING/FAILED/DIFFERENCES/MATCHED (V6-04). */
+    @GetMapping("/status")
+    @PreAuthorize("hasAuthority('RECONCILIATION_READ')")
+    public ApiResponse<List<PaymentReconciliationService.DayState>> status(@AuthenticationPrincipal StaffPrincipal staff,@RequestParam(defaultValue="7") int days){
+        LocalDate yesterday=LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(1);
+        int span=Math.max(1,Math.min(days,31));
+        return ApiResponse.success(service.dailyStates(staff.merchantId(),yesterday.minusDays(span-1L),yesterday));
+    }
+    /** Deduplicated reconciliation alerts, open ones first (V6-04). */
+    @GetMapping("/alerts")
+    @PreAuthorize("hasAuthority('RECONCILIATION_READ')")
+    public ApiResponse<List<PaymentReconciliationService.AlertView>> alerts(@AuthenticationPrincipal StaffPrincipal staff,@RequestParam(defaultValue="30") int limit){
+        return ApiResponse.success(service.alerts(staff.merchantId(),limit));
     }
     @GetMapping("/{id}/differences")
     @PreAuthorize("hasAuthority('RECONCILIATION_READ')")

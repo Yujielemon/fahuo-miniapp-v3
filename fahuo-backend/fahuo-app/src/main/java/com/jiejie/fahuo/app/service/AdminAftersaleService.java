@@ -123,7 +123,13 @@ public class AdminAftersaleService {
             if("CANCELLED".equals(c.status()))return consumer(c);
             if(!"PENDING".equals(c.status()))bad("AFTERSALE_STATE","仅待审核申请可撤销");
             jdbc.update("UPDATE aftersale_case SET status='CANCELLED' WHERE merchant_id=? AND id=?",p.merchantId(),id);
-            event(p.merchantId(),id,"CONSUMER",p.customerId(),"CANCEL");return consumer(require(p.merchantId(),id,false));
+            event(p.merchantId(),id,"CONSUMER",p.customerId(),"CANCEL");
+            // V6-14: an offline supplement collected before the cancel stays
+            // PAID and leaves a disposition record for finance to settle
+            // (refund/offset rule pending business decision); it is never
+            // silently cleared with the case.
+            recordSupplementDisposition(p.merchantId(),o,c,"CONSUMER",p.customerId(),"消费者撤销");
+            return consumer(require(p.merchantId(),id,false));
         });
     }
     public ConsumerView sendReturn(ConsumerPrincipal p,String no,long id,String carrier,String tracking){
@@ -179,7 +185,21 @@ public class AdminAftersaleService {
         return tx.execute(s->{
             Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
             String state=approve?"ACCEPTED":"REJECTED";
-            if(!"PENDING".equals(c.status())){if(state.equals(c.status())&&Objects.equals(c.reviewedBy(),actor)&&n.equals(c.reviewNote()))return c;bad("AFTERSALE_STATE","售后申请已处理");}
+            // V6-02 legacy recovery: a pre-fix system return case
+            // (REFUSAL/INTERCEPT, RETURN_SENT) whose order already carries a
+            // historical refund can never pass inspection (whole-order
+            // validation rejects it), so it would occupy the active-case
+            // slot forever. Staff may audited-reject exactly that shape
+            // after manual refund/restock handling; the note, event and
+            // operation log keep the closure traceable. Consumer cases and
+            // approvals are unchanged.
+            boolean legacySystemReturn=!approve&&"RETURN_SENT".equals(c.status())
+                &&"RETURN_REFUND".equals(c.type())
+                &&Set.of("REFUSAL","INTERCEPT").contains(c.source());
+            if(legacySystemReturn)
+                log.warn("[{}] staff rejecting system return case caseId={} source={} amount={} note={}",
+                        o.orderNo(),id,c.source(),c.amount(),n);
+            if(!"PENDING".equals(c.status())&&!legacySystemReturn){if(state.equals(c.status())&&Objects.equals(c.reviewedBy(),actor)&&n.equals(c.reviewNote()))return c;bad("AFTERSALE_STATE","售后申请已处理");}
             String instructions=null;
             if(approve){
                 validatePayment(m,o,c.type(),c.amount());
@@ -190,6 +210,11 @@ public class AdminAftersaleService {
             jdbc.update("UPDATE aftersale_case SET status=?,reviewed_by=?,review_note=?,return_instruction=? WHERE merchant_id=? AND id=?",state,actor,n,instructions,m,id);
             event(m,id,actor==0?"SYSTEM":"STAFF",actor,approve?"ACCEPT":"REJECT");
             opLog(m,actor,approve?"REVIEW_ACCEPT":"REVIEW_REJECT",id,"["+o.orderNo()+"] 售后审核 "+c.type()+" 金额"+c.amount());
+            // V6-14: rejecting after the offline supplement was collected
+            // leaves the same checkable disposition record as a consumer
+            // cancel. The replay branch above returns before this point, so
+            // a repeated reject never duplicates the record.
+            if(!approve)recordSupplementDisposition(m,o,c,actor==0?"SYSTEM":"STAFF",actor,"商家驳回");
             log.info("[{}] aftersale reviewed caseId={} approve={} actor={}",o.orderNo(),id,approve,actor);
             return require(m,id,false);
         });
@@ -339,7 +364,17 @@ public class AdminAftersaleService {
                     o.orderNo(),c.id(),already);
             return;
         }
-        for(var entry:sellableBySku.entrySet()){
+        // V6-13/19: plan every allocation first (capacity net of ALL prior
+        // restocks of this order — partial-return AFTERSALE_CASE flows and
+        // approved whole-order REFUND_RESTOCK flows — per warehouse/SKU
+        // against the original deduction), then apply in the global
+        // warehouse-then-SKU lock order shared with AdminRefundRestockService.
+        // Applying in case-line order let two partial returns claiming the
+        // same SKUs in opposite order take inventory locks in opposite
+        // order. Planning first also fails before any stock moves.
+        List<long[]> allocations=new ArrayList<>();
+        for(var entry:sellableBySku.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey()).toList()){
             long sku=entry.getKey();long remaining=entry.getValue();
             Map<Long,Long> deducted=new TreeMap<>();
             for(Object[] row:jdbc.query("""
@@ -351,28 +386,43 @@ public class AdminAftersaleService {
             Map<Long,Long> restocked=new HashMap<>();
             for(Object[] row:jdbc.query("""
                     SELECT t.warehouse_id,COALESCE(SUM(t.on_hand_delta),0) FROM inventory_txn t
-                    JOIN aftersale_case ac ON ac.merchant_id=t.merchant_id AND ac.id=t.reference_id
-                    WHERE t.merchant_id=? AND t.reference_type='AFTERSALE_CASE'
-                      AND t.sku_id=? AND ac.order_id=?
+                    WHERE t.merchant_id=? AND t.txn_type='REFUND_RESTOCK' AND t.sku_id=?
+                      AND ((t.reference_type='AFTERSALE_CASE' AND t.reference_id IN
+                            (SELECT ac.id FROM aftersale_case ac
+                             WHERE ac.merchant_id=t.merchant_id AND ac.order_id=?))
+                        OR (t.reference_type='REFUND_RESTOCK' AND t.reference_id IN
+                            (SELECT r.id FROM refund_restock r
+                             WHERE r.merchant_id=t.merchant_id AND r.order_id=? AND r.status='APPROVED')))
                     GROUP BY t.warehouse_id
-                    """,(r,n)->new Object[]{r.getLong(1),r.getLong(2)},m,sku,o.id()))
+                    """,(r,n)->new Object[]{r.getLong(1),r.getLong(2)},m,sku,o.id(),o.id()))
                 restocked.put((Long)row[0],(Long)row[1]);
             for(var alloc:deducted.entrySet()){
                 if(remaining<=0)break;
                 long capacity=alloc.getValue()-restocked.getOrDefault(alloc.getKey(),0L);
                 if(capacity<=0)continue;
                 long qty=Math.min(capacity,remaining);
-                warehouse.applyAftersaleRestock(m,alloc.getKey(),sku,qty,c.id(),actor);
+                allocations.add(new long[]{alloc.getKey(),sku,qty});
                 remaining-=qty;
-                log.info("[{}] partial return restocked caseId={} warehouse={} sku={} qty={}",
-                        o.orderNo(),c.id(),alloc.getKey(),sku,qty);
-                opLog(m,actor,"RESTOCK",c.id(),"["+o.orderNo()+"] 部分退货可售回原仓 仓"+alloc.getKey()+" SKU"+sku+" 数量"+qty);
             }
             if(remaining>0){
                 log.warn("[{}] partial return restock exceeds original deduction caseId={} sku={} remaining={} deducted={} restocked={}",
                         o.orderNo(),c.id(),sku,remaining,deducted,restocked);
                 bad("AFTERSALE_RESTOCK","可售回库数量超过原仓扣减数量，须人工核实库存");
             }
+        }
+        allocations.sort(Comparator.comparingLong((long[] a)->a[0]).thenComparingLong(a->a[1]));
+        var warehouseIds=WarehouseStockLocks.orderedIds(
+                allocations.stream().map(a->a[0]).toList());
+        var locked=WarehouseStockLocks.warehousesShared(jdbc,m,warehouseIds);
+        if(locked.size()!=warehouseIds.size())bad("WAREHOUSE_NOT_FOUND","原仓库不存在");
+        if(locked.stream().anyMatch(w->w.status()!=1))bad("WAREHOUSE_DISABLED","原仓库已停用");
+        WarehouseStockLocks.stockRows(jdbc,m,allocations.stream()
+                .map(a->new WarehouseStockLocks.StockKey(a[0],a[1])).toList());
+        for(long[] alloc:allocations){
+            warehouse.applyAftersaleRestock(m,alloc[0],alloc[1],alloc[2],c.id(),actor);
+            log.info("[{}] partial return restocked caseId={} warehouse={} sku={} qty={}",
+                    o.orderNo(),c.id(),alloc[0],alloc[1],alloc[2]);
+            opLog(m,actor,"RESTOCK",c.id(),"["+o.orderNo()+"] 部分退货可售回原仓 仓"+alloc[0]+" SKU"+alloc[1]+" 数量"+alloc[2]);
         }
         event(m,c.id(),"STAFF",actor,"RESTOCK");
     }
@@ -665,18 +715,65 @@ String refund=null;
             return consumer(require(m,id,false));
         });
     }
-    // Manual confirmation that the exchange supplement was collected offline.
+    // V6-14: CANCELLED / REJECTED are terminal for supplement collection.
+    // APPROVED is not: the established flow finance-approves the exchange
+    // first and confirms the offline supplement afterwards.
+    private static boolean supplementTerminal(Case c){
+        return Set.of("CANCELLED","REJECTED").contains(c.status());
+    }
+    // V6-14: a case that reaches a terminal state after its offline
+    // supplement was collected keeps supplement_status=PAID (the money was
+    // really taken offline) and gains exactly one disposition record:
+    // a SUPPLEMENT_DISPOSITION aftersale_event, plus a staff operation log
+    // with the amount when a staff actor is involved. Finance settles the
+    // pending disposition offline (refund vs offset is a pending business
+    // decision, not decided here). Pending queue:
+    //   SELECT ... FROM aftersale_case
+    //   WHERE case_type='EXCHANGE' AND supplement_status='PAID'
+    //     AND status IN ('CANCELLED','REJECTED')
+    // Callers invoke this only on the actual terminal transition, inside
+    // the same transaction, so replays never duplicate the record.
+    private void recordSupplementDisposition(long m,Order o,Case c,String actorType,long actor,String how){
+        if(!"EXCHANGE".equals(c.type())||!"PAID".equals(c.supplementStatus()))return;
+        event(m,c.id(),actorType,actor,"SUPPLEMENT_DISPOSITION");
+        // sys_operation_log.operator_id references staff; a consumer cancel
+        // is recorded by the event above (actor_type=CONSUMER) only.
+        if("STAFF".equals(actorType))opLog(m,actor,"SUPPLEMENT_DISPOSITION",c.id(),
+            "["+o.orderNo()+"] 换货补差价线下已收款 "+c.exchangeDiffAmount()+"，"+how+"后待财务处置（退还/抵扣待业务确认）");
+        log.warn("[{}] exchange supplement disposition pending caseId={} diff={} how={} actorType={} actor={}",
+                o.orderNo(),c.id(),c.exchangeDiffAmount(),how,actorType,actor);
+    }
+    // Manual confirmation that the exchange supplement was collected
+    // offline. This is an offline registration only: no WeChat payment is
+    // created or deducted, and no payment_transaction / payment_refund row
+    // is written for the supplement. Terminal cases (cancelled/rejected)
+    // must not gain a new collection record, even as an idempotent replay
+    // of an earlier collection; a repeat confirmation on a live case is
+    // idempotent and writes no second record. Confirmation, cancel and
+    // reject all serialize on the sales_order + case row locks, so a race
+    // resolves to exactly one of: collected-then-terminal (disposition
+    // record) or terminal-then-blocked (no collection record).
     public Case confirmSupplement(long m,long id,long actor,String note){
         String n=note(note,255);
         return tx.execute(s->{
             Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
+            if(supplementTerminal(c))
+                bad("AFTERSALE_SUPPLEMENT_STATE","售后单已撤销或驳回，不能再确认线下补差收款");
             if("PAID".equals(c.supplementStatus()))return c;
-            if(!"EXCHANGE".equals(c.type())||!"PENDING".equals(c.supplementStatus()))
+            if(!"EXCHANGE".equals(c.type())||!"PENDING".equals(c.supplementStatus())
+                    ||c.exchangeDiffAmount()==null||c.exchangeDiffAmount().signum()<=0)
                 bad("AFTERSALE_SUPPLEMENT","该售后单没有待补差价");
-            jdbc.update("UPDATE aftersale_case SET supplement_status='PAID' WHERE merchant_id=? AND id=?",m,id);
+            int changed=jdbc.update("""
+                UPDATE aftersale_case SET supplement_status='PAID'
+                WHERE merchant_id=? AND id=? AND supplement_status='PENDING'
+                  AND status NOT IN ('CANCELLED','REJECTED')
+                """,m,id);
+            if(changed!=1)bad("AFTERSALE_SUPPLEMENT_STATE","售后单状态已变化，不能确认线下补差收款");
             event(m,id,"STAFF",actor,"SUPPLEMENT_PAID");
-            opLog(m,actor,"SUPPLEMENT_PAID",id,"["+o.orderNo()+"] 换货补差价确认 "+c.exchangeDiffAmount()+" "+n);
-            log.info("[{}] exchange supplement confirmed caseId={} diff={} actor={}",o.orderNo(),id,c.exchangeDiffAmount(),actor);
+            opLog(m,actor,"SUPPLEMENT_PAID",id,"["+o.orderNo()+"] 换货补差价线下收款登记确认 "
+                    +c.exchangeDiffAmount()+"（线下登记，非微信扣款）"+n);
+            log.info("[{}] exchange supplement offline collection registered caseId={} diff={} actor={}",
+                    o.orderNo(),id,c.exchangeDiffAmount(),actor);
             return require(m,id,false);
         });
     }
@@ -810,9 +907,24 @@ String refund=null;
      * V51 P1 system-created return case for intercept returns and refusals:
      * goods are already on their way back, so the case starts RETURN_SENT
      * and refunds only after inspection + finance approval. Refusals deduct
-     * the original shipping fee; intercept returns refund in full. An
-     * existing active case is reused (no duplicates). Returns the case id,
-     * or null when nothing is refundable.
+     * the original shipping fee; intercept returns refund in full.
+     *
+     * V6-02/22: the order must still fit whole-order case creation BEFORE
+     * the case exists. The old flow capped the amount at the refundable
+     * remainder after historical refunds and created a RETURN_SENT case
+     * that inspection then always rejected (whole-order validation refuses
+     * any historical successful refund), leaving a stuck case occupying
+     * the active slot. The remainder's shipping-fee composition is also
+     * undecided (paid 100, shipping 10, already refunded 30: refund 70, or
+     * 60 if the first refund never returned the shipping fee), so any
+     * historical refund occupation — successful or in flight, either
+     * channel — routes to a traceable manual-review record instead of a
+     * case or a silently dropped return event. Share price-difference
+     * refunds are not aftersale occupation and do not block creation.
+     * An existing active RETURN_REFUND case from the same source is the
+     * idempotent reuse; any other active case is never reported as the
+     * linked case. Returns the case id, or null when manual handling is
+     * required (recorded in aftersale_manual_review) or nothing applies.
      */
     public Long createSystemReturnCase(long m,long orderId,String source,String returnCarrier,
             String returnTracking,String reason){
@@ -821,64 +933,85 @@ String refund=null;
                 r->r.next()?r.getString(1):null,m,orderId);
             if(orderNo==null)return null;
             Order o=lockOrder(m,orderNo);
+            String tracking=returnTracking==null||returnTracking.isBlank()?null
+                :returnTracking.trim().toUpperCase(Locale.ROOT);
+            if(tracking!=null&&tracking.length()>64)tracking=tracking.substring(0,64);
             Case prior=priorActive(m,o.id());
             if(prior!=null){
-                log.info("[{}] system return case skipped: active case {} type={} source={}",
-                        o.orderNo(),prior.id(),prior.type(),source);
-                return prior.id();
+                if("RETURN_REFUND".equals(prior.type())&&source.equals(prior.source())){
+                    log.info("[{}] system return case reused: active case {} source={}",
+                            o.orderNo(),prior.id(),source);
+                    return prior.id();
+                }
+                log.warn("[{}] system return event needs manual review: active case {} type={} status={} caseSource={} eventSource={}",
+                        o.orderNo(),prior.id(),prior.type(),prior.status(),prior.source(),source);
+                recordManualReview(m,o,source,"ACTIVE_CASE_OTHER",
+                    "退回事件到达时已有其他类型活动售后单 #"+prior.id()+"（"+prior.type()+"/"+prior.status()
+                        +"/"+prior.source()+"），未自动关联；请核实退回实物与该单处理结果后人工退款/回库",
+                    returnCarrier,tracking);
+                return null;
             }
             if(!Set.of("SHIPPED","COMPLETED").contains(o.status())
                     ||!"PAID".equals(o.payment())||o.reviewReason()!=null){
-                log.warn("[{}] system return case skipped: status={} payment={} source={}",
+                // Already closed/refunded orders need no case and no noise;
+                // anything else is a return event staff must see.
+                if(Set.of("REFUNDED","CLOSED").contains(o.status())){
+                    log.info("[{}] system return case skipped: order already {} source={}",
+                            o.orderNo(),o.status(),source);
+                    return null;
+                }
+                log.warn("[{}] system return event needs manual review: status={} payment={} source={}",
                         o.orderNo(),o.status(),o.payment(),source);
+                recordManualReview(m,o,source,"ORDER_STATE",
+                    "退回事件到达时订单状态 "+o.status()+"/"+o.fulfillment()+" 付款 "+o.payment()
+                        +" 不符合整单退货建案条件，请人工核实实物与退款",
+                    returnCarrier,tracking);
                 return null;
             }
             BigDecimal amount=o.payable();
             if("REFUSAL".equals(source))amount=amount.subtract(o.shippingFee());
-            // Cap at what is still refundable after earlier refunds, by
-            // funding channel (V55): SHARE counts only AFTERSALE occupation
-            // (a price-difference refund must not shrink the return amount);
-            // PAYMENT counts every live payment_refund. Both sides funded is
-            // a conflict: create nothing and leave it to manual handling.
-            Long normalSuccess=jdbc.queryForObject("""
-                SELECT COUNT(*) FROM payment_transaction
-                WHERE merchant_id=? AND order_id=? AND status='SUCCESS'
-                """,Long.class,m,o.id());
-            Long shareSuccess=jdbc.queryForObject("""
-                SELECT COUNT(*) FROM share_payment_transaction p
-                JOIN share_order so ON so.merchant_id=p.merchant_id AND so.id=p.share_order_id
-                WHERE p.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
-                  AND p.status='SUCCESS'
-                """,Long.class,m,o.id());
-            if(normalSuccess!=null&&normalSuccess>0&&shareSuccess!=null&&shareSuccess>0){
-                log.error("[{}] system return case skipped: both normal and share SUCCESS funding, manual handling required source={}",o.orderNo(),source);
-                return null;
-            }
-            BigDecimal used;
-            if(shareSuccess!=null&&shareSuccess>0){
-                used=jdbc.query("""
-                    SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r
-                    JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
-                    WHERE r.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
-                      AND r.refund_type='AFTERSALE' AND r.superseded=0
-                    """,r->r.next()?r.getBigDecimal(1):BigDecimal.ZERO,m,o.id());
-            }else{
-                used=jdbc.query("""
-                    SELECT COALESCE(SUM(r.amount),0) FROM payment_refund r
-                    JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
-                    WHERE r.merchant_id=? AND p.order_id=? AND r.superseded=0
-                      AND r.status IN ('SUCCESS','CREATING','UNKNOWN','PROCESSING','ABNORMAL','CLOSED')
-                    """,r->r.next()?r.getBigDecimal(1):BigDecimal.ZERO,m,o.id());
-            }
-            amount=amount.min(o.paid().subtract(used==null?BigDecimal.ZERO:used))
-                .setScale(2,java.math.RoundingMode.HALF_UP);
+            amount=amount.setScale(2,java.math.RoundingMode.HALF_UP);
             if(amount.signum()<=0){
-                log.warn("[{}] system return case skipped: nothing refundable source={}",o.orderNo(),source);
+                log.warn("[{}] system return event needs manual review: amount={} payable={} shipping={} source={}",
+                        o.orderNo(),amount,o.payable(),o.shippingFee(),source);
+                recordManualReview(m,o,source,"AMOUNT_NONPOSITIVE",
+                    "应付 "+o.payable()+" 扣运费 "+o.shippingFee()+" 后可退金额不为正，请人工核实",
+                    returnCarrier,tracking);
                 return null;
             }
-            String tracking=returnTracking==null||returnTracking.isBlank()?null
-                :returnTracking.trim().toUpperCase(Locale.ROOT);
-            if(tracking!=null&&tracking.length()>64)tracking=tracking.substring(0,64);
+            // Full pre-validation with the same rules inspection/approval
+            // will apply (funding channel, abnormal/in-flight payment,
+            // historical successful refund, cumulative cap). A failure here
+            // must not become a stuck RETURN_SENT case.
+            try{
+                validatePayment(m,o,"RETURN_REFUND",amount);
+            }catch(BusinessException ex){
+                log.warn("[{}] system return event needs manual review: validation {} {} source={}",
+                        o.orderNo(),ex.getCode(),ex.getMessage(),source);
+                BigDecimal[] occupation=refundOccupation(m,o);
+                recordManualReview(m,o,source,"VALIDATION_"+ex.getCode(),
+                    "建案前校验未通过（"+ex.getCode()+"："+ex.getMessage()+"），应付 "+o.payable()
+                        +" 运费 "+o.shippingFee()+" 历史退款占用 "+occupation[0]
+                        +"（其中成功 "+occupation[1]+"）；未自动建案，请核对前次款项构成与运费规则后人工处理",
+                    returnCarrier,tracking);
+                return null;
+            }
+            // validatePayment caps cumulative refunds but still admits an
+            // in-flight/abnormal occupation under the cap; its final
+            // outcome and shipping-fee composition are undecided, so any
+            // live occupation routes to manual review. Superseded attempts
+            // are replaced rows and never count.
+            BigDecimal[] occupation=refundOccupation(m,o);
+            if(occupation[0].signum()>0){
+                log.warn("[{}] system return event needs manual review: historical refund occupation={} success={} source={} payable={} shipping={}",
+                        o.orderNo(),occupation[0],occupation[1],source,o.payable(),o.shippingFee());
+                recordManualReview(m,o,source,"HISTORICAL_REFUND",
+                    "已有历史退款占用 "+occupation[0]+"（其中成功 "+occupation[1]+"），应付 "+o.payable()
+                        +" 运费 "+o.shippingFee()+"；前次退款是否含运费未决，未自动按余额建案，"
+                        +"请核对前次款项构成与运费规则后人工退款/回库",
+                    returnCarrier,tracking);
+                return null;
+            }
             jdbc.update("""
                 INSERT INTO aftersale_case(merchant_id,order_id,customer_id,case_type,status,reason,amount,
                     reviewed_by,review_note,return_instruction,return_carrier,return_tracking,source)
@@ -891,17 +1024,81 @@ String refund=null;
             return id;
         });
     }
+    // Live refund occupation by funding channel: {total, successful}.
+    // SHARE counts only AFTERSALE legs (price-difference/reject/duplicate
+    // refunds are separate money); PAYMENT counts every live payment_refund.
+    // Superseded rows are excluded on both channels.
+    private BigDecimal[] refundOccupation(long m,Order o){
+        Long shareSuccess=jdbc.queryForObject("""
+            SELECT COUNT(*) FROM share_payment_transaction p
+            JOIN share_order so ON so.merchant_id=p.merchant_id AND so.id=p.share_order_id
+            WHERE p.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
+              AND p.status='SUCCESS'
+            """,Long.class,m,o.id());
+        if(shareSuccess!=null&&shareSuccess>0){
+            return jdbc.query("""
+                SELECT COALESCE(SUM(r.amount),0),
+                       COALESCE(SUM(CASE WHEN r.status='SUCCESS' THEN r.amount ELSE 0 END),0)
+                FROM share_payment_refund r
+                JOIN share_order so ON so.merchant_id=r.merchant_id AND so.id=r.share_order_id
+                WHERE r.merchant_id=? AND so.sales_order_id=? AND so.status='PAID'
+                  AND r.refund_type='AFTERSALE' AND r.superseded=0
+                """,r->r.next()?new BigDecimal[]{r.getBigDecimal(1),r.getBigDecimal(2)}
+                    :new BigDecimal[]{BigDecimal.ZERO,BigDecimal.ZERO},m,o.id());
+        }
+        return jdbc.query("""
+            SELECT COALESCE(SUM(r.amount),0),
+                   COALESCE(SUM(CASE WHEN r.status='SUCCESS' THEN r.amount ELSE 0 END),0)
+            FROM payment_refund r
+            JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
+            WHERE r.merchant_id=? AND p.order_id=? AND r.superseded=0
+            """,r->r.next()?new BigDecimal[]{r.getBigDecimal(1),r.getBigDecimal(2)}
+                :new BigDecimal[]{BigDecimal.ZERO,BigDecimal.ZERO},m,o.id());
+    }
+    // Traceable manual-review record (V57). Upsert on the unique
+    // (merchant, order, source, reason) key: callback redelivery refreshes
+    // the detail instead of duplicating, and a DONE row reopens if the same
+    // event recurs after staff handled it.
+    private void recordManualReview(long m,Order o,String source,String reasonCode,String detail,
+            String returnCarrier,String returnTracking){
+        String safeDetail=detail.length()>500?detail.substring(0,500):detail;
+        jdbc.update("""
+            INSERT INTO aftersale_manual_review
+                (merchant_id,order_id,source,reason_code,detail,return_carrier,return_tracking,status)
+            VALUES(?,?,?,?,?,?,?,'PENDING')
+            ON DUPLICATE KEY UPDATE detail=VALUES(detail),
+                return_carrier=VALUES(return_carrier),return_tracking=VALUES(return_tracking),
+                status='PENDING',resolved_at=NULL,updated_at=NOW(3)
+            """,m,o.id(),source,reasonCode,safeDetail,returnCarrier,returnTracking);
+        log.error("[{}] aftersale manual review recorded source={} reason={} detail={}",
+                o.orderNo(),source,reasonCode,safeDetail);
+    }
     // Quarantine is a recorded physical disposition, not available inventory.
     public Case closeQuarantine(long m,long id,long actor){
         return tx.execute(s->{
             Order o=lockCaseOrder(m,id);Case c=require(m,id,true);
-            if(!"APPROVED".equals(c.status())||!"QUARANTINE".equals(c.disposition())||!"SUCCESS".equals(c.refundStatus()))bad("AFTERSALE_QUARANTINE","须确认隔离商品及全额退款成功");
+            if(!"APPROVED".equals(c.status())||!"QUARANTINE".equals(c.disposition())||!"SUCCESS".equals(c.refundStatus()))bad("AFTERSALE_QUARANTINE","须确认隔离商品及退款成功");
             if("REFUNDED".equals(o.status()))return c;
-            boolean signedOrder="COMPLETED".equals(o.status())&&"SIGNED".equals(o.fulfillment());
-            if((!"SHIPPED".equals(o.status())||!"SHIPPED".equals(o.fulfillment()))&&!signedOrder||o.reviewReason()!=null||o.paid().compareTo(c.amount())!=0)bad("AFTERSALE_ORDER","订单存在异常，须人工核实");
             if(Objects.equals(c.inspectedBy(),actor))bad("AFTERSALE_SELF_REVIEW","隔离结案须独立复核");
+            boolean signedOrder="COMPLETED".equals(o.status())&&"SIGNED".equals(o.fulfillment());
+            // V6-01: a refusal case legitimately refunds paid-minus-shipping;
+            // only that exact deduction (by case source) or a full refund
+            // closes quarantine. Any other shortfall stays manual. Closing
+            // never touches sellable inventory.
+            BigDecimal successful=refundOccupation(m,o)[1];
+            boolean fullRefund=successful.compareTo(o.paid())==0;
+            boolean refusalDeduction="REFUSAL".equals(c.source())&&o.shippingFee().signum()>0
+                &&successful.compareTo(o.paid().subtract(o.shippingFee()))==0;
+            if((!"SHIPPED".equals(o.status())||!"SHIPPED".equals(o.fulfillment()))&&!signedOrder
+                    ||o.reviewReason()!=null||(!fullRefund&&!refusalDeduction)){
+                log.warn("[{}] quarantine close blocked caseId={} source={} successfulRefund={} paid={} shipping={}",
+                        o.orderNo(),id,c.source(),successful,o.paid(),o.shippingFee());
+                bad("AFTERSALE_ORDER","订单存在异常，须人工核实");
+            }
             jdbc.update("UPDATE sales_order SET order_status='REFUNDED',closed_at=NOW(3) WHERE merchant_id=? AND id=?",m,o.id());
-            event(m,id,"STAFF",actor,"QUARANTINE_CLOSE");return require(m,id,false);
+            event(m,id,"STAFF",actor,"QUARANTINE_CLOSE");
+            opLog(m,actor,"QUARANTINE_CLOSE",id,"["+o.orderNo()+"] 隔离结案 退款"+successful);
+            return require(m,id,false);
         });
     }
     // V55 funding source of an order: exactly one channel may fund it.
