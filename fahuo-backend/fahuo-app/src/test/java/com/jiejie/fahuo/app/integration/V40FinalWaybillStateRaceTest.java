@@ -34,6 +34,7 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.Map;
 import java.util.concurrent.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -48,7 +49,8 @@ class V40FinalWaybillStateRaceTest {
     static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.4")
             .withDatabaseName("fahuo_v40_final_waybill")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withTmpFs(Map.of("/var/lib/mysql", "rw,noexec,nosuid,size=4g"));
 
     @RegisterExtension
     static final MysqlLockDiagnostics DIAGNOSTICS = new MysqlLockDiagnostics(MYSQL);
