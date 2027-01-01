@@ -310,7 +310,9 @@ class V4MultiWarehouseCheckoutTest {
         assertFalse(carts.getCart(principal).selectedStockAvailable());
         var previewOff = orders.getConfirmation(principal, addressId);
         assertFalse(previewOff.canCreateOrder());
-        assertTrue(previewOff.items().stream().noneMatch(item -> item.stockAvailable()));
+        // Per-line stockAvailable is the SKU-own view (V7-011): each SKU is in stock
+        // somewhere, while the whole order stays blocked above (canCreateOrder=false).
+        assertTrue(previewOff.items().stream().allMatch(item -> item.stockAvailable()));
         assertEquals("ORDER_STOCK_NOT_ENOUGH", assertThrows(BusinessException.class,
                 () -> tx.execute(status -> orders.createOrder(
                         principal, addressId, nextKey("split-off"), ""))).getCode());
