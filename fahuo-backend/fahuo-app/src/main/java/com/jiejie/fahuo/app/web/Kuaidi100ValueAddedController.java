@@ -61,7 +61,7 @@ public class Kuaidi100ValueAddedController {
     }
 
     @GetMapping("/waybills/{id}/attachments")
-    public ApiResponse<List<Kuaidi100ValueAddedClient.AttachmentFile>> attachments(
+    public ApiResponse<Kuaidi100ValueAddedService.AttachmentResult> attachments(
             @AuthenticationPrincipal StaffPrincipal p, @PathVariable long id) {
         return ApiResponse.success(valueAdded.attachments(p.merchantId(), id));
     }

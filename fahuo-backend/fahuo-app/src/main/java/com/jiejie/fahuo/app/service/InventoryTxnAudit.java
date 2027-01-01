@@ -8,9 +8,21 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * Callers must already have applied the inventory quantity change in the
  * same transaction (and hold the stock row lock), so the current
  * inventory row is the "after" balance and before = after - delta.
- * Historical rows keep NULL operator/balances; when an accumulating
- * insert lands on such a row, before is filled from this movement only
- * if still NULL and after/operator move to the latest movement.
+ *
+ * V6-20 ledger semantics, per row:
+ * - A single (non-accumulated) movement satisfies
+ *   after - before = delta for both on-hand and reserved.
+ * - An accumulated row (same reference/warehouse/SKU/type moved again)
+ *   sums the deltas, keeps the first movement's before and the latest
+ *   movement's after/operator. With intervening opposite movements,
+ *   after - before intentionally differs from the summed delta, so a
+ *   merged row must never be verified by after - before; stock is
+ *   verified from a baseline balance plus the summed deltas (patrol).
+ * - Historical rows (pre-V48) keep NULL balances. When an accumulating
+ *   insert lands on such a row, before stays NULL: the historical
+ *   movement's before balance is unknowable, and filling it with the
+ *   latest movement's before would fabricate a span that matches
+ *   neither movement. After/operator still move to the latest movement.
  */
 final class InventoryTxnAudit {
     private InventoryTxnAudit() {
@@ -40,9 +52,7 @@ final class InventoryTxnAudit {
                     inventory_txn.reserved_delta=inventory_txn.reserved_delta+new_txn.reserved_delta,
                     inventory_txn.operator_type=new_txn.operator_type,
                     inventory_txn.operator_id=new_txn.operator_id,
-                    inventory_txn.on_hand_before=COALESCE(inventory_txn.on_hand_before,new_txn.on_hand_before),
                     inventory_txn.on_hand_after=new_txn.on_hand_after,
-                    inventory_txn.reserved_before=COALESCE(inventory_txn.reserved_before,new_txn.reserved_before),
                     inventory_txn.reserved_after=new_txn.reserved_after
                 """ : "");
         jdbc.update(sql, merchantId, warehouseId, skuId, txnType, onHandDelta, reservedDelta,

@@ -73,6 +73,9 @@ public class AdminSystemService {
   if(p.permissions().contains("ORDER_READ"))append(out,m,u,"ORDER","待发货订单","/orders","SELECT id FROM sales_order WHERE merchant_id=? AND order_status='PAID' AND fulfillment_status IN ('UNFULFILLED','PACKED') ORDER BY id DESC LIMIT 50");
   if(p.permissions().contains("WAREHOUSE_READ"))append(out,m,u,"STOCK","低库存预警","/warehouse","SELECT i.id FROM inventory i JOIN warehouse w ON w.id=i.warehouse_id AND w.merchant_id=i.merchant_id WHERE i.merchant_id=? AND w.status=1 AND i.warning_qty IS NOT NULL AND i.on_hand_qty-i.reserved_qty<=i.warning_qty ORDER BY i.id DESC LIMIT 50");
   if(p.permissions().contains("AFTERSALE_CASE_READ"))append(out,m,u,"AFTERSALE","待审核售后","/aftersale-cases","SELECT id FROM aftersale_case WHERE merchant_id=? AND status='PENDING' ORDER BY id DESC LIMIT 50");
+  // V6-02/22: system return events routed to manual review must be visible
+  // in the same inbox, not only in logs.
+  if(p.permissions().contains("AFTERSALE_CASE_READ"))append(out,m,u,"AFTERSALE_MANUAL","退回待人工核实","/aftersale-cases","SELECT id FROM aftersale_manual_review WHERE merchant_id=? AND status='PENDING' ORDER BY id DESC LIMIT 50");
   if(p.permissions().contains("PAYMENT_EXCEPTION_READ"))append(out,m,u,"PAYMENT","付款异常订单","/payment-exceptions","SELECT id FROM sales_order WHERE merchant_id=? AND order_status='PAYMENT_REVIEW' ORDER BY id DESC LIMIT 50");
   if(p.permissions().contains("PURCHASE_READ"))append(out,m,u,"PURCHASE","待审核采购单","/purchase","SELECT id FROM purchase_order WHERE merchant_id=? AND status='PENDING' ORDER BY id DESC LIMIT 50");
   if(p.permissions().contains("SHARE_ORDER_REVIEW"))append(out,m,u,"SHARE_ORDER","待审核分享单","/share-orders","SELECT id FROM share_order WHERE merchant_id=? AND status='PENDING_REVIEW' AND paid_amount IS NOT NULL ORDER BY id DESC LIMIT 50");

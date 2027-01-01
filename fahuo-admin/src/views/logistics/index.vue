@@ -8,11 +8,12 @@ import type {ApiResponse} from '../../api/types'
 import {useAuthStore} from '../../stores/auth'
 const auth=useAuthStore(),base='/v1/admin/logistics'
 interface Waybill {id:number;orderNo:string;provider:string;providerOrderNo:string;carrierCode:string;trackingNo:string;status:string;labelSha256:string|null;labelUrl:string|null;labelOrderStatus:string|null;printStatus:string|null;cancelStatus:string|null;kuaidi100TaskId:string|null;syncStatus:string|null;trackAt:string|null;taskStatus:string;subscriptionStatus:string|null}
-interface Job {id:number;waybillId:number;mode:string;status:string;createdBy:number;claimedBy:number|null;reason:string;resultNote:string|null}
+interface Job {id:number;waybillId:number;mode:string;status:string;createdBy:number;claimedBy:number|null;claimAt:string|null;claimStale:boolean;reason:string;resultNote:string|null}
 interface Page<T>{items:T[];total:number}
 interface KuaidiStatus {queryEnabled:boolean;subscriptionEnabled:boolean;trackCallbackReady:boolean;electronicWaybillApiEnabled:boolean;accountEncryptionKeyConfigured:boolean}
 const tab=ref('waybills'),rows=ref<Waybill[]>([]),jobs=ref<Job[]>([]),page=ref(1),total=ref(0),no=ref(''),mode=ref(''),status=ref(''),busy=ref(false),dialog=ref(false),kuaidiStatus=ref<KuaidiStatus|null>(null)
 const form=reactive({orderNo:'',provider:'EXTERNAL',providerOrderNo:'',carrierCode:'shunfeng',trackingNo:''})
+const recoverDialog=ref(false),recoverJob=ref<Job|null>(null),recoverForm=reactive({outcome:'UNKNOWN',note:''})
 const carriers=ref<Record<string,string>>({})
 let seq=0
 async function load(){
@@ -39,6 +40,8 @@ function enqueue(row:Waybill,kind:string){void run(async()=>{const r=await ElMes
 function claim(row:Job){void run(async()=>{await post<Job>('/prints/'+row.id+'/claim');ElMessage.success('领取成功，可下载面单')})}
 function download(row:Job){void run(async()=>{const r=await http.get<Blob>(base+'/prints/'+row.id+'/pdf',{responseType:'blob'});if(!String(r.headers['content-type']).includes('application/octet-stream'))throw new Error('面单下载失败');const u=URL.createObjectURL(r.data);const a=document.createElement('a');a.href=u;a.download='waybill-'+row.id+'.pdf';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);ElMessage.info('请使用可信PDF阅读器选择本地打印机，打印后记录结果')})}
 function finish(row:Job,result:string){void run(async()=>{const r=await ElMessageBox.prompt('填写实际处理结果；提交打印不等于纸质面单已输出。','打印结果',{inputValidator:v=>!!v?.trim()&&v.length<=255||'填写说明'});if(result==='CANCELLED')await post<Job>('/prints/'+row.id+'/cancel',{note:r.value});else await post<Job>('/prints/'+row.id+'/finish',{status:result,note:r.value})})}
+function openRecover(row:Job){recoverJob.value=row;recoverForm.outcome='UNKNOWN';recoverForm.note='';recoverDialog.value=true}
+function submitRecover(){const row=recoverJob.value;if(!row)return;if(!recoverForm.note.trim()){ElMessage.warning('填写核实说明');return}void run(async()=>{await post<Job>('/prints/'+row.id+'/recover',{outcome:recoverForm.outcome,note:recoverForm.note.trim()});recoverDialog.value=false;ElMessage.success('已记录人工核实结果')})}
 async function loadCarriers(){
   try{const {data}=await http.get<ApiResponse<Record<string,string>>>('/v1/admin/shipping/carriers');if(data.code!=='SUCCESS')throw new Error(data.message);carriers.value=data.data}
   catch(e){ElMessage.error(getErrorMessage(e))}
@@ -82,16 +85,26 @@ onMounted(async()=>{await Promise.all([load(),loadKuaidiStatus(),loadCarriers()]
       </template></el-table-column>
     </el-table>
     <el-table v-else :data="jobs" row-key="id">
-      <el-table-column prop="id" label="打印任务"/><el-table-column prop="waybillId" label="运单ID"/><el-table-column prop="mode" label="模式"/><el-table-column prop="status" label="状态"/><el-table-column prop="createdBy" label="申请人"/><el-table-column prop="claimedBy" label="领取人"/><el-table-column prop="reason" label="原因" min-width="150"/><el-table-column prop="resultNote" label="结果" min-width="160"/>
+      <el-table-column prop="id" label="打印任务"/><el-table-column prop="waybillId" label="运单ID"/><el-table-column prop="mode" label="模式"/><el-table-column prop="status" label="状态"/><el-table-column prop="createdBy" label="申请人"/><el-table-column prop="claimedBy" label="领取人"/><el-table-column prop="claimAt" label="领取时间" min-width="160"/><el-table-column label="提醒" min-width="110"><template #default="{row}"><el-tag v-if="row.claimStale" type="danger">领取超时待核实</el-tag></template></el-table-column><el-table-column prop="reason" label="原因" min-width="150"/><el-table-column prop="resultNote" label="结果" min-width="160"/>
       <el-table-column label="操作" min-width="260"><template #default="{row}">
         <template v-if="row.mode==='LOCAL'&&auth.hasPermission('LOGISTICS_PRINT')">
           <el-button v-if="row.status==='QUEUED'&&auth.hasPermission('ORDER_ADDRESS_READ')" link :disabled="busy" @click="claim(row)">领取</el-button>
           <el-button v-if="row.status==='QUEUED'" link :disabled="busy" @click="finish(row,'CANCELLED')">取消</el-button>
           <template v-if="row.status==='CLAIMED'"><el-button v-if="auth.hasPermission('ORDER_ADDRESS_READ')" link :disabled="busy" @click="download(row)">下载面单</el-button><el-button link :disabled="busy" @click="finish(row,'SUBMITTED')">已提交打印</el-button><el-button link :disabled="busy" @click="finish(row,'UNKNOWN')">结果未知</el-button></template>
         </template><template v-else-if="row.mode==='CLOUD'"><span>由授权代理处理</span><el-button v-if="row.status==='QUEUED'&&auth.hasPermission('LOGISTICS_PRINT')" link :disabled="busy" @click="finish(row,'CANCELLED')">取消</el-button></template>
+        <el-button v-if="row.claimStale&&auth.hasPermission('LOGISTICS_PRINT')" link type="warning" :disabled="busy" @click="openRecover(row)">人工核实恢复</el-button>
       </template></el-table-column>
     </el-table>
     <el-pagination v-model:current-page="page" :page-size="20" :total="total" layout="total,prev,pager,next" @current-change="load"/>
+    <el-dialog v-model="recoverDialog" title="人工核实恢复已领取打印任务" width="min(620px,95vw)">
+      <el-alert type="warning" :closable="false" title="仅在领取满10分钟、且已实际检查打印队列、打印机与纸质面单后使用。恢复不会自动重印或发货；确认未输出后如需补打，请重新申请打印任务。"/>
+      <el-form label-width="110px" style="margin-top:14px">
+        <el-form-item label="打印任务">{{recoverJob?.id}}（{{recoverJob?.mode}}，领取人 {{recoverJob?.claimedBy}}，领取时间 {{recoverJob?.claimAt}}）</el-form-item>
+        <el-form-item label="核实结果"><el-select v-model="recoverForm.outcome" style="width:260px"><el-option label="结果未知（无法确认是否输出）" value="UNKNOWN"/><el-option label="确认未输出（取消本任务）" value="CANCELLED"/><el-option label="确认已输出" value="SUBMITTED"/></el-select></el-form-item>
+        <el-form-item label="核实说明"><el-input v-model="recoverForm.note" type="textarea" maxlength="255" show-word-limit placeholder="如：已查CUPS队列无此任务、打印机旁无该面单"/></el-form-item>
+      </el-form>
+      <template #footer><el-button @click="recoverDialog=false">取消</el-button><el-button type="primary" :loading="busy" @click="submitRecover">确认记录</el-button></template>
+    </el-dialog>
     <el-dialog v-model="dialog" title="登记外部平台已取得运单" width="min(620px,95vw)">
       <el-form label-width="125px"><el-form-item label="订单编号"><el-input v-model="form.orderNo" maxlength="32"/></el-form-item><el-form-item label="来源"><el-select v-model="form.provider"><el-option label="外部打单平台" value="EXTERNAL"/><el-option label="微信物流助手" value="WECHAT"/></el-select></el-form-item><el-form-item label="平台订单编号"><el-input v-model="form.providerOrderNo" maxlength="128"/></el-form-item><el-form-item label="快递公司"><el-select v-model="form.carrierCode"><el-option v-for="(name,code) in carriers" :key="code" :value="code" :label="name"/></el-select></el-form-item><el-form-item label="真实运单编号"><el-input v-model="form.trackingNo" maxlength="64"/></el-form-item></el-form><template #footer><el-button type="primary" :loading="busy" @click="register">确认登记</el-button></template>
     </el-dialog>

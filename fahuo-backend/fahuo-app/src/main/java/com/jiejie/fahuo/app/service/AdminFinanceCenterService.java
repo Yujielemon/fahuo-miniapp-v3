@@ -33,8 +33,10 @@ public class AdminFinanceCenterService {
                 .add(sum("SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id WHERE r.merchant_id=? AND r.status='SUCCESS' AND p.payment_channel<>'MOCK'",m));
             // Unconfirmed refunds: still in flight and not superseded by a
             // rebuilt row; CLOSED rows are settled (no money moves).
+            // Mock share refunds are not unconfirmed money either (V6-24):
+            // join the payment row and exclude MOCK like the refunds sum.
             BigDecimal pending=sum("SELECT COALESCE(SUM(amount),0) FROM payment_refund WHERE merchant_id=? AND status IN ('CREATING','UNKNOWN','PROCESSING','ABNORMAL') AND superseded=0",m)
-                .add(sum("SELECT COALESCE(SUM(amount),0) FROM share_payment_refund WHERE merchant_id=? AND status IN ('PENDING','PROCESSING','ABNORMAL') AND superseded=0",m));
+                .add(sum("SELECT COALESCE(SUM(r.amount),0) FROM share_payment_refund r JOIN share_payment_transaction p ON p.id=r.share_payment_id AND p.merchant_id=r.merchant_id WHERE r.merchant_id=? AND r.status IN ('PENDING','PROCESSING','ABNORMAL') AND r.superseded=0 AND p.payment_channel<>'MOCK'",m));
             BigDecimal accrued=sum("SELECT COALESCE(SUM((received_qty-returned_qty)*unit_cost),0) FROM purchase_item WHERE merchant_id=?",m);
             BigDecimal payments=approved(m,"SUPPLIER_PAYMENT"),returns=approved(m,"SUPPLIER_REFUND"),expenses=approved(m,"EXPENSE");
             BigDecimal due=BigDecimal.ZERO,recoverable=BigDecimal.ZERO;

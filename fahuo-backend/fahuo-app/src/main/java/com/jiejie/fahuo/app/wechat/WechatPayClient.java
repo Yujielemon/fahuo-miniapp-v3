@@ -229,7 +229,7 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
 
     @Override
     public VerifiedBill downloadTradeBill(java.time.LocalDate date){
-        if(!billEnabled())throw new IllegalStateException("微信交易账单未启用");
+        if(!billEnabled())throw new BillDownloadException("微信交易账单未启用",false);
         initialize();
         var request=new com.wechat.pay.java.service.billdownload.model.GetTradeBillRequest();
         request.setBillDate(date.toString());
@@ -237,17 +237,17 @@ public class WechatPayClient implements WechatPayGateway, WechatRefundGateway, W
         var result=billService.getTradeBill(request);
         if(result.getHashType()==null || !"SHA1".equals(result.getHashType().name())
                 || result.getHashValue()==null || !result.getHashValue().matches("[0-9a-fA-F]{40}"))
-            throw new IllegalStateException("账单摘要无效");
+            throw new BillDownloadException("账单摘要无效",false);
         var uri=java.net.URI.create(result.getDownloadUrl());
         if(!"https".equals(uri.getScheme()) || !"api.mch.weixin.qq.com".equals(uri.getHost())
                 || uri.getUserInfo()!=null || uri.getFragment()!=null || (uri.getPort()!=-1 && uri.getPort()!=443)
                 || !"/v3/billdownload/file".equals(uri.getPath()) || uri.getRawQuery()==null)
-            throw new IllegalStateException("账单下载地址无效");
+            throw new BillDownloadException("账单下载地址无效",false);
         try(var in=billHttp.download(uri.toString())){
             byte[] bytes=in.readNBytes(20*1024*1024+1);
-            if(bytes.length>20*1024*1024)throw new IllegalStateException("账单超出大小上限");
+            if(bytes.length>20*1024*1024)throw new BillDownloadException("账单超出大小上限",false);
             return new VerifiedBill(bytes,result.getHashValue().toLowerCase(java.util.Locale.ROOT));
-        }catch(java.io.IOException ex){throw new IllegalStateException("账单下载失败");}
+        }catch(java.io.IOException ex){throw new BillDownloadException("账单下载失败",true);}
     }
 
     private JsapiServiceExtension requireService() {
