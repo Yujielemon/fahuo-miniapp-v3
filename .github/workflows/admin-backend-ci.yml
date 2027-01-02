@@ -226,7 +226,7 @@ jobs:
               ),
               (
                   "TEST-com.jiejie.fahuo.app.integration.V5DOrderCategoryPaginationMysqlTest.xml",
-                  4,
+                  5,
                   "V5-D order category pagination MySQL integration suite",
             ),
                       (
