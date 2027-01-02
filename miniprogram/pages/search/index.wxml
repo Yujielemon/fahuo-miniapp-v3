@@ -1,5 +1,5 @@
 <view class="page fx-page">
- <view class="search-panel"><input class="search-input" value="{{keyword}}" maxlength="64" placeholder="输入商品名、款式或规格编号" confirm-type="search" bindinput="onInput" bindconfirm="onSearch"/><text wx:if="{{keyword}}" class="clear" bindtap="clearInput">×</text><button class="search-button fx-btn" hover-class="fx-ripple" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button></view>
+ <view class="search-panel"><input class="search-input" value="{{keyword}}" maxlength="64" placeholder="商品名、款号或规格编号" confirm-type="search" bindinput="onInput" bindconfirm="onSearch"/><text wx:if="{{keyword}}" class="clear" bindtap="clearInput">×</text><button class="search-button fx-btn" hover-class="fx-ripple" loading="{{loading}}" disabled="{{loading}}" bindtap="onSearch">搜索</button></view>
  <view class="helper">支持商品名、款式编号、SKU 规格编号模糊搜索。</view>
  <view wx:if="{{!searched && !loading && history.length}}" class="history"><view class="heading"><text>最近搜索</text><text class="link" bindtap="clearRecent">清除</text></view><view class="chips"><text wx:for="{{history}}" wx:key="*this" class="chip" data-term="{{item}}" bindtap="useHistory">{{item}}</text></view></view>
  <view wx:if="{{loading}}" class="{{skeletonStatic?'fx-skeleton-static':''}}" aria-label="正在搜索">

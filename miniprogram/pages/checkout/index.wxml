@@ -9,14 +9,24 @@
    <view class="section-heading">收货地址</view>
    <view wx:if="{{confirmation.selectedAddress}}" class="address-option active"><view class="address-content"><view class="address-recipient">{{confirmation.selectedAddress.recipientName}}　{{confirmation.selectedAddress.phone}}</view><view class="address-text">{{confirmation.selectedAddress.province}}{{confirmation.selectedAddress.city}}{{confirmation.selectedAddress.district}}{{confirmation.selectedAddress.detailAddress}}</view></view><text wx:if="{{confirmation.selectedAddress.isDefault}}" class="default-tag">默认</text></view>
    <view wx:else class="empty-address">请选择收货地址</view>
-   <button class="address-manage" disabled="{{submitting||recovering}}" bindtap="manageAddresses">{{confirmation.selectedAddress?'更换 / 管理地址 ›':'新增 / 选择地址 ›'}}</button>
-   <view wx:if="{{confirmation.addresses.length>1}}" class="address-list"><view class="subheading">其他收货地址</view><button wx:for="{{confirmation.addresses}}" wx:key="id" wx:if="{{selectedAddressId!==item.id}}" class="other-address" data-id="{{item.id}}" disabled="{{submitting||recovering}}" bindtap="selectAddress">{{item.recipientName}} · {{item.city}}{{item.district}}{{item.detailAddress}}</button></view>
+   <button class="address-manage" disabled="{{submitting||recovering}}" bindtap="manageAddresses">{{confirmation.selectedAddress?'更换地址 ›':'选择收货地址 ›'}}</button>
   </view>
   <view class="section-card">
-   <view class="section-heading">商品清单（{{confirmation.itemCount}}种 / {{confirmation.totalQuantity}}件）</view>
+   <view class="section-heading">商品清单（共 {{confirmation.totalQuantity}} 件）</view>
    <view wx:for="{{confirmation.items}}" wx:key="cartItemId" class="order-item">
     <image wx:if="{{item.imageUrl&&!item.imageFailed}}" class="item-image" src="{{item.imageUrl}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{item.cartItemId}}" binderror="imageError"/><view wx:else class="item-image placeholder">暂无图片</view>
-    <view class="item-info"><view class="item-name">{{item.productName}}</view><view class="item-spec">{{item.colorName}} {{item.sizeName}}</view><view wx:for="{{item.extraSpecs}}" wx:for-item="spec" wx:key="index" class="item-spec">{{spec.label}}：{{spec.value}}</view><view class="item-price-row"><text wx:if="{{item.priceAvailable}}" class="item-price">{{item.priceLabel}}</text><text wx:else class="unavailable">价格不可用</text><text class="item-quantity">× {{item.quantity}}</text><text wx:if="{{item.priceAvailable}}" class="item-line-amount">小计 {{item.lineLabel}}</text></view><view wx:if="{{!item.sellable}}" class="unavailable">商品不可售</view><view wx:elif="{{!item.stockAvailable}}" class="unavailable">{{item.stockLevel==='SOLD_OUT'?'当前规格已售罄':'库存不足，请减少数量或分开下单'}}</view></view>
+    <view class="item-info">
+     <view class="item-name">{{item.productName}}</view>
+     <view wx:if="{{item.checkoutSpec}}" class="item-spec">{{item.checkoutSpec}}</view>
+     <view class="item-price-row">
+      <text wx:if="{{item.priceAvailable}}" class="item-price">{{item.priceLabel}}</text>
+      <text wx:else class="unavailable">价格不可用</text>
+      <text class="item-quantity">× {{item.quantity}}</text>
+     </view>
+     <view wx:if="{{item.priceAvailable}}" class="item-line-amount">小计 {{item.lineLabel}}</view>
+     <view wx:if="{{!item.sellable}}" class="unavailable">商品不可售</view>
+     <view wx:elif="{{!item.stockAvailable}}" class="unavailable">{{item.stockLevel==='SOLD_OUT'?'当前规格已售罄':'库存不足，请减少数量或分开下单'}}</view>
+    </view>
    </view>
   </view>
   <view class="section-card"><view class="section-heading">订单备注（选填）</view><textarea class="remark-input" maxlength="500" value="{{remark}}" disabled="{{submitting||recovering}}" placeholder="发货等备注，请勿填写支付密码等敏感信息" bindinput="inputRemark"/><view class="subheading">{{remark.length}} / 500</view></view>
