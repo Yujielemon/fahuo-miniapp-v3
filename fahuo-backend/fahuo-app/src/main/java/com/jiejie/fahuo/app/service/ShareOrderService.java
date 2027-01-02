@@ -1339,6 +1339,15 @@ public class ShareOrderService {
                            LocalDateTime expireAt, String sharePath, long orderCount,
                            long pendingCount, LocalDateTime createdAt) {}
     public record Variant(long skuId, String colorName, String sizeName, boolean available) {}
+    /**
+     * Landing payload. {@code existingOrder} is a retained contract
+     * field that is always {@code null}: reopening a share link always
+     * starts a new order, and no in-repo caller reads the field
+     * (the mini program's linkView ignores it). It stays until a
+     * caller/compatibility review approves removing it from the API
+     * response shape; do not start populating it (that would leak a
+     * previous order into the landing page).
+     */
     public record LandingView(String shareCode, String status, String productName,
                               String imageUrl, List<Variant> variants, ConsumerShareOrderView existingOrder) {}
     public record SubmitCommand(String shareCode, BigDecimal amount,

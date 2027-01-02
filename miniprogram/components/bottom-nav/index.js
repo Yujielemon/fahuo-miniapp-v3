@@ -42,10 +42,10 @@ Component({
     cartCount: 0,
     badgeBounce: false,
     items: [
-      { key: 'home', label: '首页', icon: '⌂', path: '/pages/index/index' },
-      { key: 'cart', label: '购物车', icon: '▱', path: '/pages/cart/index' },
-      { key: 'orders', label: '订单', icon: '▤', path: '/pages/orders/index' },
-      { key: 'account', label: '我的', icon: '◎', path: '/pages/account/index' }
+      { key: 'home', label: '首页', path: '/pages/index/index' },
+      { key: 'cart', label: '购物车', path: '/pages/cart/index' },
+      { key: 'orders', label: '订单', path: '/pages/orders/index' },
+      { key: 'account', label: '我的', path: '/pages/account/index' }
     ]
   },
   pageLifetimes: {

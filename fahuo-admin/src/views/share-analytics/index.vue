@@ -23,6 +23,7 @@ interface ShareReport {
   shareCount: number
   openCount: number
   rows: ShareRow[]
+  rowsTruncated?: boolean
 }
 const auth = useAuthStore()
 const report = ref<ShareReport | null>(null)
@@ -120,6 +121,7 @@ onMounted(() => { void load() })
         <el-table-column prop="openedShareCount" label="产生访问的分享链接数" min-width="150" align="right" />
         <template #empty><el-empty description="所选日期暂无分享记录" /></template>
       </el-table>
+      <el-alert v-if="report?.rowsTruncated" title="明细超过 500 组，仅显示分享量最高的前 500 组；上方总计为全部数据，明细合计可能小于总计，请缩小日期范围查看。" type="warning" :closable="false" />
       <p class="note">说明：分享发起次数表示小程序分享面板被触发或商家复制直播链接的次数，不代表微信平台确认发送成功；链接访问次数是商品页成功打开的记录，不代表独立用户数。统计按分享标识归因，不采集访问者微信 OpenID 或手机号。</p>
     </el-card>
   </div>

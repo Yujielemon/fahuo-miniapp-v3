@@ -10,16 +10,6 @@ function loginWithWechatCode(code) {
   })
 }
 
-function refreshWechatSession(refreshToken) {
-  return request({
-    url: '/auth/wechat/refresh',
-    method: 'POST',
-    data: { refreshToken },
-    skipAuthHeader: true,
-    skipAuthRefresh: true
-  })
-}
-
 function logoutWechatSession(refreshToken, accessToken) {
   return request({
     url: '/auth/wechat/logout',
@@ -63,7 +53,6 @@ function uploadConsumerAvatar(filePath) {
 
 module.exports = {
   loginWithWechatCode,
-  refreshWechatSession,
   logoutWechatSession,
   getConsumerProfile,
   updateConsumerProfile,

@@ -1,4 +1,4 @@
-.page { min-height: 100vh; padding: 22rpx 24rpx 50rpx; }
+.page { min-height: 100vh; padding: 22rpx 24rpx 50rpx; padding-bottom: calc(50rpx + env(safe-area-inset-bottom)); }
 .state-card, .address-card, .form-card { margin-bottom: 18rpx; padding: 26rpx; border-radius: 20rpx; background: #FFFFFF; }
 .state-card { color: #5B6B82; text-align: center; }
 .empty { margin-top: 70rpx; padding: 54rpx 24rpx; }
@@ -17,7 +17,7 @@
 .form-card { margin-top: 26rpx; }
 .form-title { margin-bottom: 22rpx; }
 .form-input, .form-textarea { box-sizing: border-box; width: 100%; margin-bottom: 16rpx; padding: 18rpx 16rpx; border: 1rpx solid #E2E8F0; border-radius: 10rpx; color: #0F172A; background: #FFFFFF; font-size: 24rpx; }
-.form-input { height: 78rpx; }
+.form-input { height: 88rpx; }
 .form-textarea { min-height: 130rpx; }
 .region-row { display: flex; gap: 10rpx; }
 .region-input { flex: 1; min-width: 0; }
@@ -31,6 +31,6 @@
 .form-input { height: 88rpx; }
 .address-top { flex-wrap: wrap; }
 .address-detail { overflow-wrap: break-word; word-break: break-word; }
-.address-actions .action { min-height: 64rpx; display: flex; align-items: center; }
+.address-actions .action { min-height: 88rpx; display: flex; align-items: center; }
 
 .field-label{font-size:26rpx;font-weight:600;margin-bottom:10rpx}.region-picker,.import-button,.choose-address,.parse-button{background:#EFF6FF;color:#2563EB;border-radius:12rpx;padding:18rpx;font-size:26rpx;margin-bottom:16rpx}.import-button{margin-top:16rpx;line-height:1.5}.parse-button{line-height:1.5}.parse-textarea{min-height:110rpx}.address-actions{flex-wrap:wrap;gap:12rpx}.address-actions button{margin:0;background:#E2E8F0;color:#475569;line-height:1.5;padding:12rpx 16rpx}.address-actions .choose-address{color:#2563EB;background:#EFF6FF}.address-actions .danger{color:#DC2626}.form-actions button{min-height:88rpx;line-height:88rpx}.add-button{min-height:88rpx;line-height:88rpx}

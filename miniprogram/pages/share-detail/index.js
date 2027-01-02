@@ -18,6 +18,7 @@ Page({
     this._visible = true
     return this.refresh()
   },
+  onPullDownRefresh() { this.refresh().finally(() => wx.stopPullDownRefresh()) },
   onHide() {
     this._visible = false
     this.requestId = (this.requestId || 0) + 1

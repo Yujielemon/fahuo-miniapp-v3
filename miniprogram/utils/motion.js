@@ -43,13 +43,6 @@ function shouldAnimate(level, kind) {
   return level === 'full'
 }
 
-// 卡片入场判定：进入视口（intersectionRatio>0）且未入场过才触发，一次性。
-function shouldReveal(level, intersectionRatio, alreadyRevealed) {
-  if (alreadyRevealed) return false
-  if (!shouldAnimate(level, 'entrance')) return true // 不动画时直接显示，避免卡片被藏住
-  return Number(intersectionRatio) > 0
-}
-
 function skeletonItems(count) {
   const n = Math.max(0, Math.min(12, Math.floor(Number(count) || 0)))
   return Array.from({ length: n }, (_, i) => i)
@@ -105,6 +98,6 @@ function round2(v) { return Math.round(v * 100) / 100 }
 function moneyText(v) { return Number(v).toFixed(2) }
 
 module.exports = {
-  motionLevel, currentMotionLevel, shouldAnimate, shouldReveal,
-  skeletonItems, flyGeometry, priceFrames, easeOutCubic, moneyText
+  currentMotionLevel, shouldAnimate,
+  skeletonItems, flyGeometry, priceFrames, moneyText
 }

@@ -92,4 +92,4 @@ function cancelBlockedHint(order){
  return ''
 }
 module.exports={decorateCase,decorateEvents,canApply,canApplyPartial,canApplyExchange,applyLabel,
- canCancelOrder,cancelBlockedHint,RETURN_CARRIERS,RETURN_NAMES,CASE_LABELS,REFUND_LABELS}
+ canCancelOrder,cancelBlockedHint,RETURN_CARRIERS,RETURN_NAMES}

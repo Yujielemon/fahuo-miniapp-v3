@@ -240,8 +240,5 @@ Page({
 
   copyOrderNo(){if(this.data.order?.orderNo)wx.setClipboardData({data:this.data.order.orderNo})},
   goLogin(){wx.navigateTo({url:'/pages/account/index'})},
-  goHome(){wx.reLaunch({url:'/pages/index/index'})},
-  goCart() {
-    wx.redirectTo({ url: '/pages/cart/index' })
-  }
+  goHome(){wx.reLaunch({url:'/pages/index/index'})}
 })

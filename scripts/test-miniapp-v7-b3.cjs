@@ -31,8 +31,9 @@ function page(file) {
   const p = { ...config, data: structuredClone(config.data) }
   p.setData = function (v) {
     for (const [k, val] of Object.entries(v)) {
-      const m = k.match(/^([A-Za-z]+)\[(\d+)\]\.(\w+)$/)
-      if (m) this.data[m[1]][Number(m[2])][m[3]] = val
+      const m = k.match(/^([A-Za-z]+)\[(\d+)\](?:\.(\w+))?$/)
+      if (m && m[3]) this.data[m[1]][Number(m[2])][m[3]] = val
+      else if (m) this.data[m[1]][Number(m[2])] = val
       else this.data[k] = val
     }
   }

@@ -31,7 +31,7 @@
 .blocking-card { border: 1rpx solid #E2E8F0; background: #FEF2F2; }
 .blocking-title { color: #DC2626; font-size: 24rpx; font-weight: 700; }
 .blocking-message { margin-top: 10rpx; color: #DC2626; font-size: 24rpx; line-height: 1.5; }
-.bottom-bar { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; display: flex; align-items: center; justify-content: space-between; padding: 16rpx 24rpx 16rpx; padding: 16rpx 24rpx calc(16rpx + env(safe-area-inset-bottom)); border-top: 1rpx solid #E2E8F0; background: #FFFFFF; }
+.bottom-bar { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; max-width: 900px; margin-left: auto; margin-right: auto; display: flex; align-items: center; justify-content: space-between; padding: 16rpx 24rpx 16rpx; padding: 16rpx 24rpx calc(16rpx + env(safe-area-inset-bottom)); border-top: 1rpx solid #E2E8F0; background: #FFFFFF; }
 .bottom-total { flex: 1; }
 .bottom-label { color: #5B6B82; font-size: 24rpx; }
 .bottom-price { margin-top: 6rpx; color: #DC2626; font-size: 31rpx; font-weight: 700; }
@@ -43,6 +43,6 @@
 .submit-button { height: 88rpx; line-height: 88rpx; flex-shrink: 0; }
 .bottom-total { min-width: 0; }
 .address-recipient, .address-text, .item-spec, .bottom-price { overflow-wrap: break-word; word-break: break-word; }
-.address-manage { min-height: 72rpx; }
+.address-manage { min-height: 88rpx; }
 
-.notice-card{background:#EFF6FF;color:#2563EB;padding:24rpx;border-radius:20rpx;margin-bottom:18rpx;font-size:26rpx;word-break:break-word}.refresh,.address-manage,.other-address{background:#EFF6FF;color:#2563EB;font-size:26rpx;min-height:80rpx;line-height:1.5;padding:20rpx;margin:16rpx 0 0;white-space:normal;word-break:break-word}.other-address{color:#475569;background:#F1F5F9;text-align:left}.subheading{font-size:24rpx;color:#5B6B82;margin-top:12rpx}.source{font-size:24rpx;color:#2563EB;margin-top:8rpx}.amount-row{gap:16rpx;align-items:flex-start}.amount-row text:last-child{flex-shrink:0}.submit-button{width:280rpx;font-size:26rpx}.item-info{word-break:break-word}
+.notice-card{background:#EFF6FF;color:#2563EB;padding:24rpx;border-radius:20rpx;margin-bottom:18rpx;font-size:26rpx;word-break:break-word}.refresh,.address-manage,.other-address{background:#EFF6FF;color:#2563EB;font-size:26rpx;min-height:88rpx;line-height:1.5;padding:20rpx;margin:16rpx 0 0;white-space:normal;word-break:break-word}.other-address{color:#475569;background:#F1F5F9;text-align:left}.subheading{font-size:24rpx;color:#5B6B82;margin-top:12rpx}.source{font-size:24rpx;color:#2563EB;margin-top:8rpx}.amount-row{gap:16rpx;align-items:flex-start}.amount-row text:last-child{flex-shrink:0}.submit-button{width:280rpx;font-size:26rpx}.item-info{word-break:break-word}

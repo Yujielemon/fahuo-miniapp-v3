@@ -650,33 +650,116 @@ public class ConsumerOrderService {
         return loadOrder(p,ids.get(0));
     }
 
+    // The two AFTERSALE probes, shared by ORDER_CATEGORY, the category
+    // predicates in listOrders and the summary overlap count so the
+    // three can never drift apart. active_order_id is the generated
+    // column that equals order_id exactly while a case is active and
+    // NULL otherwise (V44), so probing it directly is the same test
+    // as order_id=o.id AND active_order_id IS NOT NULL, but it is
+    // served index-only by uk_aftersale_active(merchant_id,
+    // active_order_id) instead of an order-index probe plus a table
+    // lookup for the generated column.
+    private static final String ACTIVE_AFTERSALE_EXISTS =
+        "EXISTS(SELECT 1 FROM aftersale_case a WHERE a.merchant_id=o.merchant_id AND a.active_order_id=o.id)";
+    private static final String REFUND_EXISTS =
+        "EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p"
+        +" ON p.merchant_id=r.merchant_id AND p.id=r.payment_id"
+        +" WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id)";
+    // Negated probes for the category predicates, written as scalar
+    // subqueries on purpose: plain NOT EXISTS lets MySQL rewrite the
+    // pair into anti-joins that materialise the merchant's whole
+    // active-aftersale and refund order sets on every page query
+    // (measured on synthetic 20k-order history: materialise 700+700
+    // rows before the first candidate). The scalar form stays a
+    // per-candidate index probe and the LIMIT still stops the scan.
+    private static final String NO_ACTIVE_AFTERSALE =
+        "(SELECT 1 FROM aftersale_case a WHERE a.merchant_id=o.merchant_id AND a.active_order_id=o.id LIMIT 1) IS NULL";
+    private static final String NO_REFUND =
+        "(SELECT 1 FROM payment_refund r JOIN payment_transaction p"
+        +" ON p.merchant_id=r.merchant_id AND p.id=r.payment_id"
+        +" WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id LIMIT 1) IS NULL";
+    // Order ids an EXISTS branch claims, as a derived set: active
+    // aftersale orders UNION refunded-payment orders, merchant-wide.
+    // Joining this set to the customer's orders (PK lookup per claimed
+    // id, then customer/status filter) is exact -- same merchant+order
+    // join as the probes, no customer_id assumption on aftersale or
+    // payment rows -- and costs in proportion to claimed orders
+    // instead of probing every historical order. Measured synthetic
+    // (20k orders for the customer, 700+700 claimed merchant-wide):
+    // summary overlap 55ms by probes vs 3.4ms by this set.
+    private static final String AFTERSALE_CLAIMED_IDS =
+        "(SELECT a.active_order_id AS oid FROM aftersale_case a"
+        +" WHERE a.merchant_id=? AND a.active_order_id IS NOT NULL"
+        +" UNION SELECT p.order_id FROM payment_transaction p"
+        +" JOIN payment_refund r ON r.merchant_id=p.merchant_id AND r.payment_id=p.id"
+        +" WHERE p.merchant_id=?)";
     // Mutually exclusive presentation categories; never advance an order state here.
     // Package-private: ShareOrderService reuses the exact same category
     // expression (alias o) for a converted share order's formal order.
-    static final String ORDER_CATEGORY = """
-        CASE WHEN o.order_status='PAYMENT_REVIEW' THEN 'REVIEW'
-             WHEN o.order_status='REFUNDED' THEN 'AFTERSALE'
-             WHEN o.order_status='CLOSED' THEN 'CLOSED'
-             WHEN EXISTS(SELECT 1 FROM aftersale_case a WHERE a.merchant_id=o.merchant_id
-                    AND a.order_id=o.id AND a.active_order_id IS NOT NULL) THEN 'AFTERSALE'
-             WHEN EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p
-                    ON p.merchant_id=r.merchant_id AND p.id=r.payment_id
-                    WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id) THEN 'AFTERSALE'
-             WHEN o.order_status='PENDING_PAYMENT' THEN 'UNPAID'
-             WHEN o.order_status='COMPLETED' THEN 'COMPLETED'
-             WHEN o.order_status='SHIPPED' THEN 'SHIPPED'
-             WHEN o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') THEN 'WAIT_SHIP'
-             WHEN o.order_status='PAID' AND o.fulfillment_status='PARTIALLY_SHIPPED' THEN 'SHIPPED'
-             ELSE 'OTHER' END
-        """;
+    static final String ORDER_CATEGORY =
+        "CASE WHEN o.order_status='PAYMENT_REVIEW' THEN 'REVIEW'"
+        +" WHEN o.order_status='REFUNDED' THEN 'AFTERSALE'"
+        +" WHEN o.order_status='CLOSED' THEN 'CLOSED'"
+        +" WHEN "+ACTIVE_AFTERSALE_EXISTS+" THEN 'AFTERSALE'"
+        +" WHEN "+REFUND_EXISTS+" THEN 'AFTERSALE'"
+        +" WHEN o.order_status='PENDING_PAYMENT' THEN 'UNPAID'"
+        +" WHEN o.order_status='COMPLETED' THEN 'COMPLETED'"
+        +" WHEN o.order_status='SHIPPED' THEN 'SHIPPED'"
+        +" WHEN o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED') THEN 'WAIT_SHIP'"
+        +" WHEN o.order_status='PAID' AND o.fulfillment_status='PARTIALLY_SHIPPED' THEN 'SHIPPED'"
+        +" ELSE 'OTHER' END";
+    // ORDER_CATEGORY with the two EXISTS branches removed: the bucket
+    // an order lands in from status/fulfillment alone. The summary
+    // counts these buckets index-only, then moves the overlap (orders
+    // an EXISTS branch would have claimed) into AFTERSALE.
+    private static String baseCategory(String orderStatus,String fulfillmentStatus){
+        return switch(orderStatus){
+            case "PAYMENT_REVIEW"->"REVIEW";
+            case "REFUNDED"->"AFTERSALE";
+            case "CLOSED"->"CLOSED";
+            case "PENDING_PAYMENT"->"UNPAID";
+            case "COMPLETED"->"COMPLETED";
+            case "SHIPPED"->"SHIPPED";
+            case "PAID"->switch(fulfillmentStatus){
+                case "UNFULFILLED","PACKED"->"WAIT_SHIP";
+                case "PARTIALLY_SHIPPED"->"SHIPPED";
+                default->"OTHER";
+            };
+            default->"OTHER";
+        };
+    }
     private static final java.util.Set<String> ORDER_FILTERS=java.util.Set.of("ALL","UNPAID","WAIT_SHIP","SHIPPED","AFTERSALE","COMPLETED","CLOSED","REVIEW","OTHER");
     @Transactional(readOnly=true)
     public OrderSummary orderSummary(ConsumerPrincipal principal){
         requireActiveCustomer(principal,false);
         Map<String,Long> counts=new LinkedHashMap<>();
         for(String key:ORDER_FILTERS)counts.put(key,0L);
-        jdbc.query("SELECT "+ORDER_CATEGORY+" AS category,COUNT(*) FROM sales_order o WHERE o.merchant_id=? AND o.customer_id=? GROUP BY category",
-            (org.springframework.jdbc.core.RowCallbackHandler)r->counts.put(r.getString(1),r.getLong(2)),principal.merchantId(),principal.customerId());
+        // V7-020: the old summary evaluated ORDER_CATEGORY (two EXISTS
+        // probes) for every order the customer ever placed, on every
+        // account-page show. Split it exactly: (1) status/fulfillment
+        // buckets are an index-only GROUP BY on
+        // idx_sales_order_customer_status_id; (2) the overlap -- orders
+        // an EXISTS branch claims outside PAYMENT_REVIEW/REFUNDED/
+        // CLOSED precedence -- is counted by joining the claimed-id
+        // set to this customer's orders and moved from its base
+        // bucket into AFTERSALE. Same totals (synthetic 20k-order
+        // history: 66ms old vs ~8ms split, EXPLAIN ANALYZE).
+        jdbc.query("SELECT o.order_status,o.fulfillment_status,COUNT(*) FROM sales_order o"
+            +" WHERE o.merchant_id=? AND o.customer_id=? GROUP BY o.order_status,o.fulfillment_status",
+            (org.springframework.jdbc.core.RowCallbackHandler)r->
+                counts.merge(baseCategory(r.getString(1),r.getString(2)),r.getLong(3),Long::sum),
+            principal.merchantId(),principal.customerId());
+        jdbc.query("SELECT o.order_status,o.fulfillment_status,COUNT(*) FROM "+AFTERSALE_CLAIMED_IDS+" x"
+            +" JOIN sales_order o ON o.merchant_id=? AND o.id=x.oid"
+            +" WHERE o.customer_id=?"
+            +" AND o.order_status NOT IN ('PAYMENT_REVIEW','REFUNDED','CLOSED')"
+            +" GROUP BY o.order_status,o.fulfillment_status",
+            (org.springframework.jdbc.core.RowCallbackHandler)r->{
+                long overlap=r.getLong(3);
+                counts.merge(baseCategory(r.getString(1),r.getString(2)),-overlap,Long::sum);
+                counts.merge("AFTERSALE",overlap,Long::sum);
+            },principal.merchantId(),principal.merchantId(),
+            principal.merchantId(),principal.customerId());
         counts.put("ALL",counts.values().stream().mapToLong(Long::longValue).sum());
         // Share orders awaiting the consumer (V7-040): not yet converted
         // to a formal order, so the formal counts above never show them.
@@ -703,21 +786,33 @@ public class ConsumerOrderService {
             throw BusinessException.badRequest("ORDER_LIST_INVALID","订单查询参数无效");
         // V7-020: ORDER_CATEGORY carries two EXISTS probes. For ALL,
         // page first (cursor + LIMIT inside) and compute the category
-        // only for the page rows. For a category filter, a status
-        // prefilter that is a superset of the category (precedence is
-        // still decided by ORDER_CATEGORY itself) keeps the EXISTS
-        // probes off orders that cannot match.
+        // only for the page rows. For a category filter, expand
+        // (ORDER_CATEGORY = filter) into a direct predicate on the
+        // order row -- status precedence first (REVIEW/REFUNDED/
+        // CLOSED), then the EXISTS branches, then the status buckets
+        // -- so cursor + predicate + ORDER BY id + LIMIT all sit in
+        // one scan and the page stops as soon as it is full. The old
+        // shape computed the category for every prefiltered order
+        // before the outer LIMIT could apply, so a deep history paid
+        // two probes per historical order on every page. Equivalence
+        // per filter: a status bucket below is reachable only when
+        // neither EXISTS branch fired (NOT EXISTS pair), AFTERSALE is
+        // REFUNDED or either branch outside REVIEW/CLOSED precedence,
+        // and OTHER is every remaining status/fulfillment pair with
+        // neither branch. order_status/fulfillment_status are NOT
+        // NULL, so NOT IN cannot go UNKNOWN here.
         boolean all="ALL".equals(filter);
-        String prefilter=switch(filter){
-            case "UNPAID"->" AND o.order_status='PENDING_PAYMENT'";
-            case "WAIT_SHIP"->" AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED')";
-            case "SHIPPED"->" AND (o.order_status='SHIPPED' OR (o.order_status='PAID' AND o.fulfillment_status='PARTIALLY_SHIPPED'))";
-            case "COMPLETED"->" AND o.order_status='COMPLETED'";
+        String noAftersale=" AND "+NO_ACTIVE_AFTERSALE+" AND "+NO_REFUND;
+        String predicate=switch(filter){
+            case "UNPAID"->" AND o.order_status='PENDING_PAYMENT'"+noAftersale;
+            case "WAIT_SHIP"->" AND o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED')"+noAftersale;
+            case "SHIPPED"->" AND (o.order_status='SHIPPED' OR (o.order_status='PAID' AND o.fulfillment_status='PARTIALLY_SHIPPED'))"+noAftersale;
+            case "COMPLETED"->" AND o.order_status='COMPLETED'"+noAftersale;
             case "CLOSED"->" AND o.order_status='CLOSED'";
             case "REVIEW"->" AND o.order_status='PAYMENT_REVIEW'";
-            case "AFTERSALE"->" AND (o.order_status='REFUNDED'"
-                +" OR EXISTS(SELECT 1 FROM aftersale_case a WHERE a.merchant_id=o.merchant_id AND a.order_id=o.id AND a.active_order_id IS NOT NULL)"
-                +" OR EXISTS(SELECT 1 FROM payment_refund r JOIN payment_transaction p ON p.merchant_id=r.merchant_id AND p.id=r.payment_id WHERE p.merchant_id=o.merchant_id AND p.order_id=o.id))";
+            case "OTHER"->" AND o.order_status NOT IN ('PAYMENT_REVIEW','REFUNDED','CLOSED','PENDING_PAYMENT','COMPLETED','SHIPPED')"
+                +" AND NOT (o.order_status='PAID' AND o.fulfillment_status IN ('UNFULFILLED','PACKED','PARTIALLY_SHIPPED'))"
+                +noAftersale;
             default->"";
         };
         String innerColumns="o.id,o.merchant_id,o.order_no,o.order_status,o.payment_status,o.fulfillment_status,o.payable_amount,o.paid_amount,"
@@ -735,15 +830,52 @@ public class ConsumerOrderService {
               +" LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
               +" ORDER BY q.id DESC";
             args.add(size+1);
-        }else{
+        }else if("AFTERSALE".equals(filter)){
+            // AFTERSALE is the one category with no status bucket to
+            // scan: a predicate scan walks the customer's whole
+            // history probing each order (synthetic 20k: 17ms, old
+            // shape 64ms). Drive it from the claimed-id set instead --
+            // active-aftersale UNION refunded-payment UNION this
+            // customer's REFUNDED orders, deduplicated by UNION --
+            // joined back to the order rows, then customer/cursor/
+            // precedence filter, newest first, LIMIT in the same scan
+            // (synthetic: 3.1ms). Args are rebuilt for this shape.
+            args.clear();
+            args.add(principal.merchantId());args.add(principal.merchantId());
+            args.add(principal.merchantId());args.add(principal.customerId());
+            args.add(principal.merchantId());args.add(principal.customerId());
+            if(beforeId!=null)args.add(beforeId);
+            args.add(size+1);
             sql="SELECT q.*, i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,"
               +"(SELECT COALESCE(SUM(x.quantity),0) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS total_qty,"
               +"(SELECT COUNT(*) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS line_count"
-              +" FROM (SELECT "+innerColumns+","+ORDER_CATEGORY+" AS category FROM sales_order o"
-              +" WHERE o.merchant_id=? AND o.customer_id=?"+(beforeId==null?"":" AND o.id<?")+prefilter+") q"
+              +" FROM (SELECT "+innerColumns+",'AFTERSALE' AS category FROM ("
+              +"SELECT a.active_order_id AS oid FROM aftersale_case a"
+              +" WHERE a.merchant_id=? AND a.active_order_id IS NOT NULL"
+              +" UNION SELECT p.order_id FROM payment_transaction p"
+              +" JOIN payment_refund r ON r.merchant_id=p.merchant_id AND r.payment_id=p.id"
+              +" WHERE p.merchant_id=?"
+              +" UNION SELECT o2.id FROM sales_order o2"
+              +" WHERE o2.merchant_id=? AND o2.customer_id=? AND o2.order_status='REFUNDED'"
+              +") x JOIN sales_order o ON o.merchant_id=? AND o.id=x.oid"
+              +" WHERE o.customer_id=? AND o.order_status NOT IN ('PAYMENT_REVIEW','CLOSED')"
+              +(beforeId==null?"":" AND o.id<?")
+              +" ORDER BY o.id DESC LIMIT ?) q"
               +" LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
-              +" WHERE q.category=? ORDER BY q.id DESC LIMIT ?";
-            args.add(filter);args.add(size+1);
+              +" ORDER BY q.id DESC";
+        }else{
+            // filter is whitelist-validated above, so embedding it as
+            // the category literal cannot inject SQL; every returned
+            // row is in that category by the predicate equivalence.
+            sql="SELECT q.*, i.product_name_snapshot,i.style_code_snapshot,i.sku_code_snapshot,"
+              +"(SELECT COALESCE(SUM(x.quantity),0) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS total_qty,"
+              +"(SELECT COUNT(*) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AS line_count"
+              +" FROM (SELECT "+innerColumns+",'"+filter+"' AS category FROM sales_order o"
+              +" WHERE o.merchant_id=? AND o.customer_id=?"+(beforeId==null?"":" AND o.id<?")+predicate
+              +" ORDER BY o.id DESC LIMIT ?) q"
+              +" LEFT JOIN sales_order_item i ON i.id=(SELECT MIN(x.id) FROM sales_order_item x WHERE x.merchant_id=q.merchant_id AND x.order_id=q.id) AND i.merchant_id=q.merchant_id AND i.order_id=q.id"
+              +" ORDER BY q.id DESC";
+            args.add(size+1);
         }
         List<OrderListItem> rows=jdbc.query(sql,(r,n)->new OrderListItem(String.valueOf(r.getLong("id")),r.getString("order_no"),r.getString("category"),
             r.getString("order_status"),r.getString("payment_status"),r.getString("fulfillment_status"),r.getBigDecimal("payable_amount"),r.getBigDecimal("paid_amount"),

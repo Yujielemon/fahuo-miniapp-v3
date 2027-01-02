@@ -140,4 +140,4 @@ function buildDisplay(items,shareOrders,filterKey){
  })
 }
 function summary(raw){return tabs.map(t=>({...t,count:Number.isSafeInteger(raw?.[t.key])&&raw[t.key]>=0?raw[t.key]:null}))}
-module.exports={tabs,filter,decorate,merge,mergeShares,summary,sortKey,shareCategory,shareStatusLabel,buildDisplay}
+module.exports={tabs,filter,decorate,merge,mergeShares,summary,buildDisplay}
