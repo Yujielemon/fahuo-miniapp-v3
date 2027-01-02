@@ -4,7 +4,7 @@
     <view class="hero-subtitle">直播商品编号 · 快速选购</view>
     <view class="search-box">
       <view class="search-icon"></view>
-      <input class="search-input" maxlength="64" value="{{keyword}}" placeholder="输入商品名、款式或规格编号" placeholder-class="search-placeholder" confirm-type="search" bindinput="onInput" bindconfirm="goSearch"/>
+      <input class="search-input" maxlength="64" value="{{keyword}}" placeholder="商品名、款号或规格编号" placeholder-class="search-placeholder" confirm-type="search" bindinput="onInput" bindconfirm="goSearch"/>
       <button class="search-button fx-btn" hover-class="fx-ripple" bindtap="goSearch">搜索</button>
     </view>
   </view>

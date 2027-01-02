@@ -61,7 +61,6 @@ Page({
   this.setData({loading:false,confirmation:null,remark:'',notice:'',selectedAddressId:null,pendingKey:'',pendingUnknown:false,retryReady:false,error:getAccessToken()?'':'请先微信登录后确认订单'})
   if(getAccessToken())return this.loadConfirmation()
  },
- selectAddress(e){if(this.data.submitting||this.data.recovering||this.data.loading||this.data.orderNo)return;const id=Number(e.currentTarget.dataset.id);if(!Number.isSafeInteger(id)||id<=0)return;this._draftEpoch=getSessionEpoch();this.setData({selectedAddressId:id});this.loadConfirmation()},
  manageAddresses(){if(!this.data.submitting&&!this.data.recovering&&!this.data.orderNo)wx.navigateTo({url:'/pages/address/index?select=1',events:{addressSelected:address=>{if(address&&address.id){this._draftEpoch=getSessionEpoch();this.setData({selectedAddressId:address.id})}}}})},
  inputRemark(e){if(!this.data.submitting&&!this.data.recovering){this._draftEpoch=getSessionEpoch();this.setData({remark:e.detail.value})}},
  imageError(e){const c=this.data.confirmation;if(!c)return;const i=c.items.findIndex(x=>String(x.cartItemId)===String(e.currentTarget.dataset.id));if(i>=0)this.setData({['confirmation.items['+i+'].imageFailed']:true})},

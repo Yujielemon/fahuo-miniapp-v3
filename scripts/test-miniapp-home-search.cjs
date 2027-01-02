@@ -46,3 +46,23 @@ test('empty navigation does not search and invalid escapes stay literal', () => 
   page('search').onLoad({q:'50%折扣'})
   assert.deepEqual(queries,['50%折扣'])
 })
+
+for (const name of ['index', 'search']) {
+  test(name + ' search reserves space for the full hint and button', () => {
+    const read = ext => require('node:fs').readFileSync(__dirname + '/../miniprogram/pages/' + name + '/index.' + ext, 'utf8')
+    const css = read('wxss')
+    const hint = read('wxml').match(/<input class="search-input"[^>]*placeholder="([^"]+)"/)[1]
+    const rule = selector => css.split('}').find(block => block.includes(selector + '{')).split('{').pop()
+    const button = rule('.search-button')
+    const input = rule('.search-input')
+    assert.match(button, /(?:^|;)width:\d+rpx/)
+    assert.match(button, /white-space:nowrap/)
+    assert.match(input, /min-width:0/)
+    assert.match(input, /flex:1/)
+    const buttonWidth = Number(button.match(/(?:^|;)width:(\d+)rpx/)[1])
+    const font = Number(input.match(/font-size:(\d+)rpx/)[1])
+    // Empty search: page gutters, card padding, icon, gaps and input insets.
+    const overhead = name === 'index' ? 48 + 48 + 12 + 48 + 12 : 48 + 22 + 8 + 24
+    assert.ok([...hint].length * font * 1.3 <= 750 - overhead - buttonWidth)
+  })
+}

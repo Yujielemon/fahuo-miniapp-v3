@@ -45,9 +45,9 @@
 .address-recipient, .address-text, .item-spec, .bottom-price { overflow-wrap: break-word; word-break: break-word; }
 .address-manage { min-height: 88rpx; }
 
-.notice-card{background:#EFF6FF;color:#2563EB;padding:24rpx;border-radius:20rpx;margin-bottom:18rpx;font-size:26rpx;word-break:break-word}.refresh,.address-manage,.other-address{background:#EFF6FF;color:#2563EB;font-size:26rpx;min-height:88rpx;line-height:1.5;padding:20rpx;margin:16rpx 0 0;white-space:normal;word-break:break-word}.other-address{color:#475569;background:#F1F5F9;text-align:left}.subheading{font-size:24rpx;color:#5B6B82;margin-top:12rpx}.source{font-size:24rpx;color:#2563EB;margin-top:8rpx}.amount-row{gap:16rpx;align-items:flex-start}.amount-row text:last-child{flex-shrink:0}.submit-button{width:280rpx;font-size:26rpx}.item-info{word-break:break-word}
+.notice-card{background:#EFF6FF;color:#2563EB;padding:24rpx;border-radius:20rpx;margin-bottom:18rpx;font-size:26rpx;word-break:break-word}.refresh,.address-manage{background:#EFF6FF;color:#2563EB;font-size:26rpx;min-height:88rpx;line-height:1.5;padding:20rpx;margin:16rpx 0 0;white-space:normal;word-break:break-word}.subheading{font-size:24rpx;color:#5B6B82;margin-top:12rpx}.source{font-size:24rpx;color:#2563EB;margin-top:8rpx}.amount-row{gap:16rpx;align-items:flex-start}.amount-row text:last-child{flex-shrink:0}.submit-button{width:280rpx;font-size:26rpx}.item-info{word-break:break-word}
 
 .address-option,.address-manage{width:100%;max-width:none;box-sizing:border-box}
 .address-manage{display:flex;align-items:center;justify-content:center;text-align:center}
-.item-price-row{flex-wrap:wrap;justify-content:flex-start;gap:12rpx}
-.item-price-row .item-line-amount{margin:0 0 0 auto}
+.item-price-row{flex-wrap:wrap;gap:12rpx}
+.item-name,.item-price,.item-line-amount{overflow-wrap:break-word;word-break:break-word}
