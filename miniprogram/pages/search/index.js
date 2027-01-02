@@ -5,6 +5,7 @@ Page({
  data:{keyword:'',loading:false,searched:false,error:'',products:[],history:[],skeleton:[],skeletonStatic:false,cardFx:false},
  onLoad(options){const level=currentMotionLevel();this.setData({history:history(),keyword:normalize(options.q),skeleton:skeletonItems(4),skeletonStatic:!shouldAnimate(level,'skeleton'),cardFx:shouldAnimate(level,'entrance')});if(this.data.keyword)this.onSearch()},
  onShow(){this.setData({history:history()})},
+ onPullDownRefresh(){const done=()=>wx.stopPullDownRefresh();if(normalize(this.data.keyword)&&!this.data.loading)this.onSearch().finally(done);else done()},
  onUnload(){this._seq=(this._seq||0)+1},
  onInput(e){this._seq=(this._seq||0)+1;this.setData({keyword:e.detail.value,loading:false,searched:false,error:'',products:[]})},
  clearInput(){this.onInput({detail:{value:''}})},

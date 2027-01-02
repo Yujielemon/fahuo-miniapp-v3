@@ -1,5 +1,5 @@
 @import "../orders/index.wxss";
-.page { padding-top: 24rpx; }
+.page { padding-top: 24rpx; padding-bottom: calc(80rpx + env(safe-area-inset-bottom)); }
 .name, .hint { white-space: normal; word-break: break-all; margin-top: 14rpx; }
 .amount { margin: 12rpx 0; }
 .state .primary { margin-top: 24rpx; }

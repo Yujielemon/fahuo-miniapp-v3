@@ -11,7 +11,7 @@ function page(file){
  global.Page=x=>{config=x}
  delete require.cache[require.resolve(root+file)]
  require(root+file)
- const p={...config,data:structuredClone(config.data),setData(v){for(const [k,val] of Object.entries(v)){const m=k.match(/^([A-Za-z]+)\[(\d+)\]\.(\w+)$/);if(m)this.data[m[1]][Number(m[2])][m[3]]=val;else this.data[k]=val}}}
+ const p={...config,data:structuredClone(config.data),setData(v){for(const [k,val] of Object.entries(v)){const m=k.match(/^([A-Za-z]+)\[(\d+)\](?:\.(\w+))?$/);if(m&&m[3])this.data[m[1]][Number(m[2])][m[3]]=val;else if(m)this.data[m[1]][Number(m[2])]=val;else this.data[k]=val}}}
  return p
 }
 function deferred(){let resolve;const promise=new Promise(r=>{resolve=r});return {promise,resolve}}

@@ -42,8 +42,33 @@ for foreground, background in [
 # Minimum readable size (V7-030): below 24rpx only count badges may go.
 for path in root.rglob("*.wxss"):
     for size in re.findall(r"font-size:\s*(\d+)rpx", path.read_text(encoding="utf-8")):
-        assert int(size) >= 20, f"{path}: font-size {size}rpx too small"
+        assert int(size) >= 22, f"{path}: font-size {size}rpx too small"
 # Auxiliary text must not regress to the low-contrast tone.
 for path in root.rglob("*.wxss"):
     assert "#94A3B8" not in path.read_text(encoding="utf-8").upper(), f"{path}: #94A3B8 contrast 2.56:1"
+
+# V7-043/044 night-C contracts.
+# Dark mode stays explicitly off: the palette is light-only and a full
+# dark acceptance has not happened; flipping this needs that review.
+assert config.get("darkmode") is False, "darkmode must stay explicitly false"
+# No Unicode symbol icons: glyphs may be missing from Android fonts.
+for path in list(root.rglob("*.wxml")) + list(root.rglob("*.js")):
+    text = path.read_text(encoding="utf-8")
+    for glyph in ("\u2302", "\u25b1", "\u25a4", "\u25ce", "\u2315"):
+        assert glyph not in text, f"{path}: Unicode icon glyph {glyph!r}"
+# Every page reserves safe-area space at the bottom (fixed bar or not),
+# and fixed bars cap at the same 900px column as .page on large screens.
+for page in config["pages"]:
+    css = (root / (page + ".wxss")).read_text(encoding="utf-8")
+    assert "env(safe-area-inset-bottom)" in css, f"{page}: no safe-area bottom padding"
+    page_json = json.loads((root / (page + ".json")).read_text(encoding="utf-8"))
+    if page_json.get("enablePullDownRefresh"):
+        js = (root / (page + ".js")).read_text(encoding="utf-8")
+        assert "onPullDownRefresh" in js, f"{page}: pull refresh enabled without handler"
+for path in root.rglob("*.wxss"):
+    css = path.read_text(encoding="utf-8")
+    for block in re.findall(r"\{([^{}]*)\}", css):
+        if "position: fixed" in block and "bottom" in block and "inset: 0" not in block and "top: 0" not in block:
+            assert "max-width: 900px" in block or "max-width:900px" in block, \
+                f"{path}: fixed bottom bar not capped to content column: {block[:80]}"
 print("Mini Program UI static contracts OK")

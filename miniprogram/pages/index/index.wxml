@@ -3,7 +3,7 @@
     <view class="hero-title">找到你喜欢的商品</view>
     <view class="hero-subtitle">直播商品编号 · 快速选购</view>
     <view class="search-box">
-      <text class="search-icon">⌕</text>
+      <view class="search-icon"></view>
       <input class="search-input" maxlength="64" value="{{keyword}}" placeholder="款式编号或规格编号" placeholder-class="search-placeholder" confirm-type="search" bindinput="onInput" bindconfirm="goSearch"/>
       <button class="search-button fx-btn" hover-class="fx-ripple" bindtap="goSearch">搜索</button>
     </view>

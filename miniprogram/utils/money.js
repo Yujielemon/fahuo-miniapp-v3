@@ -10,8 +10,4 @@ function moneyText(value, fallback) {
 function currencySymbol(code) {
   return { CNY: '¥', RMB: '¥', USD: '$', HKD: 'HK$', EUR: '€', JPY: '¥' }[String(code || 'CNY').toUpperCase()] || '¥'
 }
-function moneyLabel(value, currency) {
-  const text = moneyText(value, '')
-  return text ? currencySymbol(currency) + text : '待确认'
-}
-module.exports = { MAX_PAYABLE, moneyText, currencySymbol, moneyLabel }
+module.exports = { MAX_PAYABLE, moneyText, currencySymbol }

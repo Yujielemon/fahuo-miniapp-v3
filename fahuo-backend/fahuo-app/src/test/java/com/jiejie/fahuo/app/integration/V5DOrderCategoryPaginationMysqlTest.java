@@ -365,4 +365,66 @@ class V5DOrderCategoryPaginationMysqlTest {
             assertEquals("ORDER_LIST_INVALID", e.getCode());
         }
     }
+
+    /**
+     * V7-020 (Issue #112 A): category filters are direct predicates with
+     * the LIMIT in the same scan, and the summary is base buckets minus
+     * the EXISTS overlap. The newest WAIT_SHIP-status orders are all
+     * claimed by a refund row, so a predicate that forgot the NOT
+     * EXISTS pair (or a summary that forgot the overlap move) would
+     * surface them under WAIT_SHIP and miscount both categories.
+     */
+    @Test
+    void categoryPredicateSkipsAftersaleClaimedHeadAndSummaryMovesOverlap() {
+        Fixture f = fixture();
+        // Older clean WAIT_SHIP orders: exactly one full page.
+        for (int i = 1; i <= 20; i++) {
+            insertFormal(f, "V5DC-NIGHT-W" + i, "PAID", "PAID", "UNFULFILLED");
+        }
+        // Newer WAIT_SHIP-status orders claimed by a refund row.
+        for (int i = 1; i <= 25; i++) {
+            long id = insertFormal(f, "V5DC-NIGHT-R" + i, "PAID", "PAID", "UNFULFILLED");
+            insertRefundRow(f, id, String.format("%02d", i));
+        }
+        // UNPAID status claimed by an active case vs clean UNPAID.
+        for (int i = 1; i <= 3; i++) {
+            long id = insertFormal(f, "V5DC-NIGHT-U" + i, "PENDING_PAYMENT", "UNPAID", "UNFULFILLED");
+            insertActiveAftersale(f, id);
+        }
+        insertFormal(f, "V5DC-NIGHT-U4", "PENDING_PAYMENT", "UNPAID", "UNFULFILLED");
+        insertFormal(f, "V5DC-NIGHT-U5", "PENDING_PAYMENT", "UNPAID", "UNFULFILLED");
+        // OTHER bucket claimed by a refund row vs clean OTHER.
+        for (int i = 1; i <= 2; i++) {
+            long id = insertFormal(f, "V5DC-NIGHT-O" + i, "PAID", "PAID", "CANCELLED");
+            insertRefundRow(f, id, "9" + i);
+        }
+        insertFormal(f, "V5DC-NIGHT-O3", "PAID", "PAID", "CANCELLED");
+
+        var waitShip = f.orders().listOrders(f.principal(), "WAIT_SHIP", null, 20);
+        assertEquals(20, waitShip.items().size(),
+                "predicate must skip the 25 refund-claimed head rows and still fill the page");
+        assertFalse(waitShip.hasMore());
+        assertTrue(waitShip.items().stream().allMatch(i -> i.orderNo().startsWith("V5DC-NIGHT-W")));
+        assertEquals(2, f.orders().listOrders(f.principal(), "UNPAID", null, 20).items().size());
+        assertEquals(1, f.orders().listOrders(f.principal(), "OTHER", null, 20).items().size());
+
+        // AFTERSALE pages across both claim kinds with no duplicates.
+        List<String> aftersale = new ArrayList<>();
+        Long before = null;
+        for (int page = 0; page < 4; page++) {
+            var result = f.orders().listOrders(f.principal(), "AFTERSALE", before, 20);
+            result.items().forEach(i -> aftersale.add(i.orderNo()));
+            if (!result.hasMore()) break;
+            before = Long.parseLong(result.nextCursor());
+        }
+        assertEquals(30, aftersale.size());
+        assertEquals(30, new HashSet<>(aftersale).size());
+
+        Map<String, Long> counts = f.orders().orderSummary(f.principal()).counts();
+        assertEquals(53L, counts.get("ALL"));
+        assertEquals(20L, counts.get("WAIT_SHIP"));
+        assertEquals(30L, counts.get("AFTERSALE"));
+        assertEquals(2L, counts.get("UNPAID"));
+        assertEquals(1L, counts.get("OTHER"));
+    }
 }

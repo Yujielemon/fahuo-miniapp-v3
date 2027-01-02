@@ -9,6 +9,14 @@ const {payShareOrder,paymentMessage}=require('../../utils/share-payment')
 // whether more remain) so entries past the legacy latest-50 cap stay
 // reachable (F11).
 const SHARE_PAGE_SIZE=20
+// V7-022: items/shareOrders are logic-only state -- the WXML binds
+// displayItems alone -- so they are retained by direct assignment and
+// never sent through setData. At the 900-row retained cap the old
+// whole-list setData({items}) + setData({shareOrders}) + repeated
+// whole displayItems resends cost ~1.26MB of bridge payload per
+// load-more page (measured, synthetic rows); now one page sends the
+// rendered displayItems once, and _syncBanners resends nothing when
+// neither the display inputs nor the banner state changed.
 Page({
  data:{tabs,filter:'ALL',items:[],displayItems:[],loading:false,error:'',moreError:'',loginRequired:false,loaded:false,hasMore:false,shareOrders:[],shareBusyId:null,shareError:'',shareLoading:false,shareLoaded:false,shareHasMore:false,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false},
  onLoad(o){this.setData({filter:filter(o?.filter)})},
@@ -60,7 +68,8 @@ Page({
   if(!this._token)return Promise.resolve()
   const seq=(this._seq||0)+1;this._seq=seq;this._cursor=null
   this._formalState='loading'
-  this.setData({items:[],loaded:false,hasMore:false,loading:true})
+  this.data.items=[]
+  this.setData({loaded:false,hasMore:false,loading:true})
   this._syncBanners()
   return this.fetch(seq,null,this._epoch)
  },
@@ -79,7 +88,7 @@ Page({
   if(keep){
    this.setData({loading:true,shareLoading:true,error:'',moreError:'',shareError:'',loginRequired:false,shareBusyId:busy?busy.id:null,bothFailed:false})
    this._syncBanners()
-  }else this.setData({items:[],shareOrders:[],displayItems:[],loading:!!token,shareLoading:!!token,error:'',moreError:'',shareError:'',loaded:false,shareLoaded:false,hasMore:false,shareHasMore:false,loginRequired:!token,shareBusyId:busy?busy.id:null,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false})
+  }else{this.data.items=[];this.data.shareOrders=[];this._displayCache=null;this._bannerCache=null;this.setData({displayItems:[],loading:!!token,shareLoading:!!token,error:'',moreError:'',shareError:'',loaded:false,shareLoaded:false,hasMore:false,shareHasMore:false,loginRequired:!token,shareBusyId:busy?busy.id:null,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false})}
   if(!token)return Promise.resolve()
   // One concurrent first read = one round for both streams (R24): the
   // formal row wins a same-round conflict, so a converted WAIT_SHIP
@@ -126,7 +135,7 @@ Page({
     ||next.streamRound!==share.streamRound)changed=true
    return next
   })
-  if(changed)this.setData({shareOrders})
+  if(changed)this.data.shareOrders=shareOrders
  },
  // Partial-failure wording and footer/empty states (F09 v2/v3): each
  // stream is idle/loading/ok/failed and every banner is recomputed from
@@ -147,7 +156,19 @@ Page({
  // changes without reading a stale list.
  _syncBanners(){
   const f=this._formalState||'idle',s=this._shareState||'idle'
-  const displayItems=buildDisplay(this.data.items,this.data.shareOrders,this.data.filter)
+  // Display memo (V7-022): merge/mergeShares/_reconcileShares always
+  // retain a fresh array when rows change, so reference equality of
+  // the two retained lists plus the filter proves the display list
+  // is unchanged; rebuilding and resending it whole on every loading
+  // transition (refresh-keep, share-start, duplicate rebuild) was
+  // the repeated cost. Banner-only changes send banner fields alone.
+  const cache=this._displayCache
+  let displayItems
+  if(cache&&cache.items===this.data.items&&cache.shareOrders===this.data.shareOrders&&cache.filter===this.data.filter)displayItems=cache.displayItems
+  else{
+   displayItems=buildDisplay(this.data.items,this.data.shareOrders,this.data.filter)
+   this._displayCache={items:this.data.items,shareOrders:this.data.shareOrders,filter:this.data.filter,displayItems}
+  }
   const visibleFormal=displayItems.some(x=>x.kind==='ORDER')
   const visibleShare=displayItems.some(x=>x.kind==='SHARE')
   const bothFailed=f==='failed'&&s==='failed'
@@ -174,10 +195,16 @@ Page({
   }
   const settled=f==='ok'&&s==='ok'
   const paging=this.data.hasMore||this.data.shareHasMore
-  this.setData({displayItems,error,shareError,bothFailed,
+  const banner={error,shareError,bothFailed,
    showAllLoaded:settled&&!paging&&displayItems.length>0,
    showEmpty:settled&&!paging&&!displayItems.length,
-   showMoreHint:settled&&paging&&!displayItems.length})
+   showMoreHint:settled&&paging&&!displayItems.length}
+  const prev=this._bannerCache
+  const displayChanged=!prev||prev.displayItems!==displayItems
+  const bannerChanged=!prev||Object.keys(banner).some(k=>prev[k]!==banner[k])
+  if(!displayChanged&&!bannerChanged)return
+  this._bannerCache={...banner,displayItems}
+  this.setData(displayChanged?{displayItems,...banner}:banner)
  },
  // Share stream: failure keeps the formal list (and any share pages
  // already loaded), marks the partial failure and can retry alone with
@@ -207,7 +234,8 @@ Page({
     // Legacy backend ignoring pagination: keep its whole latest-50
     // response instead of trimming and looping on the same page.
     this._shareCursor=null
-    this.setData({shareOrders:mergeShares(beforeId?this.data.shareOrders:[],rows.map(r=>{const v=shareOrderView(r);return v?{...v,streamRound:round}:null}).filter(Boolean)),shareLoaded:true,shareHasMore:false})
+    this.data.shareOrders=mergeShares(beforeId?this.data.shareOrders:[],rows.map(r=>{const v=shareOrderView(r);return v?{...v,streamRound:round}:null}).filter(Boolean))
+    this.setData({shareLoaded:true,shareHasMore:false})
    }else{
     const hasMore=rows.length>SHARE_PAGE_SIZE
     const pageRows=hasMore?rows.slice(0,SHARE_PAGE_SIZE):rows
@@ -216,7 +244,8 @@ Page({
     // A cursor that does not advance would page forever; stop instead.
     const stuck=hasMore&&(!nextCursor||nextCursor===String(beforeId))
     this._shareCursor=hasMore&&!stuck?nextCursor:null
-    this.setData({shareOrders:merged,shareLoaded:true,shareHasMore:hasMore&&!stuck})
+    this.data.shareOrders=merged
+    this.setData({shareLoaded:true,shareHasMore:hasMore&&!stuck})
    }
    this._reconcileShares()
    this._shareState='ok'
@@ -249,7 +278,8 @@ Page({
   if(!this._token)return this.refresh()
   const seq=(this._seq||0)+1;this._seq=seq;this._cursor=null
   this._formalState='loading'
-  this.setData({items:[],loaded:false,hasMore:false,loading:true,moreError:''})
+  this.data.items=[]
+  this.setData({loaded:false,hasMore:false,loading:true,moreError:''})
   this._syncBanners()
   return this.fetch(seq,null,this._epoch)
  },
@@ -403,7 +433,8 @@ Page({
    this._token=getAccessToken()
    const items=merge(cursor?this.data.items:[],result.items.map(x=>({...x,streamRound:round})))
    this._cursor=result.hasMore?result.nextCursor:null
-   this.setData({items,loaded:true,hasMore:result.hasMore,loginRequired:false})
+   this.data.items=items
+   this.setData({loaded:true,hasMore:result.hasMore,loginRequired:false})
    this._reconcileShares()
    this._formalState='ok'
    this._syncBanners()
@@ -416,9 +447,12 @@ Page({
    // Formal failure keeps any share cards already shown. A paging
    // (cursor) failure only marks moreError; the first-page failure
    // flips the stream state so banners recompute against the share side.
+   // No trailing rebuild(): the first-page branch already synced the
+   // banners, and a paging failure changes neither rows nor stream
+   // state, so a second whole-list rebuild/resend bought nothing
+   // (V7-022; _syncBanners memo also guards the other callers).
    if(cursor)this.setData({moreError:(e&&e.message)||'加载失败'})
    else{this._formalState='failed';this.setData({loaded:true});this._syncBanners()}
-   this.rebuild()
   }finally{
    if(this._formalInFlight===inFlight)this._formalInFlight=null
    if(seq===this._seq&&!this._hidden)this.setData({loading:false})

@@ -1,6 +1,7 @@
 package com.jiejie.fahuo.product;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -9,7 +10,10 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Consumer-facing multi-item price quote.
@@ -69,11 +73,6 @@ public class ConsumerPriceQuoteService {
                     "CONSUMER_MERCHANT_MISMATCH", "当前消费者身份不属于本商城");
         }
 
-        LocalDateTime quotedAt = LocalDateTime.now();
-        List<QuoteLine> lines = new ArrayList<>();
-        BigDecimal total = BigDecimal.ZERO;
-        boolean allPricesAvailable = true;
-
         for (QuoteItemCommand command : commands) {
             if (command == null || command.skuId() == null || command.skuId() < 1
                     || command.quantity() < 1 || command.quantity() > MAX_QUANTITY
@@ -81,6 +80,15 @@ public class ConsumerPriceQuoteService {
                 throw BusinessException.badRequest(
                         "PRICE_QUOTE_ITEM_INVALID", "商品规格、购买数量或直播活动参数不正确");
             }
+        }
+        requirePublicSkus(merchantId, commands);
+
+        LocalDateTime quotedAt = LocalDateTime.now();
+        List<QuoteLine> lines = new ArrayList<>();
+        BigDecimal total = BigDecimal.ZERO;
+        boolean allPricesAvailable = true;
+
+        for (QuoteItemCommand command : commands) {
 
             SchemeEPricingService.PriceQuote quote = pricing.quote(
                     merchantId, command.skuId(), customerId,
@@ -112,6 +120,34 @@ public class ConsumerPriceQuoteService {
                 quotedAt);
     }
 
+    /**
+     * Consumer quotes are catalogue-only (V7-028): a SHARE_ONLY product
+     * must not be price-probed through the public quote endpoint by
+     * guessing its SKU id, anonymously or logged in. Cart/order callers
+     * already quote only sellable (PUBLIC) rows, so this gate changes
+     * nothing for them; the admin Scheme E preview uses the pricing
+     * service directly and is unaffected.
+     */
+    private void requirePublicSkus(long merchantId, List<QuoteItemCommand> commands) {
+        Set<Long> requested = commands.stream()
+                .map(QuoteItemCommand::skuId).collect(Collectors.toSet());
+        String placeholders = String.join(",", java.util.Collections.nCopies(requested.size(), "?"));
+        List<Object> args = new ArrayList<>();
+        args.add(merchantId);
+        args.addAll(requested);
+        String sql = "SELECT s.id FROM product_sku s"
+                + " JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id"
+                + " WHERE s.merchant_id=? AND s.id IN (" + placeholders + ")"
+                + " AND s.deleted=0 AND s.status=1"
+                + " AND p.status=1 AND p.deleted=0 AND p.visibility='PUBLIC'";
+        Set<Long> publicSkuIds = new HashSet<>(
+                jdbc.queryForList(sql, Long.class, args.toArray()));
+        if (!publicSkuIds.containsAll(requested)) {
+            throw BusinessException.notFound(
+                    "SKU_NOT_FOUND", "商品规格不存在或当前不可销售");
+        }
+    }
+
     public record QuoteItemCommand(
             Long skuId,
             int quantity,
@@ -121,8 +157,11 @@ public class ConsumerPriceQuoteService {
     public record QuoteResult(
             String status,
             List<QuoteLine> items,
-            BigDecimal totalAmount,
-            LocalDateTime quotedAt
+            // No mini-program dependency (V7-028): the client renders
+            // per-line amounts; the total and quote time stay available
+            // to backend callers through the accessors only.
+            @JsonIgnore BigDecimal totalAmount,
+            @JsonIgnore LocalDateTime quotedAt
     ) {
         public QuoteResult {
             items = List.copyOf(items);
@@ -131,9 +170,11 @@ public class ConsumerPriceQuoteService {
 
     public record QuoteLine(
             long productId,
-            String productName,
+            // Echo fields with no mini-program dependency (V7-028);
+            // kept for backend snapshots via the accessors.
+            @JsonIgnore String productName,
             long skuId,
-            String skuCode,
+            @JsonIgnore String skuCode,
             int quantity,
             Long livestreamActivityId,
             // Internal price composition (V7-028): kept for the order
@@ -149,8 +190,14 @@ public class ConsumerPriceQuoteService {
             BigDecimal lineAmount,
             String priceSource,
             boolean priceAvailable,
-            String unavailableReason
+            // Internal resolution code (cart view maps it separately);
+            // the public caller only needs priceAvailable.
+            @JsonIgnore String unavailableReason
     ) {
+        // Explicit property: a derived getter on a record is not
+        // serialized by default, which silently broke the mini
+        // program's livestream-hit notice (V7-028 verification).
+        @JsonProperty
         public boolean livestreamPriceHit() { return livestreamPrice != null; }
     }
 }

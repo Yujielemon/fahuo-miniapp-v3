@@ -2,7 +2,7 @@
 .page { min-height: 100vh; padding: 16rpx 22rpx calc(150rpx + env(safe-area-inset-bottom)); background: var(--bg-page, #F1F5F9); box-sizing: border-box; }
 .tabs { margin-bottom: 16rpx; }
 .tab-row { display: flex; gap: 10rpx; overflow-x: auto; padding-bottom: 8rpx; }
-.tab { flex: 0 0 auto; min-width: 128rpx; min-height: 72rpx; display: flex; align-items: center; justify-content: center; text-align: center; padding: 14rpx 18rpx; box-sizing: border-box; white-space: nowrap; border-radius: 999rpx; background: #FFFFFF; color: #475569; font-size: 25rpx; line-height: 1.4; font-weight: 500; }
+.tab { flex: 0 0 auto; min-width: 128rpx; min-height: 88rpx; display: flex; align-items: center; justify-content: center; text-align: center; padding: 14rpx 18rpx; box-sizing: border-box; white-space: nowrap; border-radius: 999rpx; background: #FFFFFF; color: #475569; font-size: 25rpx; line-height: 1.4; font-weight: 500; }
 .tab.active { background: #2563EB; color: #FFFFFF; font-weight: 700; }
 .state { margin: 24rpx 0; padding: 52rpx 28rpx; border-radius: 20rpx; background: #FFFFFF; text-align: center; color: #5B6B82; font-size: 26rpx; box-sizing: border-box; }
 .state-title { color: #0F172A; font-size: 30rpx; font-weight: 700; margin-bottom: 22rpx; }
@@ -14,7 +14,7 @@
 .status { color: #2563EB; font-size: 24rpx; font-weight: 700; }
 .number { color: #5B6B82; font-size: 24rpx; margin-bottom: 12rpx; }
 .goods { display: flex; gap: 16rpx; }
-.snapshot-icon { width: 84rpx; height: 84rpx; border-radius: 14rpx; background: #EFF6FF; color: #2563EB; display: flex; align-items: center; justify-content: center; font-size: 36rpx; }
+.snapshot-icon { width: 84rpx; height: 84rpx; border-radius: 14rpx; background-color: #EFF6FF; background-repeat: no-repeat; background-position: center; background-size: 44rpx 44rpx; background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27none%27%20stroke%3D%27%232563EB%27%20stroke-width%3D%271.8%27%20stroke-linecap%3D%27round%27%20stroke-linejoin%3D%27round%27%3E%3Crect%20x%3D%275%27%20y%3D%273.5%27%20width%3D%2714%27%20height%3D%2717%27%20rx%3D%272%27%2F%3E%3Cpath%20d%3D%27M9%209h6M9%2013h6M9%2017h4%27%2F%3E%3C%2Fsvg%3E"); flex-shrink: 0; }
 .goods-body { flex: 1; min-width: 0; }
 .name { color: #0F172A; font-size: 27rpx; font-weight: 600; }
 .hint { color: #5B6B82; font-size: 24rpx; margin-top: 6rpx; line-height: 1.55; }
@@ -40,8 +40,8 @@
 .snapshot-icon { flex: none; box-sizing: border-box; }
 .name, .hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .amount { min-height: 36rpx; align-items: center; }
-.actions { min-height: 72rpx; align-items: stretch; }
-.detail-btn, .ghost-btn { height: 72rpx; min-height: 72rpx; line-height: 72rpx; padding: 0; margin: 0; box-sizing: border-box; }
+.actions { min-height: 88rpx; align-items: stretch; }
+.detail-btn, .ghost-btn { min-height: 88rpx; line-height: 1.5; display: flex; align-items: center; justify-content: center; padding: 0; margin: 0; box-sizing: border-box; }
 .share-card .actions { flex-wrap: wrap; }
 .share-card .actions button { flex: 1 1 260rpx; }
 

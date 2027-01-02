@@ -3,6 +3,11 @@ const { quotePrices } = require('../../api/pricing')
 const { getSessionEpoch } = require('../../utils/request')
 const { normalize, payload, productUrl, decorate, applyQuotes } = require('../../utils/catalog')
 const { currentMotionLevel, shouldAnimate, skeletonItems } = require('../../utils/motion')
+// V7-022 retained-list cap, mirroring the orders page: beyond this the
+// rendered card count itself degrades low-end devices. Reaching it is
+// explicit (moreError wording, search/refresh stay available), never a
+// silent truncation of a page already fetched.
+const MAX_RETAINED_PRODUCTS = 600
 Page({
   data: { keyword:'', products:[], loading:false, error:'', moreError:'', hasMore:false, loaded:false, refreshing:false, skeleton:[], skeletonStatic:false, cardFx:false },
   onLoad() { const level=currentMotionLevel(); this.setData({ skeleton:skeletonItems(6), skeletonStatic:!shouldAnimate(level,'skeleton'), cardFx:shouldAnimate(level,'entrance') }) },
@@ -19,8 +24,17 @@ Page({
         // screen. Keep the list and scroll position, blank the prices
         // and re-quote under the current session. Same-account token
         // rotation keeps the epoch and does not re-quote.
-        this.setData({ products: this.data.products.map(x => x.representativeSku
-          ? { ...x, priceLabel:'报价读取中', priceReady:false } : x) })
+        // Field-level patches (V7-022): blanking prices must not
+        // resend the whole retained list through setData.
+        const blank = {}
+        this.data.products.forEach((x, i) => {
+          if (x.representativeSku) {
+            blank['products[' + i + '].priceLabel'] = '报价读取中'
+            blank['products[' + i + '].priceReady'] = false
+            x.priceLabel = '报价读取中'; x.priceReady = false
+          }
+        })
+        if (Object.keys(blank).length) this.setData(blank)
         this.requote(this.data.products)
       } else if (this.data.products.some(x => x.representativeSku && x.priceLabel === '报价读取中')) {
         // Hidden while a quote was in flight: its response was discarded
@@ -52,7 +66,19 @@ Page({
         return
       }
       const updated = new Map(applyQuotes(chunk, lines).map(x => [String(x.id), x]))
-      this.setData({ products: this.data.products.map(x => { const q = updated.get(String(x.id)); return q ? { ...x, priceLabel:q.priceLabel, priceReady:q.priceReady } : x }) })
+      // Field-level patches per quoted card (V7-022), same shape the
+      // fetchPage quote backfill already used; the retained rows are
+      // updated in place so logic state matches the view.
+      const patch = {}
+      this.data.products.forEach((x, i) => {
+        const q = updated.get(String(x.id))
+        if (q) {
+          patch['products[' + i + '].priceLabel'] = q.priceLabel
+          patch['products[' + i + '].priceReady'] = q.priceReady
+          x.priceLabel = q.priceLabel; x.priceReady = q.priceReady
+        }
+      })
+      if (Object.keys(patch).length) this.setData(patch)
     }
     if (seq === this._quoteSeq && epoch === getSessionEpoch()) this._pricedEpoch = epoch
   },
@@ -70,9 +96,6 @@ Page({
     const q = normalize(this.data.keyword)
     wx.navigateTo({url:'/pages/search/index' + (q ? '?q=' + encodeURIComponent(q) : '')})
   },
-  goCart() { wx.navigateTo({url:'/pages/cart/index'}) },
-  goOrders() { wx.navigateTo({url:'/pages/orders/index'}) },
-  goAccount() { wx.navigateTo({url:'/pages/account/index'}) },
   openProduct(e) { const id=e.currentTarget.dataset.id; if(id) wx.navigateTo({url:productUrl(id)}) },
   imageError(e) {
     const id=String(e.currentTarget.dataset.id)
@@ -91,6 +114,10 @@ Page({
   },
   loadMore() {
     if(this.data.loading||!this.data.hasMore||!this._cursor)return Promise.resolve()
+    if(this.data.products.length>=MAX_RETAINED_PRODUCTS){
+      this.setData({moreError:'已加载较多商品，可下拉刷新或搜索查找'})
+      return Promise.resolve()
+    }
     this.setData({loading:true,moreError:''})
     return this.fetchPage(this._seq,this._cursor)
   },
@@ -103,7 +130,14 @@ Page({
       const seen=new Set(this.data.products.map(x=>String(x.id)))
       const items=page.items.filter(x=>{const id=String(x.id);if(seen.has(id))return false;seen.add(id);return true}).map(decorate)
       this._cursor=page.hasMore?{sort:page.nextSort,id:page.nextId}:null
-      this.setData({products:[...this.data.products,...items],hasMore:!!page.hasMore,loaded:true})
+      // Append by index patch (V7-022): only the new page crosses the
+      // bridge, not the whole retained list. Logic state is extended
+      // in place to match; dedupe above already ran against it.
+      const base=this.data.products.length
+      const append={hasMore:!!page.hasMore,loaded:true}
+      items.forEach((item,i)=>{append['products['+(base+i)+']']=item})
+      this.data.products.push(...items)
+      this.setData(append)
       const requestItems=items.filter(x=>x.representativeSku).map(x=>({skuId:Number(x.representativeSku.id),quantity:1}))
       let lines=[]
       const epoch=getSessionEpoch()
@@ -112,7 +146,7 @@ Page({
       if(epoch===getSessionEpoch())this._pricedEpoch=epoch
       const updated=new Map(applyQuotes(items,lines).map(x=>[String(x.id),x]))
       const patch={}
-      this.data.products.forEach((x,i)=>{const q=updated.get(String(x.id));if(q){patch['products['+i+'].priceLabel']=q.priceLabel;patch['products['+i+'].priceReady']=q.priceReady}})
+      this.data.products.forEach((x,i)=>{const q=updated.get(String(x.id));if(q){patch['products['+i+'].priceLabel']=q.priceLabel;patch['products['+i+'].priceReady']=q.priceReady;x.priceLabel=q.priceLabel;x.priceReady=q.priceReady}})
       if(Object.keys(patch).length)this.setData(patch)
     } catch(e) {
       if(seq===this._seq)this.setData(cursor?{moreError:e.message||'加载失败，请重试'}:{error:e.message||'商品读取失败，请重试'})

@@ -120,4 +120,4 @@ function paymentMessage(result) {
   }
 }
 
-module.exports = { validShareLaunch, payShareOrder, paymentMessage }
+module.exports = { payShareOrder, paymentMessage }

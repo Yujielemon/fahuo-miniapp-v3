@@ -1,11 +1,17 @@
 package com.jiejie.fahuo.product;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.jiejie.fahuo.common.exception.BusinessException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * 消费者商品目录查询服务。
@@ -130,7 +136,10 @@ public class ProductCatalogService {
         return new CatalogPage(items,more,more?last.sortOrder():null,more?last.id():null);
     }
     public record CatalogSku(long id,String skuCode,String colorName,String sizeName,String imageUrl){}
-    public record CatalogItem(long id,String productName,String styleCode,String coverImage,int sortOrder,CatalogSku representativeSku,long skuCount){}
+    // sortOrder is merchandising order with no mini-program dependency
+    // (pagination uses CatalogPage.nextSort); keep the accessor, hide
+    // the field from anonymous callers (V7-028).
+    public record CatalogItem(long id,String productName,String styleCode,String coverImage,@JsonIgnore int sortOrder,CatalogSku representativeSku,long skuCount){}
     public record CatalogPage(List<CatalogItem> items,boolean hasMore,Integer nextSort,Long nextId){}
 
     public ProductDetail getProduct(long productId) {
@@ -186,7 +195,7 @@ public class ProductCatalogService {
                 rs.getString("sku_code"),
                 rs.getString("color_name"),
                 rs.getString("size_name"),
-                rs.getString("specification_json"),
+                publicSpecificationJson(rs.getString("specification_json")),
                 rs.getString("image_url"),
                 rs.getInt("available_quantity")
         ), product.merchantId(), product.id());
@@ -272,7 +281,9 @@ public class ProductCatalogService {
             String productName,
             String styleCode,
             String coverImage,
-            String matchedBy,
+            // Match provenance is a ranking internal; the search page
+            // renders matchedSku, never matchedBy (V7-028).
+            @JsonIgnore String matchedBy,
             MatchedSku matchedSku,
             boolean hasAvailableSku
     ) {
@@ -297,11 +308,16 @@ public class ProductCatalogService {
             String coverImage,
             List<ProductImage> images,
             List<ProductSku> skus,
-            boolean hasAvailableSku
+            // Derived from skus being non-empty; the product page reads
+            // skus directly (V7-028).
+            @JsonIgnore boolean hasAvailableSku
     ) {
     }
 
-    public record ProductImage(long id, String imageUrl, String imageType) {
+    public record ProductImage(long id, String imageUrl,
+                               // Always DETAIL in the public query; the
+                               // gallery reads id + imageUrl only.
+                               @JsonIgnore String imageType) {
     }
 
     public record ProductSku(
@@ -315,17 +331,70 @@ public class ProductCatalogService {
     ) {
     }
 
+    // The mini program's stock refresh reads id/productId/
+    // availableQuantity only; descriptive fields duplicate the product
+    // detail payload and specificationJson must not bypass the public
+    // specification filter, so none of them serialize here (V7-028).
+    // Accessors remain for backend/tests.
     public record SkuDetail(
             long id,
             long productId,
-            String productName,
-            String styleCode,
-            String skuCode,
-            String colorName,
-            String sizeName,
-            String specificationJson,
-            String imageUrl,
+            @JsonIgnore String productName,
+            @JsonIgnore String styleCode,
+            @JsonIgnore String skuCode,
+            @JsonIgnore String colorName,
+            @JsonIgnore String sizeName,
+            @JsonIgnore String specificationJson,
+            @JsonIgnore String imageUrl,
             int availableQuantity
     ) {
+    }
+
+    private static final ObjectMapper SPEC_MAPPER = new ObjectMapper();
+    // Mirrors the mini program's display filter (utils/product-selection
+    // INTERNAL_SPEC_KEY): merchant-entered specification JSON must not
+    // carry internal cost/supplier/note keys to anonymous callers. The
+    // frontend filter alone only hid them on screen while the raw JSON
+    // stayed readable in the response (V7-028).
+    private static final Pattern INTERNAL_SPEC_KEY = Pattern.compile(
+            "内部|成本|供应商|进价|底价|备注|internal|cost|supplier|remark|note",
+            Pattern.CASE_INSENSITIVE);
+
+    /**
+     * Strips internal-looking keys from merchant specification JSON for
+     * the public detail payload. Supports the object form
+     * ({label: value}) and the array form ([{label/name, value/text}]).
+     * Unparseable or scalar content fails closed to an empty object,
+     * matching the mini program rendering nothing for it.
+     */
+    static String publicSpecificationJson(String raw) {
+        if (raw == null || raw.isBlank()) return raw;
+        try {
+            JsonNode root = SPEC_MAPPER.readTree(raw);
+            if (root.isObject()) {
+                ObjectNode cleaned = SPEC_MAPPER.createObjectNode();
+                root.fields().forEachRemaining(entry -> {
+                    if (!INTERNAL_SPEC_KEY.matcher(entry.getKey()).find()) {
+                        cleaned.set(entry.getKey(), entry.getValue());
+                    }
+                });
+                return SPEC_MAPPER.writeValueAsString(cleaned);
+            }
+            if (root.isArray()) {
+                ArrayNode cleaned = SPEC_MAPPER.createArrayNode();
+                for (JsonNode row : root) {
+                    String label = row.isObject()
+                            ? row.path("label").asText(row.path("name").asText(""))
+                            : "";
+                    if (!INTERNAL_SPEC_KEY.matcher(label).find()) {
+                        cleaned.add(row);
+                    }
+                }
+                return SPEC_MAPPER.writeValueAsString(cleaned);
+            }
+            return "{}";
+        } catch (Exception exception) {
+            return "{}";
+        }
     }
 }

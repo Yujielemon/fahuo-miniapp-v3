@@ -43,13 +43,6 @@ function updateCartSelection(selected) {
   })
 }
 
-function removeCartItem(itemId) {
-  return request({
-    url: '/consumer/cart/items/' + encodeURIComponent(itemId),
-    method: 'DELETE'
-  })
-}
-
 function clearCart() {
   return request({
     url: '/consumer/cart/items',
@@ -78,6 +71,5 @@ module.exports = {
   updateCartItemQuantity,
   updateCartItemSelection,
   updateCartSelection,
-  removeCartItem,
   clearCart
 }

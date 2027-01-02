@@ -21,4 +21,4 @@ function providerLabel(provider){
 function syncLabel(status){
  return status==='SUCCESS'?'轨迹已同步':status==='QUERYING'||status==='PENDING'?'正在查询':status==='FAILED'?'上次查询失败':status==='SUPERSEDED'?'查询结果已更新':'尚未查询'
 }
-module.exports={localTime,trackTime,decorateTracks,providerLabel,syncLabel,TIMEZONE_LABEL:'北京时间'}
+module.exports={localTime,trackTime,decorateTracks,providerLabel,syncLabel}

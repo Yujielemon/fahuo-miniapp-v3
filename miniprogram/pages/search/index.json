@@ -1,4 +1,4 @@
 {
   "navigationBarTitleText": "商品搜索",
-  "enablePullDownRefresh": false
+  "enablePullDownRefresh": true
 }
