@@ -1,5 +1,5 @@
 <view class="page">
- <view class="tabs"><view class="tab-row"><view wx:for="{{tabs}}" wx:key="key" class="tab {{filter===item.key?'active':''}}" data-filter="{{item.key}}" bindtap="selectFilter">{{item.label}}</view></view></view>
+ <view class="tabs"><view class="tab-row"><view wx:for="{{tabs}}" wx:key="key" class="tab {{filter===item.key?'active':''}}" data-filter="{{item.key}}" bindtap="selectFilter"><view class="tab-title">{{item.label}}<text wx:if="{{badgeCounts[item.key]}}" class="tab-count">{{badgeCounts[item.key]}}</text></view></view></view></view>
  <view wx:if="{{loginRequired}}" class="state"><view class="state-title">登录后查看订单</view><button class="primary" bindtap="goLogin">微信登录</button></view>
  <view wx:elif="{{bothFailed&&!displayItems.length}}" class="state"><view class="state-title">正式订单与分享单均加载失败</view><button class="primary" bindtap="refresh">重新加载</button></view>
  <block wx:else>
@@ -11,8 +11,9 @@
   <view wx:elif="{{showMoreHint}}" class="state"><view class="state-title">当前分类已加载订单中暂无匹配</view><view>可加载更多继续查看</view></view>
   <block wx:for="{{displayItems}}" wx:key="key">
    <view wx:if="{{item.kind==='SHARE'}}" class="order-card share-card">
-    <view class="header"><text class="date">{{item.createdAtText}}</text><text class="share-badge">分享单</text><text class="status">{{item.statusLabel}}</text></view>
-    <view class="goods"><view class="snapshot-icon"></view><view class="goods-body"><view class="name">{{item.productName}}</view><view class="hint">填写金额 ¥{{item.amountInputText}}</view><view wx:if="{{item.requestedColor||item.requestedSize}}" class="hint">颜色 {{item.requestedColor}} · 尺码 {{item.requestedSize}}</view><view wx:if="{{item.remark}}" class="hint">备注：{{item.remark}}</view></view></view>
+    <view class="header"><text class="date">{{item.createdAtText}}</text><text class="share-badge">分享单</text><text class="status {{item.category==='REVIEW'?'review':''}}">{{item.statusLabel}}</text></view>
+   <view wx:if="{{item.category==='REVIEW'}}" class="review-note">付款核实中，请勿重复付款</view>
+    <view class="goods"><view class="snapshot-icon"></view><view class="goods-body"><view class="name">{{item.productName}}</view><view class="hint">{{item.quantity}} 件 · 约定总额 ¥{{item.amountInputText}}</view><view wx:if="{{item.requestedColor||item.requestedSize}}" class="hint">颜色 {{item.requestedColor}} · 尺码 {{item.requestedSize}}</view><view wx:if="{{item.remark}}" class="hint">备注：{{item.remark}}</view></view></view>
     <view wx:if="{{item.amountApprovedText}}" class="amount"><text>审核金额（含运费 ¥{{item.freightText}}）</text><text class="price">¥{{item.payableText}}</text></view>
     <view wx:if="{{item.status==='PENDING_PAYMENT'&&item.paymentDeadlineText}}" class="hint warn">待付款：请在 {{item.paymentDeadlineText}} 前完成付款，逾期本单将过期。</view>
     <view wx:elif="{{item.status==='PENDING_PAYMENT'}}" class="hint warn">待付款：付款成功后商家才审核处理，请在时限内完成付款。</view>
@@ -30,12 +31,13 @@
      <button wx:if="{{item.salesOrderNo}}" class="ghost-btn" data-no="{{item.salesOrderNo}}" bindtap="openFormal">查看正式订单</button>
      <button wx:if="{{item.canConfirmPrice}}" class="detail-btn" data-id="{{item.id}}" data-accept="true" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">确认新价格</button>
      <button wx:if="{{item.canConfirmPrice}}" class="ghost-btn" data-id="{{item.id}}" data-accept="false" disabled="{{shareBusyId!=null}}" bindtap="confirmPrice">拒绝改价</button>
-     <button wx:if="{{item.canPay}}" class="detail-btn" data-id="{{item.id}}" disabled="{{shareBusyId!=null}}" bindtap="payShare">去付款 ¥{{item.amountDueText}}</button>
+     <button wx:if="{{item.canPay&&item.category!=='REVIEW'}}" class="detail-btn" data-id="{{item.id}}" disabled="{{shareBusyId!=null}}" bindtap="payShare">去付款 ¥{{item.amountDueText}}</button>
      <button wx:if="{{item.canCancel&&!item.canConfirmPrice}}" class="ghost-btn" data-id="{{item.id}}" disabled="{{shareBusyId!=null}}" bindtap="cancelShare">取消本单</button>
     </view>
    </view>
   <view wx:else class="order-card" data-no="{{item.orderNo}}" bindtap="openOrder">
-   <view class="header"><text class="date">{{item.dateText}}</text><text class="status">{{item.statusLabel}}</text></view>
+   <view class="header"><text class="date">{{item.dateText}}</text><text class="status {{item.category==='REVIEW'?'review':''}}">{{item.statusLabel}}</text></view>
+   <view wx:if="{{item.category==='REVIEW'}}" class="review-note">付款核实中，请勿重复付款</view>
    <view class="number">订单号 {{item.orderNo}}</view>
    <view class="goods"><view class="snapshot-icon"></view><view class="goods-body"><view class="name">{{item.productName||'订单商品'}}</view><view class="hint">{{item.styleCode}} {{item.skuCode}}</view><view class="hint">共 {{item.lineCount}} 种 · {{item.totalQuantity}} 件</view></view></view>
    <view class="amount"><text>订单应付（含运费）</text><text class="price">¥{{item.payableText}}</text></view>

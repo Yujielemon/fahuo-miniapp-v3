@@ -1,9 +1,15 @@
 const {searchProducts}=require('../../api/product')
 const {normalize,history,remember,clearHistory,payload,productUrl}=require('../../utils/catalog')
 const {currentMotionLevel,shouldAnimate,skeletonItems}=require('../../utils/motion')
+// 首页跳转参数先解码再限制长度，输入框和历史记录保留原文。
+function routeKeyword(q) {
+  if (typeof q !== 'string') return ''
+  try { return normalize(decodeURIComponent(q)) }
+  catch (_) { return normalize(q) }
+}
 Page({
  data:{keyword:'',loading:false,searched:false,error:'',products:[],history:[],skeleton:[],skeletonStatic:false,cardFx:false},
- onLoad(options){const level=currentMotionLevel();this.setData({history:history(),keyword:normalize(options.q),skeleton:skeletonItems(4),skeletonStatic:!shouldAnimate(level,'skeleton'),cardFx:shouldAnimate(level,'entrance')});if(this.data.keyword)this.onSearch()},
+ onLoad(options){const level=currentMotionLevel();this.setData({history:history(),keyword:routeKeyword(options && options.q),skeleton:skeletonItems(4),skeletonStatic:!shouldAnimate(level,'skeleton'),cardFx:shouldAnimate(level,'entrance')});if(this.data.keyword)this.onSearch()},
  onShow(){this.setData({history:history()})},
  onPullDownRefresh(){const done=()=>wx.stopPullDownRefresh();if(normalize(this.data.keyword)&&!this.data.loading)this.onSearch().finally(done);else done()},
  onUnload(){this._seq=(this._seq||0)+1},
@@ -13,7 +19,7 @@ Page({
  clearRecent(){clearHistory();this.setData({history:[]})},
  async onSearch(){
    const q=normalize(this.data.keyword)
-   if(!q){wx.showToast({title:'请输入商品编号',icon:'none'});return}
+   if(!q){wx.showToast({title:'请输入商品名、款式或规格编号',icon:'none'});return}
    if(this.data.loading)return
    const seq=(this._seq||0)+1;this._seq=seq
    this.setData({keyword:q,loading:true,error:'',products:[],searched:false})

@@ -105,7 +105,7 @@ test('V7-035/036 money, tabs, partial shipment, unknown category', () => {
   assert.equal(currencySymbol('USD'), '$')
   const { tabs, decorate } = require(root + '/utils/order-list')
   assert.deepEqual(tabs.map(t => t.key),
-    ['ALL', 'UNPAID', 'WAIT_SHIP', 'SHIPPED', 'AFTERSALE', 'COMPLETED', 'CLOSED', 'REVIEW'])
+    ['ALL', 'UNPAID', 'WAIT_SHIP', 'SHIPPED', 'AFTERSALE'])
   const partial = decorate({ orderNo: 'A', cursor: '1', category: 'SHIPPED', fulfillmentStatus: 'PARTIALLY_SHIPPED', payableAmount: 1 })
   assert.equal(partial.statusLabel, '部分发货')
   const unknown = decorate({ orderNo: 'B', cursor: '2', category: 'NEW_KIND', payableAmount: 1 })

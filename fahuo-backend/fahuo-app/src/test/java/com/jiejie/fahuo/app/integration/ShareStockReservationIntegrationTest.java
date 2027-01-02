@@ -232,6 +232,55 @@ class ShareStockReservationIntegrationTest {
     }
 
     @Test
+    void multipleUnitsReserveReplayAndConvertAtTheAgreedTotal() {
+        Fixture f = fixture(4);
+        ConsumerPrincipal p = customer(f, 1);
+        java.util.function.IntFunction<ShareOrderService.SubmitCommand> request = qty ->
+                new ShareOrderService.SubmitCommand(f.shareCode(), new BigDecimal("12.00"),
+                        f.skuId(), null, "multi-key-01", null, "MANUAL", "张三", "13800138000",
+                        "浙江省", "杭州市", "西湖区", "测试路1号", null, qty);
+        for (int bad : new int[]{0, 1000, 5})
+            assertThrows(BusinessException.class, () -> f.share().submit(p, request.apply(bad)));
+        assertEquals(0L, reserved(f));
+        var order = f.share().submit(p, request.apply(3)).order();
+        assertEquals(3, order.quantity());
+        assertTrue(f.share().submit(p, request.apply(3)).duplicate());
+        assertEquals("SHARE_ORDER_REQUEST_CONFLICT", assertThrows(BusinessException.class,
+                () -> f.share().submit(p, request.apply(2))).getCode());
+        assertEquals(3L, reserved(f));
+        f.sharePayments().mockPaySuccess(p, order.id());
+        assertThrows(BusinessException.class, () -> f.share().review(f.merchantId(), f.actorId(),
+                order.id(), new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
+                new BigDecimal("11.99"), BigDecimal.ZERO, null)));
+        var reviewed = f.share().review(f.merchantId(), f.actorId(), order.id(),
+                new ShareOrderService.ReviewCommand("APPROVE", f.skuId(),
+                        new BigDecimal("12.00"), BigDecimal.ZERO, null));
+        assertEquals(1L, onHand(f));
+        assertEquals(0L, reserved(f));
+        assertEquals(1L, f.jdbc().queryForObject(
+                "SELECT COUNT(*) FROM sales_order_item WHERE order_id=? AND quantity=3 AND unit_price=4 AND line_amount=12",
+                Long.class, reviewed.salesOrderId()).longValue());
+    }
+
+    @Test
+    void savedAddressMustMatchWhatWasConfirmedAndReplayUsesOrderSnapshot() {
+        Fixture f = fixture(4);
+        ConsumerPrincipal p = customer(f, 1);
+        long first = submit(f, p, "address-seed").order().id();
+        Long addressId = f.jdbc().queryForObject("SELECT address_id FROM share_order WHERE id=?", Long.class, first);
+        java.util.function.Function<String, ShareOrderService.SubmitCommand> request = key ->
+                new ShareOrderService.SubmitCommand(f.shareCode(), new BigDecimal("12.00"),
+                        f.skuId(), null, key, addressId, null, "张三", "13800138000",
+                        "浙江省", "杭州市", "西湖区", "测试路1号", null, 1);
+        f.share().submit(p, request.apply("address-first"));
+        f.jdbc().update("UPDATE customer_address SET detail_address='新地址' WHERE id=?", addressId);
+        assertTrue(f.share().submit(p, request.apply("address-first")).duplicate());
+        assertEquals("SHARE_ADDRESS_CHANGED", assertThrows(BusinessException.class,
+                () -> f.share().submit(p, request.apply("address-second"))).getCode());
+        assertEquals(2L, reserved(f));
+    }
+
+    @Test
     void submitPayReviewConvertDeductsExactlyOnce() {
         Fixture f = fixture(2);
         ConsumerPrincipal p = customer(f, 1);

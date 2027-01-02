@@ -1,4 +1,4 @@
-<view class="page fx-page">
+<view class="page fx-page {{cartSubmitting?'busy':''}}">
  <view wx:if="{{loading}}" class="{{skeletonStatic?'fx-skeleton-static':''}}" aria-label="正在加载商品"><view class="fx-skel product-skel-gallery"></view><view class="card"><view class="fx-skel fx-skel-line price"></view><view class="fx-skel fx-skel-line"></view><view class="fx-skel fx-skel-line short"></view></view></view>
  <view wx:elif="{{error}}" class="state"><view>{{error}}</view><button class="retry fx-btn" hover-class="fx-ripple" bindtap="retry">重新加载</button></view>
  <block wx:elif="{{product}}">
@@ -11,7 +11,10 @@
   </view>
   <view class="card summary">
    <view wx:if="{{activityNotice}}" class="activity-notice">{{activityNotice}}</view>
-   <view wx:if="{{priceLoading}}" class="hint">正在获取当前规格报价及库存…</view>
+   <block wx:if="{{priceLoading}}">
+    <view wx:if="{{pricePreview}}" class="price-row"><text class="price">¥{{pricePreview.unit}}</text><text class="tag">更新中</text></view>
+    <view wx:else class="hint">正在获取当前规格报价及库存…</view>
+   </block>
    <view wx:elif="{{priceQuote}}" class="price-row"><text class="price">¥{{displayUnitPrice||priceQuote.unitPriceText}}</text><text class="tag">{{priceQuote.priceSourceLabel}}</text></view>
    <view wx:elif="{{priceError}}" class="error">{{priceError}}<button class="retry-quote" disabled="{{priceLoading||cartSubmitting}}" loading="{{priceLoading}}" bindtap="refreshQuote">重新获取价格</button></view>
    <view wx:else class="hint">请选择具体规格查看价格</view>
@@ -35,13 +38,18 @@
     <view wx:if="{{selectedSku}}" class="selected"><view class="code-row"><text>已选：{{selectedSku.skuCode}}</text><text class="link" data-code="{{selectedSku.skuCode}}" bindtap="copyCode">复制</text></view><view wx:for="{{extraSpecs}}" wx:key="index" class="detail-row"><text>{{item.label}}</text><text>{{item.value}}</text></view></view>
     <view wx:else class="hint">请选择具体规格编号</view>
     <view class="stock"><text wx:if="{{stockError}}" class="error">{{stockError}}</text><button wx:if="{{stockError}}" class="retry-quote" disabled="{{priceLoading||cartSubmitting}}" loading="{{priceLoading}}" bindtap="refreshQuote">重新获取库存</button><text wx:elif="{{stockLevel==='SOLD_OUT'}}" class="error">当前规格已售罄</text><text wx:elif="{{quantityAvailable===false}}" class="error">{{stockLabel}}，所选数量超过当前可售范围，请减少数量</text><text wx:else>{{stockLabel}}</text></view>
-    <view class="qty-row"><view><view class="label">购买数量</view><view class="hint">以提交订单时库存为准</view></view><view class="stepper"><button data-delta="-1" disabled="{{cartSubmitting||!selectedSku||quantity<=1}}" bindtap="changeQuantity">−</button><text>{{quantity}}</text><button data-delta="1" disabled="{{cartSubmitting||!selectedSku||stockLevel==='SOLD_OUT'||quantity>=999}}" bindtap="changeQuantity">+</button></view></view>
-    <view wx:if="{{priceQuote}}" class="subtotal">商品小计（不含运费）<text>¥{{displayLineAmount||priceQuote.lineAmountText}}</text></view>
+    <view class="qty-row"><view><view class="label">购买数量</view><view class="hint">以提交订单时库存为准</view></view><view class="stepper"><button class="{{quantity<=1?'limit':''}}" data-delta="-1" disabled="{{cartSubmitting||!selectedSku||quantity<=1}}" bindtap="changeQuantity">−</button><text>{{quantity}}</text><button class="{{stockLevel==='SOLD_OUT'||quantity>=999?'limit':''}}" data-delta="1" disabled="{{cartSubmitting||!selectedSku||stockLevel==='SOLD_OUT'||quantity>=999}}" bindtap="changeQuantity">+</button></view></view>
+    <view class="subtotal">
+     <view>{{pricePreview?'预估小计':'商品小计'}}（不含运费）</view>
+     <text wx:if="{{pricePreview}}">¥{{pricePreview.amount}}</text>
+     <text wx:elif="{{priceQuote}}">¥{{displayLineAmount||priceQuote.lineAmountText}}</text>
+     <text wx:else>—</text>
+    </view>
    </block>
   </view>
   <view class="card notice">库存状态仅供参考，非库存锁定。价格、库存及运费以订单确认时后端校验为准。</view>
   <view wx:if="{{product.detailContent||product.images.length}}" class="card detail"><view class="section-title">商品详情</view><rich-text wx:if="{{product.detailContent}}" nodes="{{product.detailContent}}"/><image wx:for="{{product.images}}" wx:key="id" class="detail-photo" src="{{item.imageUrl}}" mode="widthFix" lazy-load="{{true}}" data-url="{{item.imageUrl}}" bindtap="previewImage"/></view>
   <view wx:if="{{fly}}" class="fx-fly-x" style="{{fly.styleX}}"><view class="fx-fly-y" style="{{fly.styleY}}"><image wx:if="{{fly.img}}" class="fx-fly-img" src="{{fly.img}}" mode="aspectFill"/><view wx:else class="fx-fly-img"></view></view></view>
-  <view class="bottom-actions fx-glass"><button class="go-cart" disabled="{{cartSubmitting}}" bindtap="goCart">购物车<text wx:if="{{cartBadge>0}}" class="cart-badge {{badgeBounce?'fx-badge-bounce':''}}">{{cartBadge>99?'99+':cartBadge}}</text></button><button class="share fx-btn" hover-class="fx-ripple" open-type="share">分享</button><button class="add fx-btn" hover-class="fx-ripple" disabled="{{!canBuy||priceLoading||cartSubmitting}}" loading="{{cartSubmitting}}" bindtap="addToCart">加入购物车</button><button class="buy fx-btn" hover-class="fx-ripple" disabled="{{!canBuy||priceLoading||cartSubmitting}}" bindtap="buyNow">立即购买</button></view>
+  <view class="bottom-actions fx-glass"><button class="go-cart" disabled="{{cartSubmitting}}" bindtap="goCart">购物车<text wx:if="{{cartBadge>0}}" class="cart-badge {{badgeBounce?'fx-badge-bounce':''}}">{{cartBadge>99?'99+':cartBadge}}</text></button><button class="share fx-btn" hover-class="fx-ripple" open-type="share">分享</button><button class="add fx-btn" hover-class="fx-ripple" disabled="{{!canBuy||priceLoading||cartSubmitting}}" loading="{{cartSubmitting&&!buySubmitting}}" bindtap="addToCart">加入购物车</button><button class="buy fx-btn" hover-class="fx-ripple" disabled="{{!canBuy||priceLoading||cartSubmitting}}" bindtap="buyNow">{{buySubmitting?'结算中…':'立即购买'}}</button></view>
  </block>
 </view>

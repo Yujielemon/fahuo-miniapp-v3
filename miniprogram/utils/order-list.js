@@ -1,4 +1,4 @@
-const tabs=[['ALL','全部'],['UNPAID','待付款'],['WAIT_SHIP','待发货'],['SHIPPED','已发货'],['AFTERSALE','退款/售后'],['COMPLETED','已完成'],['CLOSED','已关闭'],['REVIEW','付款核实']].map(([key,label])=>({key,label}))
+const tabs=[['ALL','全部'],['UNPAID','待付款'],['WAIT_SHIP','待发货'],['SHIPPED','已发货'],['AFTERSALE','售后']].map(([key,label])=>({key,label}))
 const categoryLabels={ALL:'全部',UNPAID:'待付款',WAIT_SHIP:'待发货',SHIPPED:'已发货',AFTERSALE:'退款/售后',COMPLETED:'已完成',CLOSED:'已关闭',REVIEW:'付款核实',OTHER:'其他'}
 const filter=v=>tabs.some(t=>t.key===v)?v:'ALL'
 // Full-precision sort key: keep seconds and fractional seconds so two
@@ -140,4 +140,15 @@ function buildDisplay(items,shareOrders,filterKey){
  })
 }
 function summary(raw){return tabs.map(t=>({...t,count:Number.isSafeInteger(raw?.[t.key])&&raw[t.key]>=0?raw[t.key]:null}))}
-module.exports={tabs,filter,decorate,merge,mergeShares,summary,buildDisplay}
+// Converted shares are already included in the server's formal counts.
+function badges(counts,shares,partial){
+ const result={}
+ for(const key of ['UNPAID','WAIT_SHIP']){
+  let n=counts?.[key]
+  if(!Number.isSafeInteger(n)||n<0)continue
+  for(const share of shares)if(!share.salesOrderNo&&shareCategory(share)===key)n++
+  if(n)result[key]=n>99?'99+':String(n)+(partial?'+':'')
+ }
+ return result
+}
+module.exports={badges,tabs,filter,decorate,merge,mergeShares,summary,buildDisplay}
