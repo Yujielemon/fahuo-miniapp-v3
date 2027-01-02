@@ -75,10 +75,7 @@ class OrderExportEligibilityIntegrationTest {
     private Fixture fixture() {
         JdbcTemplate jdbc = new JdbcTemplate(new DriverManagerDataSource(
                 MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword()));
-        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
-                .cleanDisabled(false).load().clean();
-        Flyway.configure().dataSource(jdbc.getDataSource()).locations("classpath:db/migration")
-                .load().migrate();
+        TestSchemaTemplate.reset(MYSQL, jdbc);
 
         jdbc.update("INSERT INTO sys_merchant(merchant_code,merchant_name) VALUES('export-it','导出测试商家')");
         long merchantId = jdbc.queryForObject(
