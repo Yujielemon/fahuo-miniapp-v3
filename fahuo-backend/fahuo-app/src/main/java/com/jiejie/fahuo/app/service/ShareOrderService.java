@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.jiejie.fahuo.auth.model.ConsumerPrincipal;
 import com.jiejie.fahuo.common.exception.BusinessException;
+import com.jiejie.fahuo.product.StockLevel;
 import com.jiejie.fahuo.system.service.OperationLogService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -208,7 +209,9 @@ public class ShareOrderService {
             return new LandingView(code, "DISABLED", null, null, List.of(), null);
         long merchantId = principal.merchantId();
         var options = productOptions(merchantId, (Long) row[6]).stream()
-                .map(v -> new Variant(v.skuId(), v.colorName(), v.sizeName(), v.availableQuantity() > 0))
+                .map(v -> new Variant(v.skuId(), v.colorName(), v.sizeName(),
+                        v.availableQuantity() > 0,
+                        StockLevel.of(v.availableQuantity(), v.stockThreshold())))
                 .toList();
         return new LandingView(code, "ENABLED",
                 row[2] != null ? (String) row[2] : (String) row[4],
@@ -567,7 +570,7 @@ public class ShareOrderService {
                 .map(v -> new SkuOption(v.skuId(), v.skuCode(), v.colorName(),
                         v.sizeName(),
                         v.availableQuantity() + held.getOrDefault(v.skuId(), 0L),
-                        v.referencePrice()))
+                        v.referencePrice(), v.stockThreshold()))
                 .toList();
     }
 
@@ -601,13 +604,19 @@ public class ShareOrderService {
                          JOIN warehouse w ON w.merchant_id=i.merchant_id
                            AND w.id=i.warehouse_id AND w.status=1
                          WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0),
-                       COALESCE(s.base_price,p.base_price)
+                       COALESCE(s.base_price,p.base_price),
+                       (SELECT MIN(i.warning_qty)
+                         FROM inventory i
+                         JOIN warehouse w ON w.merchant_id=i.merchant_id
+                           AND w.id=i.warehouse_id AND w.status=1
+                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id)
                 FROM product_sku s
                 JOIN product p ON p.merchant_id=s.merchant_id AND p.id=s.product_id AND p.deleted=0
                 WHERE s.merchant_id=? AND s.product_id=? AND s.deleted=0 AND s.status=1
                 ORDER BY s.sort_order ASC, s.id ASC
                 """, (r, n) -> new SkuOption(r.getLong(1), r.getString(2), r.getString(3),
-                        r.getString(4), r.getLong(5), r.getBigDecimal(6)), merchantId, productId);
+                        r.getString(4), r.getLong(5), r.getBigDecimal(6),
+                        r.getObject(7, Long.class)), merchantId, productId);
     }
 
     /**
@@ -1338,7 +1347,10 @@ public class ShareOrderService {
                            String shareCode, String title, String imageUrl, String status,
                            LocalDateTime expireAt, String sharePath, long orderCount,
                            long pendingCount, LocalDateTime createdAt) {}
-    public record Variant(long skuId, String colorName, String sizeName, boolean available) {}
+    // Consumer variant: availability boolean for selection plus the
+    // display tier (V7-028); never the exact sellable quantity.
+    public record Variant(long skuId, String colorName, String sizeName, boolean available,
+                          StockLevel stockLevel) {}
     /**
      * Landing payload. {@code existingOrder} is a retained contract
      * field that is always {@code null}: reopening a share link always
@@ -1382,8 +1394,11 @@ public class ShareOrderService {
     }
     public record ReviewCommand(String action, Long skuId, BigDecimal amountApproved,
                                 BigDecimal freight, String reviewRemark) {}
+    // Admin review option (exact quantity is staff-facing); the manual
+    // display threshold only feeds the consumer Variant tier.
     public record SkuOption(long skuId, String skuCode, String colorName, String sizeName,
-                            long availableQuantity, BigDecimal referencePrice) {}
+                            long availableQuantity, BigDecimal referencePrice,
+                            @com.fasterxml.jackson.annotation.JsonIgnore Long stockThreshold) {}
     public record AdminShareOrderView(long id, String status, long shareLinkId, String shareCode,
                                       long productId, String productName, String styleCode,
                                       String coverImageUrl, String visibility, Long skuId,

@@ -55,7 +55,7 @@ function reset(t) {
 const httpError = (statusCode, code, message) => Object.assign(new Error(message), { statusCode, code })
 
 // ---------- cart ----------
-const cartRow = { itemId: 2, productId: 1, skuId: 3, quantity: 1, selected: true, sellable: true, priceAvailable: true, availableQuantity: 5, unitPrice: 8, lineAmount: 8, priceSource: 'SKU_BASE', colorName: '红', sizeName: 'S' }
+const cartRow = { itemId: 2, productId: 1, skuId: 3, quantity: 1, selected: true, sellable: true, priceAvailable: true, stockLevel:'LOW_STOCK',stockAvailable:true, unitPrice: 8, lineAmount: 8, priceSource: 'SKU_BASE', colorName: '红', sizeName: 'S' }
 const cartData = items => ({ items, itemCount: items.length, selectedItemCount: items.filter(x => x.selected).length, selectedQuantity: items.filter(x => x.selected).reduce((s, x) => s + x.quantity, 0), selectedStockAvailable: true, selectedPriceAvailable: true, selectedAmount: 8, pricingStatus: 'READY' })
 
 test('cart: definitive business rejection keeps readable cart and explicit reason, blocks writes until reload', async () => {
@@ -131,12 +131,12 @@ test('cart: account switch never shows old cart, during load or after a rejected
 // ---------- product keyed add ----------
 async function productPage(addImpl) {
   const prod = require(root + '/api/product'), price = require(root + '/api/pricing'), cart = require(root + '/api/cart')
-  prod.getSku = id => Promise.resolve(ok({ id, productId: 1, availableQuantity: 5 }))
+  prod.getSku = id => Promise.resolve(ok({ id, productId: 1, stockLevel:'LOW_STOCK',quantityAvailable:true }))
   price.quotePrices = items => Promise.resolve(ok({ items: [{ productId: 1, skuId: items[0].skuId, quantity: items[0].quantity, priceAvailable: true, unitPrice: 8, lineAmount: 8 * items[0].quantity }] }))
   cart.addCartItem = addImpl
   cart.prepareBuyNow = () => Promise.resolve(ok({ items: [{ skuId: 3, quantity: 1, selected: true, livestreamActivityId: null }] }))
   const p = page('/pages/product/index.js')
-  p.data.product = { id: 1, images: [] }; p.data.skus = [{ id: 3, colorName: '红', sizeName: 'S', availableQuantity: 5 }]
+  p.data.product = { id: 1, images: [] }; p.data.skus = [{ id: 3, colorName: '红', sizeName: 'S', stockLevel:'LOW_STOCK' }]
   p._hidden = false
   await p.selectSku({ currentTarget: { dataset: { id: 3 } } })
   return p

@@ -1,26 +1,30 @@
+const {stockLevelOf,stockLabel,bestLevel}=require('./stock-level')
 const norm=v=>typeof v==='string'?v:''
-const stock=s=>s&&Number.isInteger(s.availableQuantity)&&s.availableQuantity>=0?Math.min(999,s.availableQuantity):null
+// Tier only (V7-028): consumers never see the exact sellable quantity.
+const stock=s=>stockLevelOf(s)
+const hasStock=s=>stock(s)==='IN_STOCK'||stock(s)==='LOW_STOCK'
 const unique=(items,key)=>[...new Set(items.map(s=>norm(s[key])))]
 const same=(s,color,size)=>norm(s.colorName)===color&&norm(s.sizeName)===size
 function options(skus,key,subset){
  return unique(skus,key).map(value=>{
   const rows=subset.filter(s=>norm(s[key])===value)
-  return {value,label:value|| (key==='colorName'?'未标注颜色':'未标注尺码'),disabled:!rows.length,soldOut:rows.length>0&&rows.every(s=>stock(s)===0)}
+  const level=bestLevel(rows)
+  return {value,label:value|| (key==='colorName'?'未标注颜色':'未标注尺码'),disabled:!rows.length,soldOut:level==='SOLD_OUT',stockLevel:level,stockLabel:stockLabel(level)}
  })
 }
 function selection(skus,color,size,preferred){
  // 只展示实际存在的颜色/尺码组合：不存在的尺码直接隐藏，不再灰色占位
  if(skus.length&&!skus.some(s=>norm(s.colorName)===color)){
-  const first=skus.find(s=>stock(s)>0)||skus[0]
+  const first=skus.find(hasStock)||skus[0]
   color=norm(first.colorName)
  }
  const colorRows=skus.filter(s=>norm(s.colorName)===color)
  if(colorRows.length&&!colorRows.some(s=>norm(s.sizeName)===size)){
   // 切换颜色后当前尺码不存在：自动选中该颜色第一个可用尺码
-  const first=colorRows.find(s=>stock(s)>0)||colorRows[0]
+  const first=colorRows.find(hasStock)||colorRows[0]
   size=norm(first.sizeName)
  }
- const candidates=skus.filter(s=>same(s,color,size))
+ const candidates=skus.filter(s=>same(s,color,size)).map(s=>({...s,stockLevel:stock(s),stockLabel:stockLabel(stock(s))}))
  const selectedSku=candidates.find(s=>String(s.id)===String(preferred))||(candidates.length===1?candidates[0]:null)
  const colors=options(skus,'colorName',skus).filter(x=>!x.disabled)
  const sizes=options(colorRows,'sizeName',colorRows).filter(x=>!x.disabled)
@@ -28,7 +32,7 @@ function selection(skus,color,size,preferred){
   showColors:colors.length>1||colors.some(x=>x.value!==''),showSizes:sizes.length>1||sizes.some(x=>x.value!=='')}
 }
 function initial(skus,requested){
- const first=requested||skus.find(s=>stock(s)>0)||skus[0]
+ const first=requested||skus.find(hasStock)||skus[0]
  if(!first)return selection(skus,'','',null)
  return selection(skus,norm(first.colorName),norm(first.sizeName),requested?requested.id:null)
 }
@@ -54,4 +58,4 @@ function quoteMatches(line,productId,skuId,quantity,activityId){
  return !!line&&String(line.productId)===String(productId)&&String(line.skuId)===String(skuId)&&Number(line.quantity)===quantity&&scope(line.livestreamActivityId)===scope(activityId)
 }
 const money=v=>v!=null&&v!==''&&Number.isFinite(Number(v))&&Number(v)>=0
-module.exports={norm,stock,selection,initial,gallery,extra,quoteMatches,money}
+module.exports={norm,stock,hasStock,selection,initial,gallery,extra,quoteMatches,money}

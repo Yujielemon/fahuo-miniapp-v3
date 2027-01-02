@@ -7,6 +7,7 @@ import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteItemCommand;
 import com.jiejie.fahuo.product.ProductCatalogService;
 import com.jiejie.fahuo.product.SchemeEPricingService;
+import com.jiejie.fahuo.product.StockLevel;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -149,10 +150,12 @@ class V7NightBPublicQuoteShareMysqlTest {
                 .filter(s -> s.id() == publicSku2Id).findFirst().orElseThrow().specificationJson();
         assertTrue(arrayForm.contains("网布"), arrayForm);
         assertFalse(arrayForm.contains("内部进价"), arrayForm);
-        // Exact sellable quantity stays as-is this batch (tiering is a
-        // pending product decision): 7 on hand - 2 reserved, capped 999.
-        assertEquals(5, detail.skus().stream()
-                .filter(s -> s.id() == publicSkuId).findFirst().orElseThrow().availableQuantity());
+        // Exact sellable quantity stays internal (V7-028 tiering):
+        // 7 on hand - 2 reserved = 5, shown to consumers as LOW_STOCK.
+        var sku = detail.skus().stream()
+                .filter(s -> s.id() == publicSkuId).findFirst().orElseThrow();
+        assertEquals(5, sku.availableQuantity());
+        assertEquals(StockLevel.LOW_STOCK, sku.stockLevel());
     }
 
     @Test
@@ -259,5 +262,53 @@ class V7NightBPublicQuoteShareMysqlTest {
         assertEquals(1, analytics.rows().size());
         assertEquals(2, analytics.rows().get(0).openedShareCount());
         assertFalse(analytics.rowsTruncated());
+    }
+
+    @Test
+    void stockTierBoundariesManualThresholdAndQuantityValidation() {
+        // Default threshold 20 (warning_qty NULL): 0/1/19/20/21.
+        setStock(0, null);
+        assertEquals(StockLevel.SOLD_OUT, catalog.getSku(publicSkuId).stockLevel());
+        assertFalse(catalog.getSku(publicSkuId, 1).quantityAvailable());
+        setStock(1, null);
+        assertEquals(StockLevel.LOW_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        setStock(19, null);
+        assertEquals(StockLevel.LOW_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        setStock(20, null);
+        assertEquals(StockLevel.LOW_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        setStock(21, null);
+        assertEquals(StockLevel.IN_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        // Manual threshold 10 (inventory.warning_qty) wins: 10 low, 11 in.
+        setStock(10, 10L);
+        assertEquals(StockLevel.LOW_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        setStock(11, 10L);
+        assertEquals(StockLevel.IN_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        // Clearing the manual value restores the default: 11 is low again.
+        setStock(11, null);
+        assertEquals(StockLevel.LOW_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        // Manual 0 is valid: 1 piece is in stock, 0 still sold out.
+        setStock(1, 0L);
+        assertEquals(StockLevel.IN_STOCK, catalog.getSku(publicSkuId).stockLevel());
+        setStock(0, 0L);
+        assertEquals(StockLevel.SOLD_OUT, catalog.getSku(publicSkuId).stockLevel());
+        // Over-quantity validation is separate from the tier: 11 sellable
+        // stays LOW_STOCK while quantity 12 is simply not available.
+        setStock(11, null);
+        assertTrue(catalog.getSku(publicSkuId, 11).quantityAvailable());
+        var over = catalog.getSku(publicSkuId, 12);
+        assertFalse(over.quantityAvailable());
+        assertEquals(StockLevel.LOW_STOCK, over.stockLevel());
+        // Detail payload tiers each SKU by its own sellable quantity.
+        var detail = catalog.getProduct(publicProductId);
+        assertEquals(StockLevel.LOW_STOCK, detail.skus().stream()
+                .filter(s -> s.id() == publicSkuId).findFirst().orElseThrow().stockLevel());
+        assertEquals(StockLevel.SOLD_OUT, detail.skus().stream()
+                .filter(s -> s.id() == publicSku2Id).findFirst().orElseThrow().stockLevel());
+    }
+
+    private void setStock(long available, Long warningQty) {
+        jdbc.update("UPDATE inventory SET on_hand_qty=?,reserved_qty=0,warning_qty=?"
+                + " WHERE merchant_id=? AND sku_id=?",
+                available, warningQty, merchantId, publicSkuId);
     }
 }

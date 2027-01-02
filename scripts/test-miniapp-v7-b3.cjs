@@ -62,7 +62,7 @@ function loginAs(epochBump) {
 test('V7-010 cart/checkout block 51 lines, allow 50', () => {
   const { decorateCart } = require(root + '/utils/cart-safety')
   const cart = n => decorateCart({
-    items: Array.from({ length: n }, (_, i) => ({ itemId: i, skuId: i, selected: true, sellable: true, priceAvailable: true, availableQuantity: 5, quantity: 1, unitPrice: 1, lineAmount: 1 })),
+    items: Array.from({ length: n }, (_, i) => ({ itemId: i, skuId: i, selected: true, sellable: true, priceAvailable: true, stockLevel:'LOW_STOCK',stockAvailable:true, quantity: 1, unitPrice: 1, lineAmount: 1 })),
     selectedItemCount: n, selectedPriceAvailable: true, selectedStockAvailable: true, pricingStatus: 'READY', selectedAmount: n
   })
   assert.equal(cart(50).canCheckout, true)

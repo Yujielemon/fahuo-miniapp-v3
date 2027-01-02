@@ -93,7 +93,7 @@ Page({
  changeQuantity(e){
   const x=this.find(e.currentTarget.dataset.id),delta=Number(e.currentTarget.dataset.delta)
   if(!x||![1,-1].includes(delta))return
-  const n=x.quantity+delta;if(n<1||n>999||(delta>0&&(x.sellable!==true||n>x.availableQuantity)))return
+  const n=x.quantity+delta;if(n<1||n>999||(delta>0&&(x.sellable!==true||x.stockLevel==='SOLD_OUT'||x.stockAvailable===false)))return
   return this.run(()=>api.updateCartItemQuantity(x.itemId,n))
  },
  toggleItem(e){const x=this.find(e.currentTarget.dataset.id);if(x)return this.run(()=>api.updateCartItemSelection(x.itemId,!x.selected))},
@@ -127,7 +127,7 @@ Page({
  toggleActivity(e){this.setData({removeActivity:!!e.detail.value})},
  async saveEdit(){
   const row=this.data.editItem,sku=this.data.editSelection?.selectedSku
-  if(!row||!sku||this.data.mutating||sku.availableQuantity<row.quantity)return
+  if(!row||!sku||this.data.mutating||sku.stockLevel==='SOLD_OUT')return
   const ok=await this.run(()=>api.replaceCartSku(row,sku.id,this.data.removeActivity))
   if(ok){this.closeEdit();wx.showToast({title:'规格已更新，请核对新价格',icon:'none'})}
   else if(this.data.cart)this.setData({editError:this.data.error}) // retained cart: keep panel + reason visible

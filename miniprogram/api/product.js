@@ -15,10 +15,15 @@ function getProduct(productId) {
   })
 }
 
-function getSku(skuId) {
+function getSku(skuId, quantity) {
+  // Tier + whether the picked quantity can be fulfilled (V7-028);
+  // the exact sellable quantity is never returned.
+  const data = {}
+  if (quantity != null) data.quantity = quantity
   return request({
     url: '/skus/' + encodeURIComponent(skuId),
-    method: 'GET'
+    method: 'GET',
+    data
   })
 }
 

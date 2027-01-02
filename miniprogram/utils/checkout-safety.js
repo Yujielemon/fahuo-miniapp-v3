@@ -1,6 +1,7 @@
 const env=require('../config/env')
 const {requestKey,MAX_ORDER_LINES}=require('./cart-safety')
 const {extra}=require('./product-selection')
+const {stockLevelOf,stockLabel}=require('./stock-level')
 function storageKey(owner){
  if(typeof owner!=='string'||!/^\d+:\d+$/.test(owner))throw Error('结算身份无效')
  return 'fahuo_checkout_pending_v1:'+env.apiBaseUrl+':'+owner
@@ -24,7 +25,7 @@ const money=v=>v==null||!Number.isFinite(Number(v))?'待确认':'¥'+Number(v).t
 const labels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
 function decorate(c){
  if(!c||!Array.isArray(c.items)||!Array.isArray(c.addresses)||typeof c.checkoutOwner!=='string')throw Error('结算数据无效')
- return {...c,items:c.items.map(x=>({...x,extraSpecs:extra(x.specificationSnapshot?.specification),priceLabel:money(x.unitPrice),lineLabel:money(x.lineAmount),sourceLabel:labels[x.priceSource]||'实时价格',imageFailed:false})),
+ return {...c,items:c.items.map(x=>({...x,stockLevel:stockLevelOf(x),stockLabel:stockLabel(stockLevelOf(x)),extraSpecs:extra(x.specificationSnapshot?.specification),priceLabel:money(x.unitPrice),lineLabel:money(x.lineAmount),sourceLabel:labels[x.priceSource]||'实时价格',imageFailed:false})),
  itemLabel:money(c.itemAmount),shippingLabel:c.shippingFeeConfigured?Number(c.shippingFee)===0?'免运费':money(c.shippingFee):'待商家配置',payableLabel:money(c.payableAmount),
  overLimit:c.items.length>MAX_ORDER_LINES,
  ready:c.canCreateOrder===true&&c.items.length<=MAX_ORDER_LINES&&!!c.selectedAddress&&typeof c.confirmationFingerprint==='string'&&/^[0-9a-f]{64}$/.test(c.confirmationFingerprint)}

@@ -40,7 +40,7 @@
         <view class="variants">
           <button wx:for="{{link.variants}}" wx:key="skuId" data-id="{{item.skuId}}" bindtap="selectVariant"
             class="variant {{selectedSkuId===item.skuId?'selected':''}}" disabled="{{!item.available || submitting}}">
-            {{item.label}}{{item.available?'':' · 缺货'}}
+            {{item.label}} · {{item.stockLabel}}
           </button>
         </view>
         <view wx:if="{{!link.variants.length}}" class="hint">暂无可选规格，请联系商家</view>

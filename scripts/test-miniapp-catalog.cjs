@@ -63,8 +63,8 @@ test('catalog refresh invalidates stale responses, load more deduplicates and qu
 })
 test('detail honors requested SKU and never falls back when it is unavailable',async()=>{
  const api=require(root+'/api/product'),price=require(root+'/api/pricing')
- api.getProduct=()=>Promise.resolve(ok({id:1,skus:[{id:5,colorName:'黑',sizeName:'S',availableQuantity:2},{id:6,colorName:'白',sizeName:'M',availableQuantity:3}]}))
- api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:3}))
+ api.getProduct=()=>Promise.resolve(ok({id:1,skus:[{id:5,colorName:'黑',sizeName:'S',stockLevel:'LOW_STOCK'},{id:6,colorName:'白',sizeName:'M',stockLevel:'LOW_STOCK'}]}))
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,stockLevel:'LOW_STOCK',quantityAvailable:true}))
  price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:12,lineAmount:12}]}))
  const p=page('/pages/product/index.js')
  p._requestedSkuId='6';await p.loadProduct(1);assert.equal(p.data.selectedSku.id,6)
@@ -73,7 +73,7 @@ test('detail honors requested SKU and never falls back when it is unavailable',a
 
 test('duplicate color/size requires exact SKU, missing combinations cannot match, blank is not wildcard',()=>{
  const s=require(root+'/utils/product-selection')
- const skus=[{id:1,colorName:'黑',sizeName:'M',availableQuantity:3},{id:2,colorName:'黑',sizeName:'M',availableQuantity:2},{id:3,colorName:'白',sizeName:'L',availableQuantity:0},{id:4,colorName:'',sizeName:'M',availableQuantity:1}]
+ const skus=[{id:1,colorName:'黑',sizeName:'M',stockLevel:'LOW_STOCK'},{id:2,colorName:'黑',sizeName:'M',stockLevel:'LOW_STOCK'},{id:3,colorName:'白',sizeName:'L',stockLevel:'SOLD_OUT'},{id:4,colorName:'',sizeName:'M',stockLevel:'LOW_STOCK'}]
  assert.equal(s.initial(skus).selectedSku,null)
  assert.equal(s.selection(skus,'黑','M',2).selectedSku.id,2)
  assert.equal(s.selection(skus,'黑','L',null).selectedSize,'M')
@@ -81,24 +81,24 @@ test('duplicate color/size requires exact SKU, missing combinations cannot match
  assert.equal(s.selection(skus,'白','L',null).colorOptions.find(x=>x.value==='白').soldOut,true)
  assert.equal(s.selection(skus,'','M',null).selectedSku.id,4)
 })
-test('late quote cannot enable another SKU, current stock constrains quantity, quote scope must match',async()=>{
+test('late quote cannot enable another SKU, tier does not cap quantity but server validation does, quote scope must match',async()=>{
  const api=require(root+'/api/product'),price=require(root+'/api/pricing')
  const a=deferred(),b=deferred()
- api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:1}))
- price.quotePrices=items=>items[0].skuId===1?a.promise:b.promise
+ api.getSku=(id,qty)=>Promise.resolve(ok({id,productId:1,stockLevel:'LOW_STOCK',quantityAvailable:qty<=1}))
+ price.quotePrices=items=>items[0].quantity>1?Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:30,lineAmount:30*items[0].quantity}]})):items[0].skuId===1?a.promise:b.promise
  const p=page('/pages/product/index.js')
- p.data.product={id:1,images:[]};p.data.skus=[{id:1,colorName:'红',sizeName:'M',availableQuantity:3},{id:2,colorName:'白',sizeName:'M',availableQuantity:3}]
+ p.data.product={id:1,images:[]};p.data.skus=[{id:1,colorName:'红',sizeName:'M',stockLevel:'LOW_STOCK'},{id:2,colorName:'白',sizeName:'M',stockLevel:'LOW_STOCK'}]
  const first=p.selectSku({currentTarget:{dataset:{id:1}}})
  const second=p.selectSku({currentTarget:{dataset:{id:2}}})
  b.resolve(ok({items:[{productId:1,skuId:2,quantity:1,priceAvailable:true,unitPrice:30,lineAmount:30}]}));await second
  a.resolve(ok({items:[{productId:1,skuId:1,quantity:1,priceAvailable:true,unitPrice:10,lineAmount:10}]}));await first
  assert.equal(p.data.selectedSku.id,2);assert.equal(p.data.priceQuote.unitPriceText,'30.00');assert.equal(p.data.canBuy,true)
- p.changeQuantity({currentTarget:{dataset:{delta:1}}});assert.equal(p.data.quantity,1)
- api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:0}))
+ await p.changeQuantity({currentTarget:{dataset:{delta:1}}});assert.equal(p.data.quantity,2);assert.equal(p.data.stockLevel,'LOW_STOCK');assert.equal(p.data.quantityAvailable,false);assert.equal(p.data.canBuy,false)
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,stockLevel:'SOLD_OUT',quantityAvailable:false}))
  price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:1,priceAvailable:true,unitPrice:30,lineAmount:30}]}))
  // Page captures API functions on load; use a new page instance for new responses.
  const empty=page('/pages/product/index.js');empty.data.product=p.data.product;empty.data.skus=p.data.skus
- await empty.selectSku({currentTarget:{dataset:{id:2}}});assert.equal(empty.data.availableQuantity,0);assert.equal(empty.data.canBuy,false)
+ await empty.selectSku({currentTarget:{dataset:{id:2}}});assert.equal(empty.data.stockLevel,'SOLD_OUT');assert.equal(empty.data.quantityAvailable,false);assert.equal(empty.data.canBuy,false)
  price.quotePrices=()=>Promise.resolve(ok({items:[{productId:1,skuId:99,quantity:1,priceAvailable:true,unitPrice:1,lineAmount:1}]}))
  const wrong=page('/pages/product/index.js');wrong.data.product=p.data.product;wrong.data.skus=p.data.skus
  await wrong.selectSku({currentTarget:{dataset:{id:2}}});assert.equal(wrong.data.priceQuote,null);assert.equal(wrong.data.canBuy,false)
@@ -106,11 +106,11 @@ test('late quote cannot enable another SKU, current stock constrains quantity, q
 test('buy now calls the atomic endpoint once and navigates only for exact selected line',async()=>{
  storage.set('fahuo_consumer_access_token','test-token')
  const api=require(root+'/api/product'),price=require(root+'/api/pricing'),cart=require(root+'/api/cart')
- api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:5}))
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,stockLevel:'LOW_STOCK',quantityAvailable:true}))
  price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:8,lineAmount:8}]}))
  let calls=0;const wait=deferred()
  cart.prepareBuyNow=(id,qty)=>{calls++;assert.equal(id,3);assert.equal(qty,1);return wait.promise}
- const p=page('/pages/product/index.js');p.data.product={id:1};p.data.skus=[{id:3,colorName:'红',sizeName:'S',availableQuantity:5}]
+ const p=page('/pages/product/index.js');p.data.product={id:1};p.data.skus=[{id:3,colorName:'红',sizeName:'S',stockLevel:'LOW_STOCK'}]
  await p.selectSku({currentTarget:{dataset:{id:3}}})
  const first=p.buyNow();await p.buyNow();assert.equal(calls,1)
  wait.resolve(ok({items:[{skuId:3,quantity:1,selected:true,livestreamActivityId:null}]}));await first
@@ -120,25 +120,25 @@ test('buy now calls the atomic endpoint once and navigates only for exact select
 
 test('cart decorates actual prices and refuses invalid or cross-warehouse checkout',()=>{
  const {decorateCart}=require(root+'/utils/cart-safety')
- const row={itemId:1,skuId:3,quantity:2,selected:true,sellable:true,priceAvailable:true,availableQuantity:5,unitPrice:10,lineAmount:20,priceSource:'SKU_BASE'}
+ const row={itemId:1,skuId:3,quantity:2,selected:true,sellable:true,priceAvailable:true,stockLevel:'LOW_STOCK',stockAvailable:true,unitPrice:10,lineAmount:20,priceSource:'SKU_BASE'}
  const cart={items:[row],itemCount:1,selectedItemCount:1,selectedStockAvailable:true,selectedPriceAvailable:true,selectedAmount:20,pricingStatus:'READY'}
  const first=decorateCart(cart,null);assert.equal(first.canCheckout,true)
  const changed=decorateCart({...cart,items:[{...row,unitPrice:15,lineAmount:30,priceSource:'PRODUCT_BASE',activityUnavailable:true}]},first)
  assert.equal(changed.items[0].priceChanged,true);assert.equal(changed.items[0].oldPrice,'10.00')
  assert.equal(decorateCart({...cart,selectedStockAvailable:false},first).canCheckout,false)
- assert.equal(decorateCart({...cart,items:[{...row,availableQuantity:0}]},first).canCheckout,false)
+ assert.equal(decorateCart({...cart,items:[{...row,stockLevel:'SOLD_OUT',stockAvailable:false}]},first).canCheckout,false)
  assert.equal(decorateCart({...cart,items:[{...row,sellable:false}]},first).canCheckout,false)
 })
 test('failed keyed add retries the identical request identifier',async()=>{
  storage.set('fahuo_consumer_access_token','cart-test-token')
  const api=require(root+'/api/product'),price=require(root+'/api/pricing'),cart=require(root+'/api/cart')
- api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:5}))
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,stockLevel:'LOW_STOCK',quantityAvailable:true}))
  price.quotePrices=items=>Promise.resolve(ok({items:[{productId:1,skuId:items[0].skuId,quantity:items[0].quantity,priceAvailable:true,unitPrice:8,lineAmount:8}]}))
  const keys=[]
  cart.addCartItem=(id,qty,activity,key)=>{keys.push(key);return keys.length===1?Promise.reject(Error('network timeout')):Promise.resolve(ok({items:[]}))}
  const prev=wx.showModal;wx.showModal=()=>{}
  try{
-  const p=page('/pages/product/index.js');p.data.product={id:1};p.data.skus=[{id:3,colorName:'红',sizeName:'S',availableQuantity:5}]
+  const p=page('/pages/product/index.js');p.data.product={id:1};p.data.skus=[{id:3,colorName:'红',sizeName:'S',stockLevel:'LOW_STOCK'}]
   await p.selectSku({currentTarget:{dataset:{id:3}}})
   await p.addToCart();await new Promise(r=>setImmediate(r))
   await p.addToCart();await new Promise(r=>setImmediate(r))
@@ -154,7 +154,7 @@ test('cart stale response and mutation failure cannot leave checkout enabled',as
  api.updateCartItemSelection=()=>Promise.reject(Error('network timeout'))
  const p=page('/pages/cart/index.js')
  const old=p.loadCart(),fresh=p.loadCart()
- const row={itemId:2,skuId:3,quantity:1,selected:true,sellable:true,priceAvailable:true,availableQuantity:2,unitPrice:8,lineAmount:8,priceSource:'SKU_BASE'}
+ const row={itemId:2,skuId:3,quantity:1,selected:true,sellable:true,priceAvailable:true,stockLevel:'LOW_STOCK',stockAvailable:true,unitPrice:8,lineAmount:8,priceSource:'SKU_BASE'}
  const cart={items:[row],itemCount:1,selectedItemCount:1,selectedStockAvailable:true,selectedPriceAvailable:true,selectedAmount:8,pricingStatus:'READY'}
  b.resolve(ok(cart));await fresh;a.resolve(ok({...cart,items:[],itemCount:0}));await old
  assert.equal(p.data.cart.items[0].itemId,2)
@@ -345,7 +345,7 @@ test('product detail builds friend and timeline share entries and logs share int
 })
 test('expired livestream activity falls back to a fresh non-activity quote',async()=>{
  const productApi=require(root+'/api/product'),pricing=require(root+'/api/pricing')
- productApi.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:3}))
+ productApi.getSku=id=>Promise.resolve(ok({id,productId:1,stockLevel:'LOW_STOCK',quantityAvailable:true}))
  let calls=0
  pricing.quotePrices=items=>{
   calls++
@@ -353,7 +353,7 @@ test('expired livestream activity falls back to a fresh non-activity quote',asyn
   return Promise.resolve(ok({items:[{productId:1,skuId:5,quantity:1,livestreamActivityId:null,priceAvailable:true,unitPrice:10,lineAmount:10,priceSource:'PRODUCT_BASE',livestreamPrice:null}]}))
  }
  const p=page('/pages/product/index.js')
- p.data.product={id:1,images:[]};p.data.skus=[{id:5,colorName:'黑',sizeName:'M',availableQuantity:3}]
+ p.data.product={id:1,images:[]};p.data.skus=[{id:5,colorName:'黑',sizeName:'M',stockLevel:'LOW_STOCK'}]
  p.data.selectedSku=p.data.skus[0];p.data.selectedColor='黑';p.data.selectedSize='M';p.data.livestreamActivityId='99'
  await p.loadPriceQuote(5,1)
  assert.equal(calls,2)
@@ -684,11 +684,11 @@ test('product price area: activity notice independent, price states mutually exc
 
 test('livestream quote hit, expired fallback, ordinary quote and failure keep price source',async()=>{
  const api=require(root+'/api/product'),price=require(root+'/api/pricing')
- api.getSku=id=>Promise.resolve(ok({id,productId:1,availableQuantity:5}))
+ api.getSku=id=>Promise.resolve(ok({id,productId:1,stockLevel:'LOW_STOCK',quantityAvailable:true}))
  const setup=activityId=>{
   const p=page('/pages/product/index.js')
   p.data.product={id:1,images:[]}
-  p.data.skus=[{id:5,colorName:'红',sizeName:'M',availableQuantity:5}]
+  p.data.skus=[{id:5,colorName:'红',sizeName:'M',stockLevel:'LOW_STOCK'}]
   p.data.selectedSku=p.data.skus[0]
   p.data.selectedColor='红';p.data.selectedSize='M'
   p.data.livestreamActivityId=activityId
