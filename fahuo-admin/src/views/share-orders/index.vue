@@ -26,7 +26,8 @@ const payable = computed(() => {
   return Number.isFinite(amount) && Number.isFinite(freight) ? (amount + freight).toFixed(2) : '—'
 })
 const selectedSku = computed(() => detail.value?.skus?.find(s => s.skuId === review.skuId))
-const reference = computed(() => Number(selectedSku.value?.referencePrice || 0))
+const units = computed(() => detail.value?.quantity ?? 1)
+const reference = computed(() => Math.round(Number(selectedSku.value?.referencePrice || 0) * 100) * units.value / 100)
 const difference = computed(() => (Number(payable.value) - Number(detail.value?.paidAmount)).toFixed(2))
 const priceChanged = computed(() => detail.value != null && Number(payable.value) > Number(detail.value.paidAmount ?? detail.value.amountInput))
 const priceLowered = computed(() => detail.value != null && Number(payable.value) < Number(detail.value.paidAmount ?? detail.value.amountInput))
@@ -62,9 +63,12 @@ async function approve() {
   if (!detail.value) return
   if (busy.value) return
   if (!review.skuId || !selectedSku.value) { ElMessage.warning('请选择实际发货规格（SKU）'); return }
-  if (!selectedSku.value.availableQuantity || selectedSku.value.availableQuantity < 1) { ElMessage.warning('规格缺货，请补货或驳回退款'); return }
+  if (!selectedSku.value.availableQuantity || selectedSku.value.availableQuantity < units.value) { ElMessage.warning('规格缺货，请补货或驳回退款'); return }
   if (Number(payable.value) > 21474836.47) { ElMessage.warning('应付金额超出支付范围'); return }
   if (!validMoney(review.amountApproved, false)) { ElMessage.warning('审核金额须大于 0 且最多两位小数'); return }
+  if (Math.round(Number(review.amountApproved) * 100) % units.value !== 0) {
+    ElMessage.warning('审核商品总额须能按件均分到分，请核对单价和数量'); return
+  }
   if (!validMoney(review.freight, true)) { ElMessage.warning('运费须不小于 0 且最多两位小数'); return }
   if (priceChanged.value && !review.remark.trim()) { ElMessage.warning('应付高于已付须填写原因，消费者确认并补差后生效'); return }
   busy.value = true
@@ -72,8 +76,8 @@ async function approve() {
     const id = detail.value.id
     if (reference.value <= 0 || Number(review.amountApproved) !== reference.value ||
         priceChanged.value || priceLowered.value || !detail.value.skuId) {
-      const base = reference.value > 0 ? '参考价 ¥' + reference.value.toFixed(2) : '未设置参考价'
-      const message = [skuLabel(selectedSku.value), base, '已付 ¥' + detail.value.paidAmount,
+      const base = reference.value > 0 ? '参考总价 ¥' + reference.value.toFixed(2) : '未设置参考价'
+      const message = [skuLabel(selectedSku.value), units.value + ' 件', base, '已付 ¥' + detail.value.paidAmount,
         '含运费应付 ¥' + payable.value, '差额 ¥' + difference.value].join('，')
       const confirmed = await ElMessageBox.confirm(message, '核对发货规格与金额', {
         type: 'warning', confirmButtonText: '确认审核', cancelButtonText: '返回检查',
@@ -125,7 +129,8 @@ onMounted(load)
       <el-table-column label="客户" min-width="150">
         <template #default="{ row }">{{ row.customerNo || '—' }}{{ row.codeStatus === 'TEMPORARY' ? '（临时）' : '' }}</template>
       </el-table-column>
-      <el-table-column label="自填金额" width="120"><template #default="{ row }">¥{{ Number(row.amountInput).toFixed(2) }}</template></el-table-column>
+      <el-table-column prop="quantity" label="件数" width="72" />
+      <el-table-column label="自填总额" width="120"><template #default="{ row }">¥{{ Number(row.amountInput).toFixed(2) }}</template></el-table-column>
       <el-table-column label="已付金额" width="120"><template #default="{ row }">{{ row.paidAmount != null ? '¥' + Number(row.paidAmount).toFixed(2) : '未付款' }}</template></el-table-column>
       <el-table-column label="颜色 / 尺码" min-width="140"><template #default="{ row }">{{ row.requestedColor || '—' }} / {{ row.requestedSize || '—' }}</template></el-table-column>
       <el-table-column prop="remark" label="消费者备注" min-width="160" />
@@ -147,7 +152,8 @@ onMounted(load)
           <el-descriptions-item label="客户编号">{{ detail.customerNo || '—' }}{{ detail.codeStatus === 'TEMPORARY' ? '（临时，付款后保留）' : '' }}</el-descriptions-item>
           <el-descriptions-item label="收货人">{{ detail.address?.recipientName || detail.customerName || '—' }} {{ detail.address?.recipientPhone || detail.address?.phone || '' }}</el-descriptions-item>
           <el-descriptions-item label="地址">{{ [detail.address?.province, detail.address?.city, detail.address?.district, detail.address?.detailAddress].filter(Boolean).join('') || '—' }}（{{ detail.addressSource || '' }}）</el-descriptions-item>
-          <el-descriptions-item label="自填金额">¥{{ Number(detail.amountInput).toFixed(2) }}</el-descriptions-item>
+          <el-descriptions-item label="购买数量">{{ units }} 件</el-descriptions-item>
+          <el-descriptions-item label="自填总额">¥{{ Number(detail.amountInput).toFixed(2) }}</el-descriptions-item>
           <el-descriptions-item label="已付金额">{{ detail.paidAmount != null ? '¥' + Number(detail.paidAmount).toFixed(2) + (detail.paidAt ? '（' + detail.paidAt + '）' : '') : '未付款，不能审核' }}</el-descriptions-item>
           <el-descriptions-item label="消费者选择规格">{{ detail.requestedColor || '—' }} / {{ detail.requestedSize || '—' }}</el-descriptions-item>
           <el-descriptions-item label="消费者备注">{{ detail.remark || '—' }}</el-descriptions-item>
@@ -160,12 +166,12 @@ onMounted(load)
         <el-form v-if="detail.status === 'PENDING_REVIEW' && auth.hasPermission('SHARE_ORDER_REVIEW')" label-width="110px" style="margin-top: 18px">
           <el-form-item label="发货规格" required>
             <el-select v-model="review.skuId" :disabled="detail.skuId != null" placeholder="选择实际发货 SKU" style="width: 100%">
-              <el-option v-for="sku in detail.skus || []"  :key="sku.skuId" :value="sku.skuId" :label="skuLabel(sku)" :disabled="!sku.availableQuantity || sku.availableQuantity < 1" />
+              <el-option v-for="sku in detail.skus || []"  :key="sku.skuId" :value="sku.skuId" :label="skuLabel(sku)" :disabled="!sku.availableQuantity || sku.availableQuantity < units" />
             </el-select>
             <el-alert v-if="!(detail.skus || []).length" title="该商品尚无 SKU，须先补齐规格映射后才能审核通过" type="warning" :closable="false" style="margin-top: 8px" />
           </el-form-item>
-          <el-form-item label="基础参考价">{{ reference > 0 ? '¥' + reference.toFixed(2) : '未设置，请人工核价' }}</el-form-item>
-          <el-form-item label="审核金额" required><el-input v-model="review.amountApproved" placeholder="商品金额"><template #prepend>¥</template></el-input></el-form-item>
+          <el-form-item label="参考总价">{{ reference > 0 ? '¥' + reference.toFixed(2) : '未设置，请人工核价' }}</el-form-item>
+          <el-form-item label="商品总额" required><el-input v-model="review.amountApproved" placeholder="全部件数的金额，不含运费"><template #prepend>¥</template></el-input></el-form-item>
           <el-form-item label="运费" required><el-input v-model="review.freight" placeholder="0 为免运费"><template #prepend>¥</template></el-input></el-form-item>
           <el-form-item label="应付合计"><strong>¥{{ payable }}</strong><span v-if="review.amountApproved">（与已付差额 ¥{{ difference }}）</span><span v-if="priceChanged" style="margin-left: 10px; color: #b45309">高于已付，须消费者确认并补差</span><span v-else-if="priceLowered" style="margin-left: 10px; color: #047857">低于已付，差额自动退回</span></el-form-item>
           <el-form-item label="审核备注"><el-input v-model="review.remark" type="textarea" maxlength="500" placeholder="应付高于已付/驳回时必填原因" /></el-form-item>

@@ -92,8 +92,9 @@ Page({
   onPullDownRefresh() { this.setData({ refreshing:true }); this.refreshCatalog().finally(() => { this.setData({ refreshing:false }); wx.stopPullDownRefresh() }) },
   onReachBottom() { this.loadMore() },
   onInput(e) { this.setData({ keyword:e.detail.value }) },
-  goSearch() {
-    const q = normalize(this.data.keyword)
+  goSearch(e) {
+    const value = e && e.detail && e.detail.value
+    const q = normalize(typeof value === 'string' ? value : this.data.keyword)
     wx.navigateTo({url:'/pages/search/index' + (q ? '?q=' + encodeURIComponent(q) : '')})
   },
   openProduct(e) { const id=e.currentTarget.dataset.id; if(id) wx.navigateTo({url:productUrl(id)}) },

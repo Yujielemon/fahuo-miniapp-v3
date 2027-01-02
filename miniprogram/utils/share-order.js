@@ -46,6 +46,7 @@ function shareOrderView(raw) {
   return {
     converting,
     id: raw.id,
+    quantity: raw.quantity ?? 1,
     shareOrderNo: raw.shareOrderNo || raw.orderNo || (raw.id != null ? String(raw.id) : ''),
     productName: raw.productName || '分享商品',
     coverImageUrl: raw.coverImageUrl || raw.imageUrl || '',
@@ -102,6 +103,7 @@ function linkView(raw) {
   const status = raw.status || (raw.valid === false ? 'DISABLED' : 'ENABLED')
   const valid = raw.valid != null ? !!raw.valid : status === 'ENABLED' || status === 'ACTIVE'
   return {
+    maxQuantity: raw.maxQuantity === 999 ? 999 : 1,
     variants: (Array.isArray(raw.variants) ? raw.variants : []).map(v => ({
       skuId: v.skuId, available: v.available === true && stockLevelOf(v) !== 'SOLD_OUT',
       stockLevel: stockLevelOf(v), stockLabel: stockLabel(stockLevelOf(v)),

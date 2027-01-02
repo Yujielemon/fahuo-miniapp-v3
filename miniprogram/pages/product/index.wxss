@@ -20,3 +20,11 @@
 @media (max-height: 480px) {
   .gallery,.product-skel-gallery{height:72vh}
 }
+
+.busy .bottom-actions button[disabled],.busy .stepper button[disabled]{opacity:1}
+.busy .chip[disabled]{opacity:1;color:#0F172A;background:#E2E8F0}
+.busy .chip.active[disabled]{color:#2563EB;background:#EFF6FF}
+.busy .go-cart[disabled],.busy .stepper button[disabled]{color:#475569;background:#E2E8F0}
+.busy .add[disabled]{color:#2563EB;background:#FFFFFF}
+.busy .buy[disabled]{color:#FFFFFF;background:#2563EB}
+.busy .stepper button.limit[disabled]{opacity:.55}

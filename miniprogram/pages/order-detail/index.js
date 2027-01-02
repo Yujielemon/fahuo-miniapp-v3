@@ -1,6 +1,6 @@
 const { getOrder, startWechatPayment, getPaymentStatus, aftersale, cancelOrder } = require('../../api/order')
 const {getAccessToken,getSessionEpoch}=require('../../utils/request')
-const {payload}=require('../../utils/catalog')
+const {payload,productUrl}=require('../../utils/catalog')
 const env=require('../../config/env')
 const {view,remaining,countdown,validLaunch}=require('../../utils/payment-state')
 const {trackTime}=require('../../utils/shipment')
@@ -41,6 +41,10 @@ function requestWechatPayment(params) {
 }
 
 Page({
+  openProduct(e){
+    const {productId,skuId}=e.currentTarget.dataset
+    if(productId)wx.navigateTo({url:productUrl(productId,skuId)})
+  },
   data: {
     loading: true,
     error: '',

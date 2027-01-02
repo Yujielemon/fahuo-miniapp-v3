@@ -10,33 +10,38 @@
   <block wx:elif="{{link}}">
     <view class="section-card product">
       <image wx:if="{{link.coverImageUrl}}" class="cover" src="{{link.coverImageUrl}}" mode="aspectFill" />
-      <view class="product-name">{{link.productName}}</view>
-      <view class="hint">请填写您确认的商品金额并先付款，付款成功后商家审核金额与运费；多退少补。</view>
+      <view class="product-info"><view class="product-name">{{link.productName}}</view>
+      <view wx:if="{{!displayOrder}}" class="hint">按约定总额预付，商家审核商品金额和运费后多退少补。</view>
+      </view>
     </view>
 
     <view wx:if="{{displayOrder}}" class="section-card">
       <view class="section-heading">{{displayOrder.status === 'PENDING_PAYMENT' ? '待付款' : (submittedOrder ? '提交成功' : '已返回原单')}}</view>
       <view class="row"><text>状态</text><text class="status">{{displayOrder.statusLabel}}</text></view>
       <view wx:if="{{displayOrder.requestedColor || displayOrder.requestedSize}}" class="row"><text>颜色 / 尺码</text><text>{{displayOrder.requestedColor}} / {{displayOrder.requestedSize}}</text></view>
-      <view class="row"><text>填写金额</text><text>¥{{displayOrder.amountInputText}}</text></view>
+      <view class="row"><text>购买数量</text><text>{{displayOrder.quantity}} 件</text></view>
+      <view class="row"><text>约定商品总额</text><text>¥{{displayOrder.amountInputText}}</text></view>
       <view wx:if="{{displayOrder.paidAmountText}}" class="row"><text>已付金额</text><text>¥{{displayOrder.paidAmountText}}</text></view>
       <view wx:if="{{displayOrder.refundAmountText}}" class="row"><text>退款</text><text>¥{{displayOrder.refundAmountText}}（{{displayOrder.refundStatusLabel}}）</text></view>
       <view wx:if="{{displayOrder.customerCode}}" class="row"><text>客户编号</text><text>{{displayOrder.customerCode}}{{displayOrder.codeStatus === 'TEMPORARY' ? '（临时，付款后保留）' : ''}}</text></view>
       <view wx:if="{{displayOrder.status === 'PENDING_PAYMENT'&&displayOrder.paymentDeadlineText}}" class="hint">请在 {{displayOrder.paymentDeadlineText}} 前完成付款，逾期本单将过期。</view>
-      <view wx:if="{{displayOrder.deadlineElapsed}}" class="hint">付款时限已到，请刷新核实本单状态，勿重复下单。</view>
+      <view wx:if="{{displayOrder.deadlineElapsed&&(displayOrder.status==='PENDING_PAYMENT'||displayOrder.status==='PRICE_CONFIRMING'&&displayOrder.priceConfirmed)}}" class="hint">付款时限已到，请刷新核实本单状态，勿重复下单。</view>
       <view wx:if="{{displayOrder.status === 'PENDING_PAYMENT'}}" class="hint">付款成功后才进入商家审核；未付款前商家不会处理本单，请在时限内完成付款。</view>
       <view wx:elif="{{displayOrder.status === 'PENDING_REVIEW'}}" class="hint">已付款，商家审核金额与运费后发货；应付低于已付自动退差额，高于已付需确认补差。</view>
+      <view wx:if="{{displayOrder.amountApprovedText}}" class="row"><text>审核商品总额</text><text>¥{{displayOrder.amountApprovedText}}</text></view>
+      <view wx:if="{{displayOrder.payableText}}" class="row"><text>运费</text><text>¥{{displayOrder.freightText}}</text></view>
       <view wx:if="{{displayOrder.payableText}}" class="row"><text>审核应付（含运费）</text><text>¥{{displayOrder.payableText}}</text></view>
       <view wx:if="{{displayOrder.reviewRemark}}" class="hint">审核说明：{{displayOrder.reviewRemark}}</view>
-      <button wx:if="{{displayOrder.canPay}}" class="primary" loading="{{paying}}" disabled="{{paying}}" bindtap="continuePay">继续付款 ¥{{displayOrder.amountDueText}}</button>
-      <button class="primary" bindtap="goMyShareOrders">查看我的订单</button>
+      <view wx:if="{{displayOrder.status==='PRICE_CONFIRMING'&&!displayOrder.converting}}" class="row difference"><text>需补差额</text><text>¥{{displayOrder.amountDueText}}</text></view>
+      <button wx:if="{{displayOrder.canConfirmPrice}}" class="primary" bindtap="openShareDetail">核对新价格</button>
+      <button wx:if="{{displayOrder.canPay}}" class="primary" loading="{{paying}}" disabled="{{paying}}" bindtap="continuePay">{{displayOrder.status==='PRICE_CONFIRMING'?'支付差额':'继续付款'}} ¥{{displayOrder.amountDueText}}</button>
+      <button class="ghost share" disabled="{{paying}}" bindtap="goMyShareOrders">查看我的订单</button>
+      <button wx:if="{{displayOrder.status==='PENDING_REVIEW'||displayOrder.status==='PAID'||displayOrder.status==='REJECTED'||displayOrder.status==='CANCELLED'||displayOrder.status==='EXPIRED'}}" class="ghost share" disabled="{{submitting||paying}}" bindtap="newOrder">再下一单</button>
     </view>
 
     <block wx:else>
       <view class="section-card">
-        <view class="section-heading">商品金额</view>
-        <view class="amount-row"><text class="yuan">¥</text><input class="amount-input" type="digit" maxlength="12" value="{{amount}}" placeholder="请输入金额" bindinput="inputAmount" /></view>
-        <view class="field-label">选择规格（1 件）</view>
+        <view class="section-heading">选择规格</view>
         <view class="variants">
           <button wx:for="{{link.variants}}" wx:key="skuId" data-id="{{item.skuId}}" bindtap="selectVariant"
             class="variant {{selectedSkuId===item.skuId?'selected':''}}" disabled="{{!item.available || submitting}}">
@@ -44,24 +49,36 @@
           </button>
         </view>
         <view wx:if="{{!link.variants.length}}" class="hint">暂无可选规格，请联系商家</view>
-        <view class="field-label">备注（选填）</view>
-        <textarea class="remark" maxlength="500" value="{{remark}}" placeholder="其他补充说明" bindinput="inputRemark" />
+        <view class="qty-line">
+          <text>购买数量</text>
+          <view class="stepper">
+            <button disabled="{{submitting||quantity<=1}}" data-delta="-1" bindtap="changeQuantity">−</button>
+            <input type="number" maxlength="3" value="{{quantity}}" disabled="{{submitting||link.maxQuantity===1}}" bindinput="inputQuantity" bindblur="changeQuantity" />
+            <button disabled="{{submitting||quantity>=link.maxQuantity}}" data-delta="1" bindtap="changeQuantity">＋</button>
+          </view>
+        </view>
+        <view class="section-heading">约定商品总额（{{quantity}} 件）</view>
+        <view class="amount-row"><text class="yuan">¥</text><input class="amount-input" type="digit" maxlength="12" value="{{amount}}" disabled="{{submitting}}" placeholder="请输入全部商品的总额" bindinput="inputAmount" /></view>
+        <view class="hint">数量变化后，请重新核对总额。</view>
       </view>
 
       <view class="section-card">
-        <view class="section-heading">收货地址</view>
-        <view wx:for="{{addresses}}" wx:key="id" class="address-option {{!manualVisible && selectedAddressId === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="selectAddress">
+        <view class="address-head"><text>收货地址</text>
+          <button wx:if="{{addresses.length}}" class="switch" bindtap="toggleAddresses">{{addressExpanded?'收起':'更换地址 ›'}}</button>
+        </view>
+        <view wx:for="{{addresses}}" wx:key="id" wx:if="{{addressExpanded||(!manualVisible&&selectedAddressId===item.id)}}" class="address-option {{!manualVisible && selectedAddressId === item.id ? 'active' : ''}}" data-id="{{item.id}}" bindtap="selectAddress">
           <view class="address-content">
             <view class="address-recipient">{{item.recipientName}}　{{item.phone}}</view>
             <view class="address-text">{{item.province}}{{item.city}}{{item.district}}{{item.detailAddress}}</view>
           </view>
           <text wx:if="{{item.isDefault}}" class="default-tag">默认</text>
         </view>
-        <view class="address-actions">
+        <view wx:if="{{addressExpanded||!addresses.length||manualVisible}}" class="address-actions">
           <button class="ghost" bindtap="importWechatAddress">从微信导入地址</button>
           <button class="ghost" bindtap="showManual">手动填写地址</button>
         </view>
         <block wx:if="{{manualVisible}}">
+          <view class="hint">手填或微信导入的地址将在提交订单后保存到地址簿。</view>
           <view class="field-label">收货人</view>
           <input class="form-input" data-field="recipientName" maxlength="64" value="{{manual.recipientName}}" placeholder="姓名" bindinput="inputManual" />
           <view class="field-label">联系电话</view>
@@ -77,7 +94,14 @@
         </block>
       </view>
 
-      <button class="primary submit" loading="{{submitting}}" disabled="{{submitting || !selectedSkuId}}" bindtap="submit">提交并付款</button>
+      <view class="section-card">
+        <view class="section-heading">备注（选填）</view>
+        <textarea class="remark" maxlength="500" value="{{remark}}" placeholder="其他补充说明" bindinput="inputRemark" />
+      </view>
+      <view class="pay-bar">
+        <view class="pay-info"><view>共 {{quantity}} 件 · 预付</view><text class="difference">{{amountText?'¥'+amountText:'待填写'}}</text></view>
+        <button class="primary submit" loading="{{submitting}}" disabled="{{submitting || !selectedSkuId || !quantity}}" bindtap="submit">提交并付款</button>
+      </view>
       <button class="ghost share" open-type="share">转发给朋友</button>
     </block>
   </block>

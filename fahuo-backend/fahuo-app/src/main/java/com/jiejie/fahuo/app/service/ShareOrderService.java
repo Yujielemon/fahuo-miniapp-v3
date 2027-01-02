@@ -232,6 +232,8 @@ public class ShareOrderService {
                 || length(command.remark()) > 500
                 || command.skuId() == null || command.skuId() <= 0)
             throw BusinessException.badRequest("SHARE_ORDER_INVALID", "分享单提交参数无效");
+        if (command.units() < 1 || command.units() > 999)
+            throw BusinessException.badRequest("SHARE_QUANTITY_INVALID", "数量须为1至999件");
         BigDecimal amount = validateAmount(command.amount());
         long merchantId = principal.merchantId();
         long customerId = principal.customerId();
@@ -272,13 +274,13 @@ public class ShareOrderService {
             // original as duplicate.
             var replay = jdbc.query("""
                     SELECT so.id, l.share_code, so.sku_id, so.amount_input, so.remark,
-                           so.address_id, CAST(so.address_snapshot AS CHAR)
+                           so.address_id, CAST(so.address_snapshot AS CHAR), so.quantity
                     FROM share_order so
                     JOIN share_link l ON l.merchant_id=so.merchant_id AND l.id=so.share_link_id
                     WHERE so.merchant_id=? AND so.customer_id=? AND so.idempotency_key=?
                     """, r -> r.next() ? new Object[]{r.getLong(1), r.getString(2),
                             r.getObject(3, Long.class), r.getBigDecimal(4), r.getString(5),
-                            r.getObject(6, Long.class), r.getString(7)} : null,
+                            r.getObject(6, Long.class), r.getString(7), r.getInt(8)} : null,
                     merchantId, customerId, command.idempotencyKey());
             if (replay != null) {
                 if (!sameReplayRequest(replay, command, amount))
@@ -324,10 +326,10 @@ public class ShareOrderService {
                          requested_color, requested_size,
                          amount_input, remark, address_id, address_source,
                          address_snapshot, status, idempotency_key, payment_deadline_at)
-                    VALUES (?,?,?,?,?,1,?,?,?,?,?,?,?,'PENDING_PAYMENT',?,
+                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,'PENDING_PAYMENT',?,
                             DATE_ADD(NOW(3), INTERVAL 15 MINUTE))
                     """, merchantId, linkId, customerId, productId, selected.skuId(),
-                    color, size, amount,
+                    command.units(), color, size, amount,
                     blankToNull(command.remark()), address.addressId(), address.source(),
                     snapshotJson, command.idempotencyKey());
             Long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
@@ -335,7 +337,7 @@ public class ShareOrderService {
             // shortage rolls the whole submission back - no share order is
             // left behind and no other consumer's unit is promised twice.
             ShareStockReservation.ensureReserved(jdbc, merchantId, id, productId,
-                    selected.skuId(), 1, "CUSTOMER", customerId);
+                    selected.skuId(), command.units(), "CUSTOMER", customerId);
             ShareOrderHooks.log(jdbc, merchantId, id, linkId, customerId, "CUSTOMER",
                     customerId, "SUBMITTED", "提交分享单待付款 金额" + amount
                             + " 颜色" + color
@@ -352,6 +354,7 @@ public class ShareOrderService {
     private boolean sameReplayRequest(Object[] original, SubmitCommand command,
                                       BigDecimal amount) {
         if (!command.shareCode().trim().equals(original[1])) return false;
+        if (command.units() != (int) original[7]) return false;
         if (!command.skuId().equals(original[2])) return false;
         if (amount.compareTo((BigDecimal) original[3]) != 0) return false;
         String remark = blankToNull(command.remark());
@@ -359,7 +362,10 @@ public class ShareOrderService {
         // Address: an existing-address replay must name the same address
         // row; an inline replay must match the stored snapshot field by
         // field (the snapshot, not the address book, is what was ordered).
-        if (command.addressId() != null) return command.addressId().equals(original[5]);
+        if (command.addressId() != null) {
+            if (!command.addressId().equals(original[5])) return false;
+            if (!command.hasAddressSnapshot()) return true; // legacy ID-only request
+        }
         JsonNode snapshot;
         try {
             snapshot = json.readTree((String) original[6]);
@@ -684,6 +690,10 @@ public class ShareOrderService {
                                 shareOrderId, row.productId(), command.skuId(),
                                 row.quantity(), "STAFF", actorId);
                         BigDecimal approved = validateAmount(command.amountApproved());
+                        // Formal order lines and partial returns use a single cent-denominated unit price.
+                        if (approved.movePointRight(2).longValueExact() % row.quantity() != 0)
+                            throw BusinessException.badRequest("SHARE_UNIT_PRICE_INVALID",
+                                    "审核商品总额须能按件均分到分，请核对单价和数量");
                         BigDecimal freight = command.freight() == null
                                 ? BigDecimal.ZERO : validateFreight(command.freight());
                         if (length(command.reviewRemark()) > 500)
@@ -1017,6 +1027,16 @@ public class ShareOrderService {
                             r.getString(2), r.getString(3), r.getString(4), r.getString(5),
                             r.getString(6), r.getString(7), r.getString(8)) : null,
                     merchantId, customerId, command.addressId());
+            // Compare the confirmed fields while holding the address row lock.
+            if (command.hasAddressSnapshot() && (row == null
+                    || !sameText(command.recipientName(), row.recipientName())
+                    || !sameText(command.phone(), row.phone())
+                    || !sameText(command.province(), row.province())
+                    || !sameText(command.city(), row.city())
+                    || !sameText(command.district(), row.district())
+                    || !sameText(command.detailAddress(), row.detailAddress())
+                    || !sameText(command.postalCode(), row.postalCode())))
+                throw BusinessException.conflict("SHARE_ADDRESS_CHANGED", "地址已变更，请重新选择并确认");
             if (row == null)
                 throw BusinessException.notFound("ADDRESS_NOT_FOUND", "收货地址不存在");
             return row;
@@ -1212,7 +1232,7 @@ public class ShareOrderService {
     // order must not be presented as wait-ship (F06). The join is scoped
     // to the share order's own merchant and customer.
     private static final String CONSUMER_SELECT = """
-            SELECT so.id, so.status, so.requested_color, so.requested_size,
+            SELECT so.id, so.status, so.quantity, so.requested_color, so.requested_size,
                    so.amount_input, so.amount_approved, so.freight,
                    so.paid_amount, so.paid_at, so.price_confirmed_at,
                    so.remark, so.review_remark, so.sales_order_no,
@@ -1257,7 +1277,7 @@ public class ShareOrderService {
             throws java.sql.SQLException {
         BigDecimal approved = r.getBigDecimal("amount_approved");
         BigDecimal freight = r.getBigDecimal("freight");
-        return new ConsumerShareOrderView(r.getLong("id"), r.getString("status"),
+        return new ConsumerShareOrderView(r.getLong("id"), r.getString("status"), r.getInt("quantity"),
                 r.getString("title") != null ? r.getString("title") : r.getString("product_name"),
                 r.getString("image_url") != null ? r.getString("image_url")
                         : r.getString("cover_image_url"),
@@ -1361,15 +1381,27 @@ public class ShareOrderService {
      * previous order into the landing page).
      */
     public record LandingView(String shareCode, String status, String productName,
-                              String imageUrl, List<Variant> variants, ConsumerShareOrderView existingOrder) {}
+                              String imageUrl, List<Variant> variants, ConsumerShareOrderView existingOrder) {
+        @com.fasterxml.jackson.annotation.JsonProperty("maxQuantity")
+        public int maxQuantity() { return 999; }
+    }
     public record SubmitCommand(String shareCode, BigDecimal amount,
                                 Long skuId, String remark,
                                 String idempotencyKey, Long addressId, String addressSource,
                                 String recipientName, String phone, String province,
                                 String city, String district, String detailAddress,
-                                String postalCode) {}
+                                String postalCode, Integer quantity) {
+        public SubmitCommand(String code, BigDecimal amount, Long skuId, String remark,
+                             String key, Long addressId, String source, String name, String phone,
+                             String province, String city, String district, String detail, String postal) {
+            this(code, amount, skuId, remark, key, addressId, source, name, phone,
+                    province, city, district, detail, postal, null);
+        }
+        int units() { return quantity == null ? 1 : quantity; }
+        boolean hasAddressSnapshot() { return quantity != null || recipientName != null; }
+    }
     public record SubmitResult(ConsumerShareOrderView order, boolean duplicate) {}
-    public record ConsumerShareOrderView(long id, String status, String productName,
+    public record ConsumerShareOrderView(long id, String status, int quantity, String productName,
                                          String imageUrl, String requestedColor, String requestedSize,
                                          BigDecimal amountInput,
                                          BigDecimal amountApproved, BigDecimal freight,

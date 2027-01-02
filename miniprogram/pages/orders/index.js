@@ -1,8 +1,8 @@
-const {listOrders}=require('../../api/order')
+const {listOrders,getOrderSummary}=require('../../api/order')
 const {listMyShareOrders,confirmSharePrice,cancelShareOrder}=require('../../api/share-order')
 const {getAccessToken,getSessionEpoch}=require('../../utils/request')
 const {payload}=require('../../utils/catalog')
-const {tabs,filter,merge,mergeShares,buildDisplay}=require('../../utils/order-list')
+const {badges,tabs,filter,merge,mergeShares,buildDisplay}=require('../../utils/order-list')
 const {shareOrderView}=require('../../utils/share-order')
 const {payShareOrder,paymentMessage}=require('../../utils/share-payment')
 // Share history pages 20 at a time (requesting one extra row to know
@@ -18,7 +18,7 @@ const SHARE_PAGE_SIZE=20
 // rendered displayItems once, and _syncBanners resends nothing when
 // neither the display inputs nor the banner state changed.
 Page({
- data:{tabs,filter:'ALL',items:[],displayItems:[],loading:false,error:'',moreError:'',loginRequired:false,loaded:false,hasMore:false,shareOrders:[],shareBusyId:null,shareError:'',shareLoading:false,shareLoaded:false,shareHasMore:false,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false},
+ data:{tabs,badgeCounts:{},filter:'ALL',items:[],displayItems:[],loading:false,error:'',moreError:'',loginRequired:false,loaded:false,hasMore:false,shareOrders:[],shareBusyId:null,shareError:'',shareLoading:false,shareLoaded:false,shareHasMore:false,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false},
  onLoad(o){this.setData({filter:filter(o?.filter)})},
  onShow(){this._hidden=false;return this.refresh()},
  onHide(){
@@ -89,13 +89,30 @@ Page({
    this.setData({loading:true,shareLoading:true,error:'',moreError:'',shareError:'',loginRequired:false,shareBusyId:busy?busy.id:null,bothFailed:false})
    this._syncBanners()
   }else{this.data.items=[];this.data.shareOrders=[];this._displayCache=null;this._bannerCache=null;this.setData({displayItems:[],loading:!!token,shareLoading:!!token,error:'',moreError:'',shareError:'',loaded:false,shareLoaded:false,hasMore:false,shareHasMore:false,loginRequired:!token,shareBusyId:busy?busy.id:null,bothFailed:false,showAllLoaded:false,showEmpty:false,showMoreHint:false})}
+  this._counts=null
+  this._badgeRequest=(this._badgeRequest||0)+1
+  this.setData({badgeCounts:{}})
   if(!token)return Promise.resolve()
+  this.loadCounts(this._badgeRequest,epoch)
   // One concurrent first read = one round for both streams (R24): the
   // formal row wins a same-round conflict, so a converted WAIT_SHIP
   // card cannot downgrade a formal SHIPPED order from this refresh,
   // whichever response arrives first. No verification re-read is made.
   const round=this._nextStreamRound()
   return Promise.all([this.fetch(seq,null,epoch,round),this.loadShareOrders(shareSeq,undefined,round)])
+ },
+ async loadCounts(request,epoch){
+  try{
+   const counts=payload(await getOrderSummary()).counts
+   if(this._hidden||request!==this._badgeRequest||epoch!==getSessionEpoch())return
+   this._counts=counts
+   this.updateBadges()
+  }catch(_){ /* Counts are optional; list reads remain independent. */ }
+ },
+ updateBadges(){
+  if(!this._counts)return
+  const next=badges(this._counts,this.data.shareOrders,this.data.shareHasMore||this._shareState!=='ok')
+  if(JSON.stringify(next)!==JSON.stringify(this.data.badgeCounts))this.setData({badgeCounts:next})
  },
  rebuild(){this._syncBanners()},
  // Read rounds across both streams (R24). Rows are stamped with the
@@ -155,6 +172,7 @@ Page({
  // displayItems itself, so callers may invoke it before/after data
  // changes without reading a stale list.
  _syncBanners(){
+  this.updateBadges()
   const f=this._formalState||'idle',s=this._shareState||'idle'
   // Display memo (V7-022): merge/mergeShares/_reconcileShares always
   // retain a fresh array when rows change, so reference equality of
@@ -388,7 +406,7 @@ Page({
   const write=this._beginWrite(id,'pay');if(!write)return
   try{
    const order=this.data.shareOrders.find(x=>String(x.id)===String(id))
-   if(!order||!order.canPay)return
+   if(!order||!order.canPay||order.formalCategory==='REVIEW'||this.data.displayItems.some(x=>x.kind==='SHARE'&&String(x.id)===String(id)&&x.category==='REVIEW'))return
    const status=await payShareOrder(id,order.amountDueText,order.status,()=>this._writeLocks().get(write.epoch+'|'+String(id))===write)
    if(!this._writeStillCurrent(write))return this._staleWriteReturn(write)
    wx.showToast({title:paymentMessage(status),icon:'none'})

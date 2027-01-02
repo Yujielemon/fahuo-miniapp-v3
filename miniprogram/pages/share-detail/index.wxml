@@ -5,14 +5,15 @@
     <view class="order-card share-card">
       <view class="header"><text class="share-badge">分享单</text><text class="status">{{order.statusLabel}}</text></view>
       <view class="name">{{order.productName}}</view>
+      <view class="hint">数量 {{order.quantity}} 件</view>
       <view wx:if="{{order.requestedColor}}" class="hint">颜色：{{order.requestedColor}}</view>
       <view wx:if="{{order.requestedSize}}" class="hint">尺码：{{order.requestedSize}}</view>
       <view wx:if="{{order.remark}}" class="hint">备注：{{order.remark}}</view>
       <view wx:if="{{order.reviewRemark}}" class="hint">审核说明：{{order.reviewRemark}}</view>
     </view>
     <view class="order-card">
-      <view class="amount">填写金额<text>¥{{order.amountInputText}}</text></view>
-      <view wx:if="{{order.amountApprovedText}}" class="amount">审核金额<text>¥{{order.amountApprovedText}}</text></view>
+      <view class="amount">约定商品总额<text>¥{{order.amountInputText}}</text></view>
+      <view wx:if="{{order.amountApprovedText}}" class="amount">审核商品总额<text>¥{{order.amountApprovedText}}</text></view>
       <view wx:if="{{order.amountApprovedText}}" class="amount">运费<text>¥{{order.freightText}}</text></view>
       <view wx:if="{{order.payableText}}" class="amount">应付合计<text>¥{{order.payableText}}</text></view>
       <view wx:if="{{order.paidAmountText}}" class="amount">已付金额<text>¥{{order.paidAmountText}}</text></view>

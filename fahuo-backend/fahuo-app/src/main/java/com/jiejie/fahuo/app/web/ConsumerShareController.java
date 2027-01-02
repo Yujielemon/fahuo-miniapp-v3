@@ -132,12 +132,14 @@ public class ConsumerShareController {
             @Size(max = 64) String city,
             @Size(max = 64) String district,
             @Size(max = 255) String detailAddress,
-            @Size(max = 16) String postalCode
+            @Size(max = 16) String postalCode,
+            @Digits(integer = 3, fraction = 0) @DecimalMin("1") BigDecimal quantity
     ) {
         ShareOrderService.SubmitCommand toCommand() {
             return new ShareOrderService.SubmitCommand(shareCode, amount, skuId, remark,
                     idempotencyKey, addressId, addressSource, recipientName, phone,
-                    province, city, district, detailAddress, postalCode);
+                    province, city, district, detailAddress, postalCode,
+                    quantity == null ? null : quantity.intValueExact());
         }
     }
 }

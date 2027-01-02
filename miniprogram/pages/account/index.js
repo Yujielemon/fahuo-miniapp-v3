@@ -27,7 +27,7 @@ function profileView(value){return {
 
 Page({
  data:{
-  loading:false,busy:false,loggedIn:false,profile:null,error:'',summaryError:'',
+  loading:false,busy:false,loggedIn:false,editingProfile:false,profile:null,error:'',summaryError:'',
   profileSaving:false,avatarUploading:false,phoneBinding:false,addressImporting:false,privacyNeedAuth:false,profileSetupVisible:false,nicknameDraft:'',
   counts:summary(null),sharePending:0
  },
@@ -51,7 +51,7 @@ Page({
   const keep=!!token&&this._epoch===epoch&&!!this.data.profile
   this._epoch=epoch
   if(keep)this.setData({loading:false,error:'',summaryError:''})
-  else this.setData({loading:!!token,loggedIn:false,profile:null,nicknameDraft:'',counts:summary(null),sharePending:0,error:'',summaryError:''})
+  else this.setData({loading:!!token,loggedIn:false,editingProfile:false,profile:null,nicknameDraft:'',counts:summary(null),sharePending:0,error:'',summaryError:''})
   if(!token)return
   try{
    const profile=payload(await getConsumerProfile())
@@ -66,7 +66,7 @@ Page({
     const r=payload(await getOrderSummary())
     if(seq===this._seq&&!this._hidden&&epoch===getSessionEpoch())this.setData({counts:summary(r.counts),sharePending:(Number(r.counts&&r.counts.SHARE_UNPAID)||0)+(Number(r.counts&&r.counts.SHARE_ACTION_REQUIRED)||0)})
    }catch(e){if(seq===this._seq&&epoch===getSessionEpoch())this.setData({summaryError:'订单数量暂不可用，可进入订单列表查看'})}
-  }catch(e){if(seq===this._seq)this.setData({loading:false,error:e.message||'读取账号失败',loggedIn:false,profile:null})}
+  }catch(e){if(seq===this._seq)this.setData({loading:false,error:e.message||'读取账号失败',loggedIn:false,editingProfile:false,profile:null})}
  },
  async login(){
   if(this.data.busy||this.data.loading)return
@@ -80,6 +80,10 @@ Page({
    wx.showToast({title:'登录成功',icon:'success'})
   }catch(e){if(seq===this._seq&&!this._hidden)this.setData({error:e.message||'登录失败'})}
   finally{if(this._busyOp===op)this.setData({busy:false});if(seq===this._seq&&!this._hidden&&getAccessToken())this.loadProfile()}
+ },
+ toggleProfile(){
+  if(!this.data.loggedIn||!this.data.profile)return
+  this.setData({editingProfile:!this.data.editingProfile})
  },
  onNicknameInput(e){this.setData({nicknameDraft:e.detail.value||''})},
  dismissProfileSetup(){
@@ -179,7 +183,7 @@ Page({
   this._phoneOp=(this._phoneOp||0)+1;this._importOp=(this._importOp||0)+1
   const op=(this._busyOp||0)+1;this._busyOp=op
   const refresh=getRefreshToken(),access=getAccessToken();clearAuthSession();clearHistory();this._epoch=null
-  this.setData({busy:true,loggedIn:false,profile:null,profileSetupVisible:false,nicknameDraft:'',counts:summary(null),sharePending:0,error:'',summaryError:'',profileSaving:false,avatarUploading:false,phoneBinding:false,addressImporting:false})
+  this.setData({busy:true,loggedIn:false,editingProfile:false,profile:null,profileSetupVisible:false,nicknameDraft:'',counts:summary(null),sharePending:0,error:'',summaryError:'',profileSaving:false,avatarUploading:false,phoneBinding:false,addressImporting:false})
   // The refresh token alone is the logout credential (V7-003): an
   // expired access token must not skip the server-side revocation.
   try{if(refresh)await logoutWechatSession(refresh,access)}catch(_){}
