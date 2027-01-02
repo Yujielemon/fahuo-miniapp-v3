@@ -43,8 +43,10 @@ public class ProductController {
 
     @GetMapping("/skus/{skuId}")
     public ApiResponse<ProductCatalogService.SkuDetail> getSku(
-            @PathVariable long skuId
+            @PathVariable long skuId,
+            @RequestParam(required = false) Integer quantity
     ) {
-        return ApiResponse.success(productCatalogService.getSku(skuId));
+        return ApiResponse.success(productCatalogService.getSku(
+                skuId, quantity == null ? 1 : quantity));
     }
 }

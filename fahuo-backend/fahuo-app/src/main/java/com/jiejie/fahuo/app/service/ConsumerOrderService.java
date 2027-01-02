@@ -14,6 +14,7 @@ import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteItemCommand;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteLine;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteResult;
+import com.jiejie.fahuo.product.StockLevel;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -132,7 +133,7 @@ public class ConsumerOrderService {
                     ? quoteByScope.get(scopeKey(line.skuId(), line.livestreamActivityId()))
                     : null;
             StockItem stockItem = stock.items().getOrDefault(
-                    line.skuId(), new StockItem(0, 0, false));
+                    line.skuId(), new StockItem(0, 0, false, StockLevel.SOLD_OUT));
             boolean priceAvailable = quote != null && quote.priceAvailable();
             return new ConfirmationItem(
                     line.cartItemId(), line.productId(), line.skuId(),
@@ -154,6 +155,7 @@ public class ConsumerOrderService {
                     multiWarehouseCheckoutEnabled
                             ? stockItem.totalAvailable() >= aggregateQuantity(lines).get(line.skuId())
                             : stockItem.stockAvailable(),
+                    stockItem.stockLevel(),
                     line.sellable()
                             ? (priceAvailable ? null : "PRICE_UNAVAILABLE")
                             : "SKU_UNAVAILABLE",
@@ -1130,7 +1132,7 @@ public class ConsumerOrderService {
         args.addAll(skuIds);
         String sql = """
                 SELECT w.id AS warehouse_id, w.warehouse_name, w.is_default, w.sort_order,
-                       i.sku_id, i.on_hand_qty, i.reserved_qty
+                       i.sku_id, i.on_hand_qty, i.reserved_qty, i.warning_qty
                 FROM warehouse w
                 JOIN inventory i
                   ON i.merchant_id=w.merchant_id AND i.warehouse_id=w.id
@@ -1148,8 +1150,9 @@ public class ConsumerOrderService {
                 List<WarehouseStockRow> current=new ArrayList<>();
                 for(long sku:skuIds){
                     WarehouseStockRow row=WarehouseStockLocks.stock(jdbc,merchantId,w.id(),sku,
-                            "on_hand_qty,reserved_qty",r->r.next()?new WarehouseStockRow(
-                                    w.id(),w.name(),sku,Math.max(0L,r.getLong(1)-r.getLong(2))):null);
+                            "on_hand_qty,reserved_qty,warning_qty",r->r.next()?new WarehouseStockRow(
+                                    w.id(),w.name(),sku,Math.max(0L,r.getLong(1)-r.getLong(2)),
+                                    r.getObject(3,Long.class)):null);
                     if(row!=null)current.add(row);
                 }
                 lockedRows.put(w.id(),current);
@@ -1164,7 +1167,8 @@ public class ConsumerOrderService {
             long reserved = rs.getLong("reserved_qty");
             return new WarehouseStockRow(
                     rs.getLong("warehouse_id"), rs.getString("warehouse_name"),
-                    rs.getLong("sku_id"), Math.max(0L, onHand - reserved));
+                    rs.getLong("sku_id"), Math.max(0L, onHand - reserved),
+                    rs.getObject("warning_qty", Long.class));
         }, args.toArray());
 
         Map<Long, Map<Long, Long>> byWarehouse = new LinkedHashMap<>();
@@ -1195,10 +1199,22 @@ public class ConsumerOrderService {
                 totalAvailable += available;
                 maxSingleWarehouseAvailable = Math.max(maxSingleWarehouseAvailable, available);
             }
+            // Display tier (V7-028) follows the same sellable basis as
+            // the catalog/cart; the manual threshold is the smallest set
+            // warning_qty among enabled warehouses for this SKU.
+            Long threshold = null;
+            for (WarehouseStockRow row : rows) {
+                if (row.skuId() == skuId && row.warningQty() != null) {
+                    threshold = threshold == null ? row.warningQty()
+                            : Math.min(threshold, row.warningQty());
+                }
+            }
             stockItems.put(skuId, new StockItem(
                     totalAvailable,
                     maxSingleWarehouseAvailable,
-                    maxSingleWarehouseAvailable >= required.get(skuId)));
+                    maxSingleWarehouseAvailable >= required.get(skuId),
+                    StockLevel.of(multiWarehouseCheckoutEnabled
+                            ? totalAvailable : maxSingleWarehouseAvailable, threshold)));
         }
 
         return new StockSnapshot(
@@ -1490,10 +1506,12 @@ return new OrderView(
     ) {}
 
     private record WarehouseStockRow(
-            long warehouseId, String warehouseName, long skuId, long available) {}
+            long warehouseId, String warehouseName, long skuId, long available,
+            Long warningQty) {}
 
     private record StockItem(
-            long totalAvailable, long maxSingleWarehouseAvailable, boolean stockAvailable) {}
+            long totalAvailable, long maxSingleWarehouseAvailable, boolean stockAvailable,
+            StockLevel stockLevel) {}
 
     private record StockSnapshot(
             Long warehouseId, String warehouseName, boolean singleWarehouseFulfillable,
@@ -1522,7 +1540,8 @@ return new OrderView(
             BigDecimal unitPrice, BigDecimal lineAmount, String priceSource,
             boolean priceAvailable, boolean sellable,
             @JsonIgnore long totalAvailableQuantity, @JsonIgnore long maxSingleWarehouseAvailableQuantity,
-            boolean stockAvailable, String unavailableReason,Map<String,Object> specificationSnapshot) {}
+            boolean stockAvailable, StockLevel stockLevel,
+            String unavailableReason,Map<String,Object> specificationSnapshot) {}
 
     public record ConfirmationView(
             List<ConfirmationItem> items,

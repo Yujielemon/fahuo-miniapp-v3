@@ -1,6 +1,7 @@
 // 分享单（先付款后审核）前端工具：状态文案、金额校验、视图模型。
 // 支付网关以整数分传递金额。
 const { MAX_PAYABLE, moneyText } = require('./money')
+const { stockLevelOf, stockLabel } = require('./stock-level')
 const STATUS_LABELS = {
   PENDING_PAYMENT: '待付款',
   PENDING_REVIEW: '已付款，待审核',
@@ -102,7 +103,8 @@ function linkView(raw) {
   const valid = raw.valid != null ? !!raw.valid : status === 'ENABLED' || status === 'ACTIVE'
   return {
     variants: (Array.isArray(raw.variants) ? raw.variants : []).map(v => ({
-      skuId: v.skuId, available: v.available === true,
+      skuId: v.skuId, available: v.available === true && stockLevelOf(v) !== 'SOLD_OUT',
+      stockLevel: stockLevelOf(v), stockLabel: stockLabel(stockLevelOf(v)),
       label: [v.colorName, v.sizeName].filter(Boolean).join(' / ') || '默认规格',
     })),
     valid,

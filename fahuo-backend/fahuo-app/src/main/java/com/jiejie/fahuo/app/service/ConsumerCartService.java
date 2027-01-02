@@ -8,6 +8,7 @@ import com.jiejie.fahuo.product.ConsumerPriceQuoteService;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteItemCommand;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteLine;
 import com.jiejie.fahuo.product.ConsumerPriceQuoteService.QuoteResult;
+import com.jiejie.fahuo.product.StockLevel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -465,6 +466,7 @@ public class ConsumerCartService {
 
         Map<Long,Long> maximum=new HashMap<>();
         Map<Long,Long> total=new HashMap<>();
+        Map<Long,Long> threshold=new HashMap<>();
         Map<Long,Map<Long,Long>> byWarehouse=new HashMap<>();
         Map<Long,Long> required=new HashMap<>();
         for(var row:rows)if(row.selected())required.merge(row.skuId(),(long)row.quantity(),Long::sum);
@@ -472,13 +474,18 @@ public class ConsumerCartService {
             List<Long> ids=rows.stream().map(CartItemRow::skuId).distinct().toList();
             List<Object> args=new ArrayList<>();args.add(principal.merchantId());args.addAll(ids);
             jdbc.query("""
-                SELECT i.warehouse_id,i.sku_id,i.on_hand_qty-i.reserved_qty FROM inventory i
+                SELECT i.warehouse_id,i.sku_id,i.on_hand_qty-i.reserved_qty,i.warning_qty FROM inventory i
                 JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
                 WHERE i.merchant_id=? AND i.sku_id IN (
                 """+String.join(",",java.util.Collections.nCopies(ids.size(),"?"))+")",
                 (org.springframework.jdbc.core.RowCallbackHandler)r->{long sku=r.getLong(2),qty=Math.max(0L,r.getLong(3));
                     maximum.merge(sku,qty,Math::max);
                     total.merge(sku,qty,Long::sum);
+                    // Manual display threshold (V7-028): smallest set
+                    // warning_qty among enabled warehouses; unset rows
+                    // leave the default of 20 in StockLevel.of.
+                    Long warning=r.getObject(4,Long.class);
+                    if(warning!=null)threshold.merge(sku,warning,Math::min);
                     byWarehouse.computeIfAbsent(r.getLong(1),k->new HashMap<>()).put(sku,qty);
                 },args.toArray());
         }
@@ -525,6 +532,8 @@ public class ConsumerCartService {
                     row.quantity(), row.selected(), row.livestreamActivityId(),
                     unitPrice, lineAmount, priceSource, priceAvailable, unavailableReason,
                     row.sellable(),Math.min(999,(multiWarehouseCheckoutEnabled?total:maximum).getOrDefault(row.skuId(),0L)),
+                    StockLevel.of((multiWarehouseCheckoutEnabled?total:maximum).getOrDefault(row.skuId(),0L),threshold.get(row.skuId())),
+                    (multiWarehouseCheckoutEnabled?total:maximum).getOrDefault(row.skuId(),0L)>=row.quantity(),
                     row.livestreamActivityId()!=null && jdbc.queryForObject("""
                         SELECT COUNT(*) FROM livestream_price_activity a JOIN livestream_price_activity_item ai
                         ON ai.merchant_id=a.merchant_id AND ai.activity_id=a.id
@@ -617,7 +626,13 @@ public class ConsumerCartService {
             boolean priceAvailable,
             String unavailableReason,
             boolean sellable,
-            long availableQuantity,
+            // Exact sellable quantity stays internal (V7-028): the cart
+            // shows stockLevel and validates quantity via stockAvailable
+            // (this line's own quantity) plus selectedStockAvailable
+            // (the whole selection in one warehouse / summed).
+            @JsonIgnore long availableQuantity,
+            StockLevel stockLevel,
+            boolean stockAvailable,
             boolean activityUnavailable
     ) {}
 }

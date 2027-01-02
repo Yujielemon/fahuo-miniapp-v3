@@ -142,7 +142,7 @@ test('aftersale: write 401-recovered is not replayed and busy restored', async (
 })
 
 // ---------- cart ----------
-const cartRow = { itemId: 2, productId: 1, skuId: 3, quantity: 1, selected: true, sellable: true, priceAvailable: true, availableQuantity: 5, unitPrice: 8, lineAmount: 8, priceSource: 'SKU_BASE', colorName: '红', sizeName: 'S' }
+const cartRow = { itemId: 2, productId: 1, skuId: 3, quantity: 1, selected: true, sellable: true, priceAvailable: true, stockLevel:'LOW_STOCK',stockAvailable:true, unitPrice: 8, lineAmount: 8, priceSource: 'SKU_BASE', colorName: '红', sizeName: 'S' }
 const cartData = items => ({ items, itemCount: items.length, selectedItemCount: items.filter(x => x.selected).length, selectedStockAvailable: true, selectedPriceAvailable: true, selectedAmount: 8, pricingStatus: 'READY' })
 test('cart: rotation during load accepted; no error', async () => {
   reset('a1'); const api = require(root + '/api/cart'); const d = deferred()
@@ -199,7 +199,7 @@ test('cart: edit-spec read rotation accepted; switch discards edit data', async 
   const d = deferred(); prod.getProduct = () => d.promise
   const p = page('/pages/cart/index.js'); p._hidden = false; await p.loadCart()
   const run = p.beginEdit({ currentTarget: { dataset: { id: 2 } } })
-  rotate('a2'); d.resolve(ok({ id: 1, skus: [{ id: 3, colorName: '红', sizeName: 'S', availableQuantity: 5 }] })); await run
+  rotate('a2'); d.resolve(ok({ id: 1, skus: [{ id: 3, colorName: '红', sizeName: 'S', stockLevel:'LOW_STOCK' }] })); await run
   assert.equal(p.data.editLoading, false); assert.equal(p.data.editSkus.length, 1); assert.equal(p.data.editError, '')
 })
 
@@ -267,8 +267,8 @@ test('address: importWechat rotation during chooser accepted; switch rejected', 
 // ---------- product ----------
 function productMocks(quoteImpl) {
   const prod = require(root + '/api/product'), price = require(root + '/api/pricing'), cart = require(root + '/api/cart')
-  prod.getProduct = () => Promise.resolve(ok({ id: 1, productName: '鞋', skus: [{ id: 3, colorName: '红', sizeName: 'S', availableQuantity: 5 }] }))
-  prod.getSku = id => Promise.resolve(ok({ id, productId: 1, availableQuantity: 5 }))
+  prod.getProduct = () => Promise.resolve(ok({ id: 1, productName: '鞋', skus: [{ id: 3, colorName: '红', sizeName: 'S', stockLevel:'LOW_STOCK' }] }))
+  prod.getSku = id => Promise.resolve(ok({ id, productId: 1, stockLevel:'LOW_STOCK',quantityAvailable:true }))
   price.quotePrices = quoteImpl || (items => Promise.resolve(ok({ items: [{ productId: 1, skuId: items[0].skuId, quantity: items[0].quantity, priceAvailable: true, unitPrice: 8, lineAmount: 8 * items[0].quantity }] })))
   return { prod, price, cart }
 }
@@ -305,7 +305,7 @@ test('product: late quote does not clear new priceLoading or overwrite', async (
   reset('a1'); const d1 = deferred(), d2 = deferred(); let n = 0
   productMocks(() => ++n === 1 ? d1.promise : d2.promise)
   const p = page('/pages/product/index.js'); p._hidden = false
-  p.data.product = { id: 1, images: [] }; p.data.skus = [{ id: 3, colorName: '红', sizeName: 'S', availableQuantity: 5 }]
+  p.data.product = { id: 1, images: [] }; p.data.skus = [{ id: 3, colorName: '红', sizeName: 'S', stockLevel:'LOW_STOCK' }]
   p.data.selectedSku = p.data.skus[0]; p.data.selectedColor = '红'; p.data.selectedSize = 'S'
   const old = p.loadPriceQuote(3, 1); const fresh = p.loadPriceQuote(3, 1)
   d1.resolve(ok({ items: [{ productId: 1, skuId: 3, quantity: 1, priceAvailable: true, unitPrice: 99, lineAmount: 99 }] })); await old
@@ -423,7 +423,7 @@ test('cart/address/checkout/product: hide during read, late response writes noth
   reset('a1'); const dp = deferred()
   productMocks(() => dp.promise)
   const pp = page('/pages/product/index.js'); pp._hidden = false
-  pp.data.product = { id: 1, images: [] }; pp.data.skus = [{ id: 3, colorName: '红', sizeName: 'S', availableQuantity: 5 }]
+  pp.data.product = { id: 1, images: [] }; pp.data.skus = [{ id: 3, colorName: '红', sizeName: 'S', stockLevel:'LOW_STOCK' }]
   pp.data.selectedSku = pp.data.skus[0]; pp.data.selectedColor = '红'; pp.data.selectedSize = 'S'
   const oldP = pp.loadPriceQuote(3, 1); pp.onHide()
   dp.resolve(ok({ items: [{ productId: 1, skuId: 3, quantity: 1, priceAvailable: true, unitPrice: 8, lineAmount: 8 }] })); await oldP

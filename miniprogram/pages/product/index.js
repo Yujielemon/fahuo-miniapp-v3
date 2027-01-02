@@ -7,11 +7,12 @@ const {requestKey}=require('../../utils/cart-safety')
 const {recordShareEvent}=require('../../api/share')
 const {getCart}=require('../../api/cart')
 const {createTrackingId,isTrackingId,buildShareQuery}=require('../../utils/share-tracking')
-const {norm,stock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
+const {norm,stock,hasStock,selection,initial,gallery,extra,quoteMatches,money}=require('../../utils/product-selection')
+const {stockLabel}=require('../../utils/stock-level')
 const {currentMotionLevel,shouldAnimate,flyGeometry,priceFrames,moneyText}=require('../../utils/motion')
 const labels={PRODUCT_BASE:'商品统一价',SKU_BASE:'规格价',CUSTOMER_SPECIAL:'客户专属价',LIVESTREAM_ACTIVITY:'直播活动价',CUSTOMER_AND_LIVESTREAM:'客户专属价 / 直播活动价'}
 Page({
- data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',activityNotice:'',stockError:'',availableQuantity:null,canBuy:false,cartSubmitting:false,skeletonStatic:false,displayUnitPrice:'',displayLineAmount:'',cartBadge:0,badgeBounce:false,fly:null},
+ data:{loading:true,error:'',product:null,productId:'',skus:[],gallery:[],galleryIndex:0,failedImages:{},colorOptions:[],sizeOptions:[],candidates:[],showColors:false,showSizes:false,selectedColor:'',selectedSize:'',selectedSku:null,extraSpecs:[],quantity:1,livestreamActivityId:'',priceLoading:false,priceQuote:null,priceError:'',activityNotice:'',stockError:'',stockLevel:'UNKNOWN',stockLabel:'库存待确认',quantityAvailable:null,canBuy:false,cartSubmitting:false,skeletonStatic:false,displayUnitPrice:'',displayLineAmount:'',cartBadge:0,badgeBounce:false,fly:null},
  onLoad(o){
   this._motionLevel=currentMotionLevel();this.setData({skeletonStatic:!shouldAnimate(this._motionLevel,'skeleton')})
   if(!o.id){this.setData({loading:false,error:'缺少商品编号'});return}
@@ -51,9 +52,11 @@ Page({
  },
  applySelection(s,quantity=1){
   const sku=s.selectedSku
-  const max=stock(sku)
-  quantity=Math.max(1,Math.min(999,Number(quantity)||1,max>0?max:999))
-  this.setData({...s,extraSpecs:extra(sku&&sku.specificationJson),gallery:gallery(this.data.product,sku),galleryIndex:0,failedImages:{},quantity,availableQuantity:max,canBuy:false,priceQuote:null,priceError:'',stockError:''})
+  const level=stock(sku)
+  // Quantity is only bounded by 1..999 here; the display tier is not a
+  // purchase limit and the server validates the picked quantity.
+  quantity=Math.max(1,Math.min(999,Number(quantity)||1))
+  this.setData({...s,extraSpecs:extra(sku&&sku.specificationJson),gallery:gallery(this.data.product,sku),galleryIndex:0,failedImages:{},quantity,stockLevel:level,stockLabel:stockLabel(level),quantityAvailable:null,canBuy:false,priceQuote:null,priceError:'',stockError:''})
   return this.loadPriceQuote(sku&&sku.id,quantity)
  },
  selectColor(e){
@@ -61,7 +64,7 @@ Page({
   const color=e.currentTarget.dataset.value
   const rows=this.data.skus.filter(s=>norm(s.colorName)===color)
   if(!rows.length)return
-  const size=rows.some(s=>norm(s.sizeName)===this.data.selectedSize)?this.data.selectedSize:norm((rows.find(s=>stock(s)>0)||rows[0]).sizeName)
+  const size=rows.some(s=>norm(s.sizeName)===this.data.selectedSize)?this.data.selectedSize:norm((rows.find(hasStock)||rows[0]).sizeName)
   const preferred=this.data.selectedSku&&this.data.selectedColor===color&&this.data.selectedSize===size?this.data.selectedSku.id:null
   return this.applySelection(selection(this.data.skus,color,size,preferred),this.data.quantity)
  },
@@ -81,7 +84,7 @@ Page({
   if(this.data.cartSubmitting||!this.data.selectedSku)return
   const delta=Number(e.currentTarget.dataset.delta)
   if(delta!==1&&delta!==-1)return
-  const quantity=Math.max(1,Math.min(999,this.data.quantity+delta,this.data.availableQuantity>0?this.data.availableQuantity:999))
+  const quantity=Math.max(1,Math.min(999,this.data.quantity+delta))
   if(quantity===this.data.quantity)return
   this.setData({quantity,canBuy:false,priceQuote:null})
   return this.loadPriceQuote(this.data.selectedSku.id,quantity)
@@ -90,12 +93,12 @@ Page({
   const seq=(this._quoteSeq||0)+1;this._quoteSeq=seq
   this._quoteToken=null;this._quoteEpoch=null
   this.setData({priceLoading:!!skuId,priceQuote:null,priceError:'',stockError:'',canBuy:false})
-  if(!skuId||this._hidden){this.setData({availableQuantity:skuId?stock(this.data.selectedSku):null,priceLoading:false});return}
+  if(!skuId||this._hidden){const level=skuId?stock(this.data.selectedSku):'UNKNOWN';this.setData({stockLevel:level,stockLabel:stockLabel(level),quantityAvailable:null,priceLoading:false});return}
   const epoch=getSessionEpoch(),productId=this.data.product.id,activity=this.data.livestreamActivityId
   const item={skuId:Number(skuId),quantity}
   if(activity)item.livestreamActivityId=Number(activity)
   try{
-   let [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId)])
+   let [q,s]=await Promise.allSettled([quotePrices([item]),getSku(skuId,quantity)])
    let quoteActivity=activity
    let activityFallbackNotice=''
    if(q.status==='rejected'&&activity&&q.reason&&q.reason.code==='LIVESTREAM_ACTIVITY_NOT_FOUND'){
@@ -106,17 +109,18 @@ Page({
     if(seq===this._quoteSeq&&!this._hidden&&epoch===getSessionEpoch())this.setData({livestreamActivityId:'',activityNotice:activityFallbackNotice})
    }
    if(seq!==this._quoteSeq||this._hidden)return
-   if(epoch!==getSessionEpoch()){this.setData({priceError:'登录状态已变化，请刷新报价',availableQuantity:null,priceQuote:null,canBuy:false});return}
-   let max=null
+   if(epoch!==getSessionEpoch()){this.setData({priceError:'登录状态已变化，请刷新报价',stockLevel:'UNKNOWN',stockLabel:stockLabel('UNKNOWN'),quantityAvailable:null,priceQuote:null,canBuy:false});return}
+   let quantityAvailable=null
    try{
     if(s.status!=='fulfilled')throw s.reason
     const current=payload(s.value)
     if(String(current.id)!==String(skuId)||String(current.productId)!==String(productId))throw Error('规格响应不匹配')
-    max=stock(current)
-    if(max===null)throw Error('库存信息暂不可用')
-    const skus=this.data.skus.map(x=>String(x.id)===String(skuId)?{...x,availableQuantity:max}:x)
-    this.setData({...selection(skus,this.data.selectedColor,this.data.selectedSize,skuId),skus,availableQuantity:max})
-   }catch(e){this.setData({availableQuantity:null,stockError:e.message||'库存查询失败'})}
+    const level=stock(current)
+    if(level==='UNKNOWN'||typeof current.quantityAvailable!=='boolean')throw Error('库存信息暂不可用，请重试')
+    quantityAvailable=current.quantityAvailable
+    const skus=this.data.skus.map(x=>String(x.id)===String(skuId)?{...x,stockLevel:level}:x)
+    this.setData({...selection(skus,this.data.selectedColor,this.data.selectedSize,skuId),skus,stockLevel:level,stockLabel:stockLabel(level),quantityAvailable})
+   }catch(e){this.setData({stockLevel:'UNKNOWN',stockLabel:stockLabel('UNKNOWN'),quantityAvailable:null,stockError:(e.message||'库存查询失败')+'，请重试'})}
    let line
    try{
     if(q.status!=='fulfilled')throw q.reason
@@ -128,7 +132,7 @@ Page({
     const activityNotice=activityFallbackNotice||(activity&&quoteActivity===activity&&!liveHit
       ?'直播活动尚未开始、已结束或当前规格未配置活动价，已按现行客户/商品价格报价'
       :activity&&liveHit?'直播活动价已命中；如同时命中客户专属价，系统按规则取较低价':'')
-    this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},activityNotice,canBuy:max!==null&&max>=quantity});this.animatePrices(Number(line.unitPrice),Number(line.lineAmount))
+    this.setData({priceQuote:{...line,unitPriceText:Number(line.unitPrice).toFixed(2),lineAmountText:Number(line.lineAmount).toFixed(2),priceSourceLabel:labels[line.priceSource]||'实时价格'},activityNotice,canBuy:quantityAvailable===true});this.animatePrices(Number(line.unitPrice),Number(line.lineAmount))
    }catch(e){this.setData({priceQuote:null,priceError:e.message||'报价失败，请刷新',canBuy:false})}
   }finally{if(seq===this._quoteSeq)this.setData({priceLoading:false})}
  },

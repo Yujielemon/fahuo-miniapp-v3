@@ -184,21 +184,28 @@ public class ProductCatalogService {
 
         List<ProductSku> skus = jdbcTemplate.query("""
                 SELECT s.id, s.sku_code, s.color_name, s.size_name, s.specification_json, s.image_url,
-                    COALESCE((SELECT LEAST(999,%s)
+                    COALESCE((SELECT %s
                         FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
-                        WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
+                        WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity,
+                    (SELECT MIN(i.warning_qty)
+                        FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                        WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id) AS stock_threshold
                 FROM product_sku s
                 WHERE s.merchant_id = ? AND s.product_id = ? AND s.deleted = 0 AND s.status = 1
                 ORDER BY s.sort_order ASC, s.id ASC
-                """.formatted(availableAggregate()), (rs, rowNum) -> new ProductSku(
+                """.formatted(availableAggregate()), (rs, rowNum) -> {
+            long available = rs.getLong("available_quantity");
+            return new ProductSku(
                 rs.getLong("id"),
                 rs.getString("sku_code"),
                 rs.getString("color_name"),
                 rs.getString("size_name"),
                 publicSpecificationJson(rs.getString("specification_json")),
                 rs.getString("image_url"),
-                rs.getInt("available_quantity")
-        ), product.merchantId(), product.id());
+                (int) Math.min(999, available),
+                StockLevel.of(available, rs.getObject("stock_threshold", Long.class))
+            );
+        }, product.merchantId(), product.id());
 
         return new ProductDetail(
                 product.id(),
@@ -215,13 +222,30 @@ public class ProductCatalogService {
     }
 
     public SkuDetail getSku(long skuId) {
+        return getSku(skuId, 1);
+    }
+
+    /**
+     * Stock refresh for one SKU and the quantity the consumer picked.
+     * The response carries only the display tier plus whether that exact
+     * quantity can be fulfilled (V7-028); the sellable count itself
+     * never serializes. Quantity is validated 1..999, never capped by
+     * the display threshold.
+     */
+    public SkuDetail getSku(long skuId, int quantity) {
+        if (quantity < 1 || quantity > 999) {
+            throw BusinessException.badRequest("SKU_QUANTITY_INVALID", "购买数量必须为1至999");
+        }
         String sql = """
                 SELECT s.id, s.product_id, p.product_name, p.style_code,
                        s.sku_code, s.color_name, s.size_name,
                        s.specification_json, s.image_url,
-                       COALESCE((SELECT LEAST(999,%s)
+                       COALESCE((SELECT %s
                          FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
-                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity
+                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id),0) AS available_quantity,
+                       (SELECT MIN(i.warning_qty)
+                         FROM inventory i JOIN warehouse w ON w.merchant_id=i.merchant_id AND w.id=i.warehouse_id AND w.status=1
+                         WHERE i.merchant_id=s.merchant_id AND i.sku_id=s.id) AS stock_threshold
                 FROM product_sku s
                 INNER JOIN product p ON p.id = s.product_id AND p.merchant_id = s.merchant_id
                 INNER JOIN sys_merchant m ON m.id = s.merchant_id AND m.status = 1
@@ -234,7 +258,9 @@ public class ProductCatalogService {
                   AND p.visibility = 'PUBLIC'
                 """.formatted(availableAggregate());
 
-        List<SkuDetail> rows = jdbcTemplate.query(sql, (rs, rowNum) -> new SkuDetail(
+        List<SkuDetail> rows = jdbcTemplate.query(sql, (rs, rowNum) -> {
+            long available = rs.getLong("available_quantity");
+            return new SkuDetail(
                 rs.getLong("id"),
                 rs.getLong("product_id"),
                 rs.getString("product_name"),
@@ -244,8 +270,11 @@ public class ProductCatalogService {
                 rs.getString("size_name"),
                 rs.getString("specification_json"),
                 rs.getString("image_url"),
-                rs.getInt("available_quantity")
-        ), skuId, merchantCode);
+                (int) Math.min(999, available),
+                StockLevel.of(available, rs.getObject("stock_threshold", Long.class)),
+                available >= quantity
+            );
+        }, skuId, merchantCode);
 
         if (rows.isEmpty()) {
             throw BusinessException.notFound("SKU_NOT_FOUND", "商品规格不存在或已停用");
@@ -327,14 +356,18 @@ public class ProductCatalogService {
             String sizeName,
             String specificationJson,
             String imageUrl,
-            int availableQuantity
+            // Exact sellable quantity is internal only (V7-028 stock
+            // tiering): consumers receive stockLevel, never the count.
+            @JsonIgnore int availableQuantity,
+            StockLevel stockLevel
     ) {
     }
 
-    // The mini program's stock refresh reads id/productId/
-    // availableQuantity only; descriptive fields duplicate the product
-    // detail payload and specificationJson must not bypass the public
-    // specification filter, so none of them serialize here (V7-028).
+    // The mini program's stock refresh reads id/productId/stockLevel/
+    // quantityAvailable only; descriptive fields duplicate the product
+    // detail payload, specificationJson must not bypass the public
+    // specification filter, and the exact sellable quantity must not
+    // reach consumers, so none of them serialize here (V7-028).
     // Accessors remain for backend/tests.
     public record SkuDetail(
             long id,
@@ -346,7 +379,9 @@ public class ProductCatalogService {
             @JsonIgnore String sizeName,
             @JsonIgnore String specificationJson,
             @JsonIgnore String imageUrl,
-            int availableQuantity
+            @JsonIgnore int availableQuantity,
+            StockLevel stockLevel,
+            boolean quantityAvailable
     ) {
     }
 
